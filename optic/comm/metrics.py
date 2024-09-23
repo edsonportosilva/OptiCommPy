@@ -29,7 +29,7 @@ from scipy.special import erf
 from scipy.integrate import dblquad
 import scipy.constants as const
 
-from optic.utils import dB2lin
+from optic.utils import dB2lin, lin2dB
 from optic.dsp.core import pnorm, signal_power
 from optic.comm.modulation import grayMapping, demodulateGray, minEuclid
 
