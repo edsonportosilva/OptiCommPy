@@ -16,6 +16,7 @@ Metrics for signal and performance characterization (:mod:`optic.comm.metrics`)
    theoryBER                -- Theoretical (approx.) bit error probability for PAM/QAM/PSK in AWGN channel
    theoryMI                 -- Calculate mutual information for the DCMC AWGN channel
    calcLinOSNR              -- Calculate the OSNR evolution in a multi-span fiber transmission system
+   calcOSNRfromPSD          -- Calculate the Optical Signal-to-Noise Ratio (OSNR) from the Power Spectral Density (PSD) data
 """
 
 
@@ -916,4 +917,51 @@ def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, Fc=193.1e12, Bref=12.5e9):
         OSNR[spanN] = Pin - Pn_out_edfa  # current OSNR
         Pn_in_edfa = Pn_out_edfa - α * Ls  # ASE power sent to the next EDFA
 
+    return OSNR
+
+def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM):
+    """
+    Calculate the Optical Signal-to-Noise Ratio (OSNR) from the Power Spectral Density (PSD) data.
+
+    Parameters
+    ----------
+    Psd : array_like
+        Power Spectral Density (PSD) values (in W/Hz) for each frequency in `freqs`.
+    Fc : float
+        Central frequency of the signal (in Hz).
+    freqs : array_like
+        Array of frequency values (in Hz) corresponding to `Psd`.
+    Bsig : float
+        Bandwidth of the signal (in Hz).
+    BWDM : float
+        Bandwidth of the Dense Wavelength Division Multiplexing (DWDM) channel (in Hz).
+
+    Returns
+    -------
+    OSNR : float
+        The calculated Optical Signal-to-Noise Ratio (OSNR) in dB.
+
+    Notes
+    -----
+    - The reference bandwidth `Bref` is set to 12.5 GHz (ITU-T standard reference bandwidth for OSNR).
+    - The signal power (`Psig`) is calculated as the in-band power within the signal bandwidth (`Bsig`).
+    - The noise power (`Pnoise`) is calculated from the power outside the signal bandwidth but within the WDM channel bandwidth (`BWDM`).
+
+    """
+    
+    Bref = 12.5e9
+    df = freqs[1] - freqs[0]
+    
+    # Calculate total inband optical signal power
+    Psig = np.sum(Psd[freqs >= Fc-Bsig/2] * df) - np.sum(Psd[freqs >= Fc+Bsig/2] * df)    
+    
+    # Calculate out-of-band optical signal power
+    Pnoise = np.sum(Psd[freqs >= Fc-BWDM/2] * df) - np.sum(Psd[freqs >= Fc+BWDM/2] * df) - Psig
+    
+    # Calculate optical noise density
+    N0 = Pnoise/(BWDM-Bsig) 
+    
+    # Calculate OSNR in dB
+    OSNR = lin2dB(Psig / (N0*Bref))
+    
     return OSNR
