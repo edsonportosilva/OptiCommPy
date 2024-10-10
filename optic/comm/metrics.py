@@ -759,50 +759,30 @@ def theoryMI(M, constType, SNR, pX=None, symetry=True, lim=np.inf, tol=1e-3):
     return MI
 
 
-def GN_Model_NyquistWDM(Rs, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
+def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
     # Reference: [1] P. Poggiolini, "The GN Model of Non-Linear Propagation in
     # Uncompensated Coherent Optical Systems," in Journal of Lightwave
     # Technology, vol. 30, no. 24, pp. 3857-3879, Dec.15, 2012,
     # doi: 10.1109/JLT.2012.2217729.
 
     # Channel parameters:
-    λ = const.c / Fc * 1e-3  # wavelength km
-    # λ = λ * 1e-3  # wavelength km
+    λ = const.c / Fc * 1e-3  # wavelength km    
     c = const.c / 1.5 * 1e-3  # speed of light km/s
     α = α / (10 * np.log10(np.exp(1)))  # fiber attenuation coefficient
     Leff = (1 - np.exp(-2 * α * Ls)) / (2 * α)  # fiber effective length
     Leffa = 1 / (2 * α)  # the asymptotic effective length [km]
     Ptx = 10 ** (Ptx_dBm / 10) * 1e-3  # input power per channel dBm to W
-    β2 = -D * λ**2 / (2 * np.pi * c)
+    β2 = D * λ**2 / (2 * np.pi * c)
 
     # Calculate NLIN variance using the GN-Model (see reference):
     # [1], Eq.(15)
-    var_NLI = (
-        (8 / 27)
-        * (γ**2)
-        * Leff**2
-        * (Ptx / Rs) ** 3
-        * (
-            np.arcsinh(
-                (np.pi**2) / 2 * np.abs(β2) * Leffa * Nch ** (2 * Rs / Δf) * Rs**2
-            )
-        )
-        / (np.pi * np.abs(β2) * Leffa)
-        * Bref
-    )
+    var_NLI =  ((8 / 27) * (γ**2) * Leff**2 * (Ptx / Bch) ** 3 
+            * (np.arcsinh((np.pi**2) / 2 * β2 * Leffa * Bch**2 * Nch ** (2 * Bch / Δf) ))
+            / (np.pi * β2 * Leffa)
+            * Bref)    
 
     epsilon = (3 / 10) * np.log(
-        1
-        + 6
-        / Ls
-        * Leffa
-        / np.arcsinh(
-            (np.pi**2 / 2)
-            * np.abs(β2)
-            * Leffa
-            * (Nch**2) ** (2 * Rs / Δf)
-            * Rs**2
-        )
+        1 + 6 / Ls * Leffa / np.arcsinh((np.pi**2 / 2) * β2 * Leffa *Bch**2 * (Nch**2) ** (Bch / Δf) )
     )
     # epsilon = 0.1
     # epsilon = 0;
@@ -829,7 +809,7 @@ def ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc):
     return 2 * N_ase * Bref
 
 
-def GNmodel_OSNR(Rs, Nch, Δf, Ptx, paramCh=None, Bref=12.5e9):
+def GNmodel_OSNR(Bch, Nch, Δf, Ptx, paramCh=None, Bref=12.5e9):
     if paramCh is None:
         paramCh = []
     # check input parameters
@@ -848,7 +828,7 @@ def GNmodel_OSNR(Rs, Nch, Δf, Ptx, paramCh=None, Bref=12.5e9):
     P_ase = np.zeros(len(Ptx))
 
     for k, Ptx_dBm in enumerate(Ptx):
-        P_nli[k] = GN_Model_NyquistWDM(Rs, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc)
+        P_nli[k] = GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc)
         P_ase[k] = ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc)
         OSNR[k] = 10 ** (Ptx_dBm / 10) * 1e-3 / (P_nli[k] + P_ase[k])
     return OSNR, P_nli, P_ase
