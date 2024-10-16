@@ -944,6 +944,6 @@ def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM):
     Pnoise_inband = N0*Bsig
     
     # Calculate OSNR in dB
-    OSNR = lin2dB((Psig - Pnoise_inband) / (N0*Bref))
+    OSNR = lin2dB((Psig-Pnoise_inband) / (N0*Bref))
     
     return OSNR
