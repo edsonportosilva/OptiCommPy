@@ -927,8 +927,7 @@ def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM):
     - The signal power (`Psig`) is calculated as the in-band power within the signal bandwidth (`Bsig`).
     - The noise power (`Pnoise`) is calculated from the power outside the signal bandwidth but within the WDM channel bandwidth (`BWDM`).
 
-    """
-    
+    """    
     Bref = 12.5e9
     df = freqs[1] - freqs[0]
     
@@ -940,8 +939,11 @@ def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM):
     
     # Calculate optical noise density
     N0 = Pnoise/(BWDM-Bsig) 
+
+    # Calculate in-band noise
+    Pnoise_inband = N0*Bsig
     
     # Calculate OSNR in dB
-    OSNR = lin2dB(Psig / (N0*Bref))
+    OSNR = lin2dB((Psig - Pnoise_inband) / (N0*Bref))
     
     return OSNR
