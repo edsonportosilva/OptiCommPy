@@ -25,7 +25,7 @@ import logging as logg
 
 import numpy as np
 from numba import njit, prange
-from scipy.special import erf
+from scipy.special import erf, erfcinv
 from scipy.integrate import dblquad
 import scipy.constants as const
 
@@ -107,6 +107,31 @@ def bert(Irx, bitsTx=None, seed=123):
 
     return BER, Q
 
+def ber2Qfactor(BER):
+    """
+    Convert Bit Error Rate (BER) to Q-factor.
+
+    Parameters
+    ----------
+    BER : float
+        Bit Error Rate, a measure of the number of erroneous bits relative to the total bits.
+
+    Returns
+    -------
+    Q : float
+        Q-factor, a measure of signal quality in the communication system.
+
+    Notes
+    -----
+    This function converts the Bit Error Rate (BER) to the Q-factor, a measure of signal quality in the communication system.
+    The Q-factor is calculated using the formula: Q = sqrt(2) * erfcinv(2 * BER).
+
+    References
+    ----------
+    [1] Agrawal, Govind P. Fiber-optic communication systems. John Wiley & Sons, 2012.
+
+    """
+    return 20*np.log10(np.sqrt(2) * erfcinv(2 * BER))
 
 def fastBERcalc(rx, tx, M, constType, px=None):
     """
