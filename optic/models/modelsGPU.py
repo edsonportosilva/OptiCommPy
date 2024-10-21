@@ -514,10 +514,12 @@ def manakovSSF(Ei, param):
 
         # amplification step
         if amp == "edfa":
+            Ech_x = Ech_x * cp.exp(-α_extra / 4)
+            Ech_y = Ech_y * cp.exp(-α_extra / 4)
             Ech_x = edfa(Ech_x, paramAmp)
             Ech_y = edfa(Ech_y, paramAmp)
-            Ech_x = Ech_x * cp.exp(-α_extra / 2)
-            Ech_y = Ech_y * cp.exp(-α_extra / 2)
+            Ech_x = Ech_x * cp.exp(-α_extra / 4)
+            Ech_y = Ech_y * cp.exp(-α_extra / 4)
         elif amp == "ideal":
             Ech_x = Ech_x * cp.exp(α / 2 * Lspan)
             Ech_y = Ech_y * cp.exp(α / 2 * Lspan)
