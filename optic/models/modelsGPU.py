@@ -367,7 +367,9 @@ def manakovSSF(Ei, param):
     param.Fc = getattr(param, "Fc", 193.1e12)
     param.prec = getattr(param, "prec", cp.complex128)
     param.amp = getattr(param, "amp", "edfa")
+    param.gain = getattr(param, "gain", 22)
     param.NF = getattr(param, "NF", 4.5)
+    param.extraLoss = getattr(param, "extraLoss", 0)
     param.maxIter = getattr(param, "maxIter", 10)
     param.tol = getattr(param, "tol", 1e-5)
     param.nlprMethod = getattr(param, "nlprMethod", True)
@@ -384,7 +386,9 @@ def manakovSSF(Ei, param):
     D = param.D
     gamma = param.gamma
     amp = param.amp
+    gain = param.gain
     NF = param.NF
+    extraLoss = param.extraLoss
     Fc = param.Fc
     prec = param.prec
     maxIter = param.maxIter
@@ -402,12 +406,13 @@ def manakovSSF(Ei, param):
     c_kms = const.c / 1e3  # speed of light (vacuum) in km/s
     λ = c_kms / Fc
     α = alpha / (10 * np.log10(np.exp(1)))
+    α_extra = extraLoss / (10 * np.log10(np.exp(1)))
     β2 = -(D * λ**2) / (2 * np.pi * c_kms)
     γ = gamma
 
     # edfa parameters
     paramAmp = parameters()
-    paramAmp.G = alpha * Lspan
+    paramAmp.G = gain
     paramAmp.NF = NF
     paramAmp.Fc = Fc
     paramAmp.Fs = Fs
@@ -511,6 +516,8 @@ def manakovSSF(Ei, param):
         if amp == "edfa":
             Ech_x = edfa(Ech_x, paramAmp)
             Ech_y = edfa(Ech_y, paramAmp)
+            Ech_x = Ech_x * cp.exp(-α_extra / 2)
+            Ech_y = Ech_y * cp.exp(-α_extra / 2)
         elif amp == "ideal":
             Ech_x = Ech_x * cp.exp(α / 2 * Lspan)
             Ech_y = Ech_y * cp.exp(α / 2 * Lspan)
