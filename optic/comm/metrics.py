@@ -859,7 +859,7 @@ def GNmodel_OSNR(Bch, Nch, Δf, Ptx, paramCh=None, Bref=12.5e9):
     return OSNR, P_nli, P_ase
 
 
-def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, Fc=193.1e12, Bref=12.5e9):
+def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, LossIn=0, LossOut=0, Fc=193.1e12, Bref=12.5e9):
     """
     Calculate the OSNR evolution in a multi-span fiber transmission system.
 
@@ -873,6 +873,10 @@ def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, Fc=193.1e12, Bref=12.5e9):
         Fiber attenuation coefficient in dB/km.
     Ls : scalar
         Length of fiber spans in km.
+    LossIn: scalar
+            Loss before the EDFA in dB.
+    LossOut: scalar
+            Loss after the EDFA in dB.
     OSNRin : scalar
         OSNR at the input of the first span.
     NF : scalar, optional
@@ -896,7 +900,7 @@ def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, Fc=193.1e12, Bref=12.5e9):
     [3] R. Schober, P. Bayvel, e F. D. Pasquale, “Analytical model for the calculation of the optical signal-to-noise ratio (SNR) of WDM EDFA chains”, Optical and Quantum Electronics, vol. 31, no 3, p. 237–241. 1999, doi: 10.1023/A:1006948826091.
 
     """
-    G = α * Ls
+    G = α * Ls + LossIn + LossOut  # total gain of the EDFA
     NF_lin = 10 ** (NF / 10)  # amplifier noise figure (linear)
     G_lin = 10 ** (G / 10)  # amplifier gain (linear)
     nsp = (G_lin * NF_lin - 1) / (2 * (G_lin - 1))
@@ -910,17 +914,19 @@ def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, Fc=193.1e12, Bref=12.5e9):
 
     P_ase_dBm = 10 * np.log10(P_ase)  # ASE power in dBm generated per EDFA
 
-    Pn_in_edfa = (Pin - OSNRin) - α * Ls  # ASE power sent to the 1st EDFA
+    Pn_in_edfa = (Pin - OSNRin) - α * Ls - LossIn  # ASE power sent to the 1st EDFA
     OSNR = np.zeros(Ns + 1)
     OSNR[0] = OSNRin
+    Psig_out_edfa = Pin - α * Ls - LossIn + G
 
     # Calculate OSNR at the output of each span
     for spanN in range(1, Ns + 1):
         Pn_out_edfa = 10 * np.log10(
             10 ** ((Pn_in_edfa + G) / 10) + 10 ** (P_ase_dBm / 10)
         )  # Total ASE power at the output of the spanN-th EDFA
-        OSNR[spanN] = Pin - Pn_out_edfa  # current OSNR
-        Pn_in_edfa = Pn_out_edfa - α * Ls  # ASE power sent to the next EDFA
+        Pn_out_span = Pn_out_edfa - LossOut
+        OSNR[spanN] = Pin - Pn_out_span  # current OSNR
+        Pn_in_edfa = Pn_out_span - α * Ls - LossIn  # ASE power sent to the next EDFA
 
     return OSNR
 
