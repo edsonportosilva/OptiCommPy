@@ -835,3 +835,261 @@ def setPowerforParSSFM(sig, powers):
                 % (i + k, 10 * np.log10(signal_power(sig[:, i + k]) / 1e-3))
             )
     return sig
+
+
+def manakovSSFwRaman(Ei, param):
+    """
+    Run the Manakov split-step Fourier model (symmetric, dual-pol.).
+
+    Parameters
+    ----------
+    Ei : np.array
+        Input optical signal field.
+
+    param : parameter object  (struct)
+        Object with physical/simulation parameters of the optical channel.
+
+        - param.Ltotal: total fiber length [km][default: 400 km]
+
+        - param.Lspan: span length [km][default: 80 km]
+
+        - param.hz: step-size for the split-step Fourier method [km][default: 0.5 km]
+
+        - param.alpha: fiber attenuation parameter [dB/km][default: 0.2 dB/km]
+
+        - param.D: chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
+
+        - param.gamma: fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
+
+        - param.Fc: carrier frequency [Hz] [default: 193.1e12 Hz]
+
+        - param.Fs: simulation sampling frequency [samples/second][default: None]
+
+        - param.prec: numerical precision [default: cp.complex128]
+
+        - param.amp: 'edfa', 'ideal', or 'None. [default:'edfa']
+
+        - param.NF: edfa noise figure [dB] [default: 4.5 dB]
+
+        - param.maxIter: max number of iter. in the trap. integration [default: 10]
+
+        - param.tol: convergence tol. of the trap. integration.[default: 1e-5]
+
+        - param.nlprMethod: adap step-size based on nonl. phase rot. [default: True]
+
+        - param.maxNlinPhaseRot: max nonl. phase rot. tolerance [rad][default: 2e-2]
+
+        - param.seed: seed for the random number generator [default: None]
+
+        - param.prgsBar: display progress bar? bolean variable [default:True]
+
+        - param.saveSpanN: specify the span indexes to be outputted [default:[]]
+
+        - param.returnParameters: bool, return channel parameters [default: False]
+
+    Returns
+    -------
+    Ech : np.array
+        Optical signal after nonlinear propagation.
+    param : parameter object  (struct)
+        Object with physical/simulation parameters used in the split-step alg.
+
+    References
+    ----------
+    [1] D. Marcuse, C. R. Menyuk, e P. K. A. Wai, “Application of the Manakov-PMD equation to studies of signal propagation in optical fibers with randomly varying birefringence”, Journal of Lightwave Technology, vol. 15, nº 9, p. 1735–1745, 1997, doi: 10.1109/50.622902.
+
+    [2] P. Serena, C. Lasagni, S. Musetti, e A. Bononi, “On Numerical Simulations of Ultra-Wideband Long-Haul Optical Communication Systems”, Journal of Lightwave Technology, vol. 38, nº 5, p. 1019–1031, 2020, doi: 10.1109/JLT.2019.2938580.
+
+    [3] O. V. Sinkin, R. Holzlöhner, J. Zweck, e C. R. Menyuk, “Optimization of the split-step Fourier method in modeling optical-fiber communications systems”, Journal of Lightwave Technology, vol. 21, nº 1, p. 61–68, jan. 2003, doi: 10.1109/JLT.2003.808628.
+
+    """
+    try:
+        Fs = param.Fs
+    except AttributeError:
+        logg.error("Simulation sampling frequency (Fs) not provided.")
+
+    # check input parameters
+    param.Ltotal = getattr(param, "Ltotal", 400)
+    param.Lspan = getattr(param, "Lspan", 80)
+    param.hz = getattr(param, "hz", 0.5)
+    param.alpha = getattr(param, "alpha", 0.2)
+    param.D = getattr(param, "D", 16)
+    param.gamma = getattr(param, "gamma", 1.3)
+    param.Fc = getattr(param, "Fc", 193.1e12)
+    param.prec = getattr(param, "prec", cp.complex128)
+    param.amp = getattr(param, "amp", "edfa")
+    param.gain = getattr(param, "gain", 22)
+    param.NF = getattr(param, "NF", 4.5)
+    param.extraLoss = getattr(param, "extraLoss", 0)
+    param.maxIter = getattr(param, "maxIter", 10)
+    param.tol = getattr(param, "tol", 1e-5)
+    param.nlprMethod = getattr(param, "nlprMethod", True)
+    param.maxNlinPhaseRot = getattr(param, "maxNlinPhaseRot", 2e-2)
+    param.seed = getattr(param, "seed", None)
+    param.prgsBar = getattr(param, "prgsBar", True)
+    param.saveSpanN = getattr(param, "saveSpanN", [param.Ltotal // param.Lspan])
+    param.returnParameters = getattr(param, "returnParameters", False)
+
+    Ltotal = param.Ltotal
+    Lspan = param.Lspan
+    hz = param.hz
+    alpha = param.alpha
+    D = param.D
+    gamma = param.gamma
+    amp = param.amp
+    gain = param.gain
+    NF = param.NF
+    extraLoss = param.extraLoss
+    Fc = param.Fc
+    prec = param.prec
+    maxIter = param.maxIter
+    tol = param.tol
+    prgsBar = param.prgsBar
+    saveSpanN = param.saveSpanN
+    nlprMethod = param.nlprMethod
+    maxNlinPhaseRot = param.maxNlinPhaseRot
+    seed = param.seed
+    returnParameters = param.returnParameters
+
+    Nspans = int(np.floor(Ltotal / Lspan))
+
+    # channel parameters
+    c_kms = const.c / 1e3  # speed of light (vacuum) in km/s
+    λ = c_kms / Fc
+    α = alpha / (10 * np.log10(np.exp(1)))
+    α_extra = extraLoss / (10 * np.log10(np.exp(1)))
+    β2 = -(D * λ**2) / (2 * np.pi * c_kms)
+    γ = gamma
+
+    # edfa parameters
+    paramAmp = parameters()
+    paramAmp.G = gain
+    paramAmp.NF = NF
+    paramAmp.Fc = Fc
+    paramAmp.Fs = Fs
+    paramAmp.prec = prec
+    paramAmp.seed = seed
+
+    c_kms = cp.asarray(c_kms, dtype=prec)  # speed of light (vacuum) in km/s
+    λ = cp.asarray(λ, dtype=prec)
+    α = cp.asarray(α, dtype=prec)
+    β2 = cp.asarray(β2, dtype=prec)
+    γ = cp.asarray(γ, dtype=prec)
+    hz = cp.asarray(hz, dtype=prec)
+    Ltotal = cp.asarray(Ltotal, dtype=prec)
+    maxNlinPhaseRot = cp.asarray(maxNlinPhaseRot, dtype=prec)
+
+    # generate frequency axis
+    Nfft = len(Ei)
+    ω = 2 * np.pi * Fs * fftfreq(Nfft).astype(prec)
+
+    Ei_ = cp.asarray(Ei).astype(prec)
+
+    Ech_x = Ei_[:, 0::2].T
+    Ech_y = Ei_[:, 1::2].T
+
+    # define static part of the linear operator
+    argLimOp = cp.array(-(α / 2) + 1j * (β2 / 2) * (ω**2)).astype(prec)
+
+    if Ech_x.shape[0] > 1:
+        argLimOp = cp.tile(argLimOp, (Ech_x.shape[0], 1))
+    else:
+        argLimOp = argLimOp.reshape(1, -1)
+
+    if saveSpanN:
+        Ech_spans = cp.zeros((Ei_.shape[0], Ei_.shape[1] * len(saveSpanN))).astype(prec)
+        indRecSpan = 0
+
+    logg.info(f"Running Manakov SSF model on GPU...")
+    for spanN in tqdm(range(1, Nspans + 1), disable=not (prgsBar)):
+        Ex_conv = Ech_x.copy()
+        Ey_conv = Ech_y.copy()
+        z_current = 0
+
+        # fiber propagation steps
+        while z_current < Lspan:
+            Pch = Ech_x * cp.conj(Ech_x) + Ech_y * cp.conj(Ech_y)
+
+            phiRot = nlinPhaseRot(Ex_conv, Ey_conv, Pch, γ)
+
+            if nlprMethod:
+                hz_ = (
+                    maxNlinPhaseRot / cp.max(phiRot)
+                    if Lspan - z_current >= maxNlinPhaseRot / cp.max(phiRot)
+                    else Lspan - z_current
+                )
+            elif Lspan - z_current < hz:
+                hz_ = Lspan - z_current  # check that the remaining
+                # distance is not less than hz (due to non-integer
+                # steps/span)
+            else:
+                hz_ = hz
+
+            # define the linear operator
+            linOperator = cp.exp(argLimOp * (hz_ / 2))
+
+            # First linear step (frequency domain)
+            Ex_hd = ifft(fft(Ech_x) * linOperator)
+            Ey_hd = ifft(fft(Ech_y) * linOperator)
+
+            # Nonlinear step (time domain)
+            for nIter in range(maxIter):
+                rotOperator = cp.exp(1j * phiRot * hz_)
+
+                Ech_x_fd = Ex_hd * rotOperator
+                Ech_y_fd = Ey_hd * rotOperator
+
+                # Second linear step (frequency domain)
+                Ech_x_fd = ifft(fft(Ech_x_fd) * linOperator)
+                Ech_y_fd = ifft(fft(Ech_y_fd) * linOperator)
+
+                # check convergence o trapezoidal integration in phiRot
+                lim = convergenceCondition(Ech_x_fd, Ech_y_fd, Ex_conv, Ey_conv)
+
+                Ex_conv = Ech_x_fd.copy()
+                Ey_conv = Ech_y_fd.copy()
+
+                if lim < tol:
+                    break
+                elif nIter == maxIter - 1:
+                    logg.warning(
+                        f"Warning: target SSFM error tolerance was not achieved in {maxIter} iterations"
+                    )
+
+                phiRot = nlinPhaseRot(Ex_conv, Ey_conv, Pch, γ)
+
+            Ech_x = Ech_x_fd.copy()
+            Ech_y = Ech_y_fd.copy()
+
+            z_current += hz_  # update propagated distance
+
+        # amplification step
+        if amp == "edfa":
+            Ech_x = Ech_x * cp.exp(-α_extra / 4)
+            Ech_y = Ech_y * cp.exp(-α_extra / 4)
+            Ech_x = edfa(Ech_x, paramAmp)
+            Ech_y = edfa(Ech_y, paramAmp)
+            Ech_x = Ech_x * cp.exp(-α_extra / 4)
+            Ech_y = Ech_y * cp.exp(-α_extra / 4)
+        elif amp == "ideal":
+            Ech_x = Ech_x * cp.exp(α / 2 * Lspan)
+            Ech_y = Ech_y * cp.exp(α / 2 * Lspan)
+        elif amp is None:
+            Ech_x = Ech_x * cp.exp(0)
+            Ech_y = Ech_y * cp.exp(0)
+        if spanN in saveSpanN:
+            Ech_spans[:, 2 * indRecSpan : 2 * indRecSpan + 1] = Ech_x.T
+            Ech_spans[:, 2 * indRecSpan + 1 : 2 * indRecSpan + 2] = Ech_y.T
+            indRecSpan += 1
+
+    if saveSpanN:
+        Ech = cp.asnumpy(Ech_spans)
+    else:
+        Ech_x = cp.asnumpy(Ech_x)
+        Ech_y = cp.asnumpy(Ech_y)
+
+        Ech = Ei.copy()
+        Ech[:, 0::2] = Ech_x.T
+        Ech[:, 1::2] = Ech_y.T
+
+    return (Ech, param) if returnParameters else Ech
