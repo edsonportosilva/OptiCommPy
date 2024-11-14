@@ -818,9 +818,9 @@ def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
     return var_NLI
 
 
-def ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc):
+def ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
     # ASE noise power calculation:
-    G = α * Ls  # amplifier gain (dB)
+    G = α * Ls + lossIn + lossOut # amplifier gain (dB)
 
     NF_lin = 10 ** (NF / 10)  # amplifier noise figure (linear)
     G_lin = 10 ** (G / 10)  # amplifier gain (linear)
@@ -834,7 +834,7 @@ def ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc):
     return 2 * N_ase * Bref
 
 
-def GNmodel_OSNR(Bch, Nch, Δf, Ptx, paramCh=None, Bref=12.5e9):
+def GNmodel_OSNR(Bch, Nch, Δf, Ptx, paramCh=None, Bref=12.5e9, OSNRstart=40, lossIn=0, lossOut=0):
     if paramCh is None:
         paramCh = []
     # check input parameters
@@ -850,16 +850,17 @@ def GNmodel_OSNR(Bch, Nch, Δf, Ptx, paramCh=None, Bref=12.5e9):
 
     OSNR = np.zeros(len(Ptx))
     P_nli = np.zeros(len(Ptx))
-    P_ase = np.zeros(len(Ptx))
+    P_ase = np.zeros(len(Ptx))    
 
     for k, Ptx_dBm in enumerate(Ptx):
+        P_ase_0 = 10**( (Ptx_dBm - OSNRstart + lossOut) /10 )*1e-3
         P_nli[k] = GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc)
-        P_ase[k] = ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc)
-        OSNR[k] = 10 ** (Ptx_dBm / 10) * 1e-3 / (P_nli[k] + P_ase[k])
+        P_ase[k] = ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn, lossOut)
+        OSNR[k] = 10 ** ( (Ptx_dBm + lossOut) / 10) * 1e-3 / (P_nli[k] + P_ase[k] + P_ase_0)
     return OSNR, P_nli, P_ase
 
 
-def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, LossIn=0, LossOut=0, Fc=193.1e12, Bref=12.5e9):
+def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, lossIn=0, lossOut=0, Fc=193.1e12, Bref=12.5e9):
     """
     Calculate the OSNR evolution in a multi-span fiber transmission system.
 
@@ -873,9 +874,9 @@ def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, LossIn=0, LossOut=0, Fc=193.1e1
         Fiber attenuation coefficient in dB/km.
     Ls : scalar
         Length of fiber spans in km.
-    LossIn: scalar
+    lossIn: scalar
             Loss before the EDFA in dB.
-    LossOut: scalar
+    lossOut: scalar
             Loss after the EDFA in dB.
     OSNRin : scalar
         OSNR at the input of the first span.
@@ -900,7 +901,7 @@ def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, LossIn=0, LossOut=0, Fc=193.1e1
     [3] R. Schober, P. Bayvel, e F. D. Pasquale, “Analytical model for the calculation of the optical signal-to-noise ratio (SNR) of WDM EDFA chains”, Optical and Quantum Electronics, vol. 31, no 3, p. 237–241. 1999, doi: 10.1023/A:1006948826091.
 
     """
-    G = α * Ls + LossIn + LossOut  # total gain of the EDFA
+    G = α * Ls + lossIn + lossOut  # total gain of the EDFA
     NF_lin = 10 ** (NF / 10)  # amplifier noise figure (linear)
     G_lin = 10 ** (G / 10)  # amplifier gain (linear)
     nsp = (G_lin * NF_lin - 1) / (2 * (G_lin - 1))
@@ -914,19 +915,78 @@ def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, LossIn=0, LossOut=0, Fc=193.1e1
 
     P_ase_dBm = 10 * np.log10(P_ase)  # ASE power in dBm generated per EDFA
 
-    Pn_in_edfa = (Pin - OSNRin) - α * Ls - LossIn  # ASE power sent to the 1st EDFA
+    Pn_in_edfa = (Pin - OSNRin) - α * Ls - lossIn  # ASE power sent to the 1st EDFA
     OSNR = np.zeros(Ns + 1)
     OSNR[0] = OSNRin
-    Psig_out_edfa = Pin - α * Ls - LossIn + G
+    Psig_out_edfa = Pin - α * Ls - lossIn + G
 
     # Calculate OSNR at the output of each span
     for spanN in range(1, Ns + 1):
         Pn_out_edfa = 10 * np.log10(
             10 ** ((Pn_in_edfa + G) / 10) + 10 ** (P_ase_dBm / 10)
         )  # Total ASE power at the output of the spanN-th EDFA
-        Pn_out_span = Pn_out_edfa - LossOut
+        Pn_out_span = Pn_out_edfa - lossOut
         OSNR[spanN] = Pin - Pn_out_span  # current OSNR
-        Pn_in_edfa = Pn_out_span - α * Ls - LossIn  # ASE power sent to the next EDFA
+        Pn_in_edfa = Pn_out_span - α * Ls - lossIn  # ASE power sent to the next EDFA
+
+    return OSNR
+
+def calcLinOSNR_v2(Ns, Pin, α, Ls, OSNRin, NF=4.5, lossIn=0, lossOut=0, Fc=193.1e12, Bref=12.5e9):
+    """
+    Calculate the OSNR evolution in a multi-span fiber transmission system.
+
+    Parameters
+    ----------
+    Ns : int
+        Number of spans of fiber + EDFA.
+    Pin : scalar
+        Fiber launch power.
+    α : scalar
+        Fiber attenuation coefficient in dB/km.
+    Ls : scalar
+        Length of fiber spans in km.
+    lossIn: scalar
+            Loss before the EDFA in dB.
+    lossOut: scalar
+            Loss after the EDFA in dB.
+    OSNRin : scalar
+        OSNR at the input of the first span.
+    NF : scalar, optional
+        Noise figure of the EDFA amplifiers. The default is 4.5.
+    Fc : scalar, optional
+        Optical central frequency. The default is 193.1e12.
+    Bref : scalar, optional
+        Reference bandwidth for OSNR measurement. The default is 12.5e9.
+
+    Returns
+    -------
+    OSNR : np.array
+        OSNR values in dB at the output of each fiber span.
+
+    References
+    ----------
+    [1] J. G. Proakis; M. Salehi, Communication Systems Engineering, 2nd Edition. Pearson, 2002.
+
+    [2] R. -J. Essiambre, et al, "Capacity Limits of Optical Fiber Networks,"  Journal of Lightwave Technology, vol. 28, no. 4, p. 662-701, 2010, doi: 10.1109/JLT.2009.2039464.
+
+    [3] R. Schober, P. Bayvel, e F. D. Pasquale, “Analytical model for the calculation of the optical signal-to-noise ratio (SNR) of WDM EDFA chains”, Optical and Quantum Electronics, vol. 31, no 3, p. 237–241. 1999, doi: 10.1023/A:1006948826091.
+
+    """
+    G = α * Ls + lossIn + lossOut  # total gain of the EDFA
+    NF_lin = 10 ** (NF / 10)  # amplifier noise figure (linear)
+    G_lin = 10 ** (G / 10)  # amplifier gain (linear)
+    nsp = (G_lin * NF_lin - 1) / (2 * (G_lin - 1))
+
+    # ASE noise power calculation:
+    # Ref. Eq.(54) of R. -J. Essiambre,et al, "Capacity Limits of Optical Fiber
+    # Networks," in Journal of Lightwave Technology, vol. 28, no. 4,
+    # pp. 662-701, Feb.15, 2010, doi: 10.1109/JLT.2009.2039464.
+    N_ase = (G_lin - 1) * nsp * const.h * Fc   
+    P_ase = (Ns * 2 * N_ase * Bref)/1e-3 + 10**((Pin - OSNRin + lossOut)/10)
+
+    P_ase_dBm = 10 * np.log10(P_ase)  # ASE power in dBm generated per EDFA
+
+    OSNR  = Pin + lossOut - P_ase_dBm
 
     return OSNR
 
