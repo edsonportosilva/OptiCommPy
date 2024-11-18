@@ -1,0 +1,233 @@
+"""
+=======================================================================
+Models for Raman distributed amplification (:mod:`optic.models.raman`)
+=======================================================================
+
+.. autosummary::
+   :toctree: generated/
+
+"""
+import numpy as np
+import matplotlib.pyplot as plt
+from optic.utils import parameters
+from numba import njit
+from scipy import constants as const    # Import physical constants
+
+
+def pumpPowerProfile(z, dz, totalPumpPower, alphaPump, L, bf_ratio): 
+    """
+    This function computes the pump power profile along a fiber span.
+
+    Parameters
+    ----------
+    z : float
+        Fiber length (km)
+    dz : float
+        Step size for discretizing the fiber length (km)
+    totalPumpPower : float
+        Pump power (dBm)
+    alphaPump : float
+        Pump attenuation coefficient (dB/km)
+    L : float
+        Fiber length (km)
+    bf_ratio : float
+        Ratio of backward pump power to total pump power (0 <= ratio <= 1)
+
+    Returns
+    -------
+    Pz : numpy array
+        Pump power profile along the fiber (dBm)
+    """ 
+    x = np.arange(0, z+dz, dz)
+    return totalPumpPower * (bf_ratio * np.exp(-alphaPump * (L-x)) + (1 - bf_ratio) * np.exp(-alphaPump*x))
+
+
+def ramanPowerProfile(param):	
+    """
+    This function computes the power profile of the signal, the effective attenuation, 
+    and the ASE noise power along a fiber span subject to distributed Raman amplification.
+
+    Parameters
+    ----------
+    param : parameters
+        A parameters object containing the following attributes:
+        L : float
+            Fiber length (km)
+        alphaSignal : float
+            Signal attenuation coefficient (dB/km)
+        alphaPump : float
+            Pump attenuation coefficient (dB/km)
+        gr : float
+            Raman gain coefficient (1/(Wm))
+        totalPumpPower : float
+            Pump power (dBm)
+        Pin : float
+            Signal power (dBm)
+        step : float
+            Step size for discretizing the fiber length (km)
+        config : string
+            Pumping configuration ('backward', 'forward', 'bidirectional')
+        ratio : float
+            Ratio of backward pump power to total pump power (0 <= ratio <= 1) 
+        T : float
+            Temperature (K)
+        Fc : float
+            Center frequency (Hz)    
+
+    Returns
+    -------
+    Pz_dBm : numpy array
+        Signal power profile along the fiber (dBm)
+    z : numpy array
+        Fiber length (km)
+    alpha_eff : numpy array
+        Effective attenuation along the fiber (dB/km)
+    Nase : float
+        ASE noise power (W/Hz)  
+
+    References
+    ----------
+    [1] Clifford Headley and Govind P. Agrawal, Raman Amplification in Fiber Optical Communication Systems, Academic Press, 2005.
+    """
+    L = getattr(param,'L', 80)
+    alphaSignal = getattr(param,'alphaSignal', 0.2)
+    alphaPump = getattr(param,'alphaPump', 0.3)
+    gr = getattr(param,'gr', 0.6)
+    totalPumpPower = getattr(param,'totalPumpPower', 23.2822355)
+    Pin = getattr(param,'Pin', 8)
+    step = getattr(param,'step', 0.1)
+    config = getattr(param,'config', 'backward')
+    ratio = getattr(param,'ratio', 0.5)
+    ramanShift = getattr(param,'ramanShift', 13.2e12)
+    T = getattr(param,'T', 300)
+    Fc = getattr(param,'Fc', 193.1e12)
+    
+    # Convert input powers from dBm to linear scale (W)
+    totalPumpPower = 10**(totalPumpPower / 10) * 1e-3
+    Pin = 10**(Pin / 10) * 1e-3
+    
+    # Convert attenuation from dB/km to linear scale
+    alphaPump = alphaPump / (10 * np.log10(np.exp(1)))
+    alphaSignal = alphaSignal / (10 * np.log10(np.exp(1)))
+    
+    # Discretize the fiber length
+    z = np.arange(0, L + step, step)
+         
+    if config == 'backward': # backwand pumping  
+       # Pz = Pin * np.exp(gr * totalPumpPower * np.exp(-alphaPump * L) * (np.exp(alphaPump * z) - 1) / alphaPump - alphaSignal * z)
+        ratio = 1
+    elif config == 'forward': # forward pumping
+        # Pz = Pin * np.exp(gr * totalPumpPower * (1 - np.exp(-alphaPump * z))/alphaPump  - alphaSignal * z)        
+        ratio = 0
+    elif config == 'bidirectional': # bidirectional pumping
+        pass
+
+    # Calculate pump power profile along the fiber
+    intPump = np.ones(len(z))
+    Gz = np.zeros(len(z))
+    Pp = np.zeros(len(z))
+    Nase = np.zeros(len(z))
+
+    # Calculate nsp parameter  ([1] Eq. (2.1.24))
+    nsp = 1/(1 - np.exp(-(const.h*ramanShift)/(const.k*T)))
+   
+    for i in range(len(z)):
+        pump = pumpPowerProfile(z[i], step/100, totalPumpPower, alphaPump, L, ratio) # Calculate pump power from 0 to z[i]
+        Pp[i] = pump[-1]
+        intPump[i] = np.trapz(pump, dx=step/100)   # Integrate pump power from 0 to z[i]
+
+        Gz[i] = np.exp(np.trapz(gr*pump-alphaSignal, dx=step/100))  # Integrate gain from 0 to z[i]
+
+        # Calculate ASE noise power  ([1] Eq. (2.2.5))
+        Nase[i] = nsp * const.h * Fc * gr * Gz[i]*np.trapz(Pp[0:i]/Gz[0:i], dx=step)
+        
+        # # Calculate noise variance added per step
+        # if i==0:
+        #     var[i] = Nase[i]
+        #     sum[i] = Nase[i]
+        # else:
+        #     var[i] = Nase[i] - Nase[i-1]*np.exp(-alphaSignal*step)
+        #     sum[i] = sum[i-1]*np.exp(-alphaSignal*step) + var[i]
+    
+    # Compute signal power profile along the fiber ([1] Eq. (2.1.14))  
+    Pz = Pin * np.exp(gr * intPump - alphaSignal * z) # Calculate signal power profile
+
+    Pz_dBm = 10 * np.log10(Pz/1e-3) # Convert signal power to dBm
+
+    # Calculate effective attenuation    
+    alpha_eff = -np.gradient(Pz_dBm, step) # Calculate effective attenuation     
+
+    # Compute the average values of alpha_eff and Nase considering the midpoints of the intervals   
+    alpha_eff = (alpha_eff[1:] + alpha_eff[:-1]) / 2
+    Nase = (Nase[1:] + Nase[:-1]) / 2
+    z = (z[1:] + z[:-1]) / 2
+       
+    return  alpha_eff, Nase, z, Pz_dBm
+
+
+def calcRamanPumpPower(gain, paramRaman, maxPump=30):
+    """"
+    This function calculates the required pump power to achieve a given Raman gain.
+
+    Parameters
+    ----------
+    gain : float
+        Raman gain (dB)
+    paramRaman : parameters
+        A parameters object containing the following attributes:
+        L : float
+            Fiber length (km)
+        alphaSignal : float
+            Signal attenuation coefficient (dB/km)
+        alphaPump : float
+            Pump attenuation coefficient (dB/km)
+        gr : float
+            Raman gain coefficient (1/(Wm))
+        totalPumpPower : float
+            Pump power (dBm)
+        Pin : float
+            Signal power (dBm)
+        step : float
+            Step size for discretizing the fiber length (km)
+        config : string
+            Pumping configuration ('backward', 'forward', 'bidirectional')
+        ratio : float
+            Ratio of backward pump power to total pump power (0 <= ratio <= 1) 
+        T : float
+            Temperature (K)
+        Fc : float
+            Center frequency (Hz)
+    maxPump : float
+        Maximum pump power (dBm)
+
+    Returns
+    -------
+    pumpPower : float
+        Required pump power to achieve the given Raman gain        
+    """
+    Pp = np.arange(0, maxPump, 0.1)
+    gainValues = np.zeros(len(Pp))
+
+    for ind, pump in enumerate(Pp):   
+        paramRaman.totalPumpPower = pump
+        alpha_eff, Nase, z, Pz = ramanPowerProfile(paramRaman)    
+        gainValues[ind] = Pz[-1]-(Pz[0]-paramRaman.alphaSignal*paramRaman.L)
+
+    pumpPower = np.interp(gain, gainValues, Pp)
+
+    return pumpPower
+
+def calcEffectiveAttenuation(zNext, zCurrent, zValues, alpha_eff):
+    """
+    This function calculates the effective attenuation at a given distance x.
+
+    Parameters
+    ----------
+    x : float
+        Distance (km)
+    z : numpy array
+        Fiber length (km)
+    alpha_eff : numpy array
+        Effective attenuation along the fiber (dB/km)
+    """
+    return (np.interp(zNext, zValues, alpha_eff) + np.interp(zCurrent, zValues, alpha_eff))/2
