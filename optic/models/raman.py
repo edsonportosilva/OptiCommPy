@@ -158,9 +158,9 @@ def ramanPowerProfile(param):
     alpha_eff = -np.gradient(Pz_dBm, step) # Calculate effective attenuation     
 
     # Compute the average values of alpha_eff and Nase considering the midpoints of the intervals   
-    alpha_eff = (alpha_eff[1:] + alpha_eff[:-1]) / 2
-    Nase = (Nase[1:] + Nase[:-1]) / 2
-    z = (z[1:] + z[:-1]) / 2
+    #alpha_eff = (alpha_eff[1:] + alpha_eff[:-1]) / 2
+    #Nase = (Nase[1:] + Nase[:-1]) / 2
+    #z = (z[1:] + z[:-1]) / 2
        
     return  alpha_eff, Nase, z, Pz_dBm
 
@@ -231,3 +231,26 @@ def calcEffectiveAttenuation(zNext, zCurrent, zValues, alpha_eff):
         Effective attenuation along the fiber (dB/km)
     """
     return (np.interp(zNext, zValues, alpha_eff) + np.interp(zCurrent, zValues, alpha_eff))/2
+
+
+def calcStepAttenuation(zNext, zCurrent, zValues, Pz_dBm):
+    """
+    This function calculates the attenuation between two points in the fiber.
+
+    Parameters
+    ----------
+    zNext : float
+        Next distance (km)
+    zCurrent : float
+        Current distance (km)
+    zValues : numpy array
+        Fiber length (km)
+    Pz_dBm : numpy array
+        Signal power profile along the fiber (dBm)
+    """
+    pNext = np.interp(zNext, zValues, Pz_dBm)
+    pCurrent = np.interp(zCurrent, zValues, Pz_dBm)
+
+    return -(pNext - pCurrent)/(zNext - zCurrent)
+
+   
