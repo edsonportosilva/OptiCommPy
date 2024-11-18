@@ -367,8 +367,7 @@ def manakovSSF(Ei, param):
     param.Fc = getattr(param, "Fc", 193.1e12)
     param.prec = getattr(param, "prec", cp.complex128)
     param.amp = getattr(param, "amp", "edfa")
-    param.edfaGain = getattr(param, "edfaGain", 22)
-    param.ramanGain = getattr(param, "ramanGain", 0)
+    param.gain = getattr(param, "gain", 0)
     param.NF = getattr(param, "NF", 4.5)
     param.extraLoss = getattr(param, "extraLoss", 0)
     param.maxIter = getattr(param, "maxIter", 10)
@@ -419,15 +418,6 @@ def manakovSSF(Ei, param):
     paramEDFA.Fs = Fs
     paramEDFA.prec = prec
     paramEDFA.seed = seed
-
-    # Raman parameters
-    paramRaman = parameters()
-    paramRaman.G = gain
-    paramRaman.NF = NF
-    paramRaman.Fc = Fc
-    paramRaman.Fs = Fs
-    paramRaman.prec = prec
-    paramRaman.seed = seed
 
     c_kms = cp.asarray(c_kms, dtype=prec)  # speed of light (vacuum) in km/s
     λ = cp.asarray(λ, dtype=prec)
@@ -928,8 +918,14 @@ def manakovSSFwRaman(Ei, param):
     param.Fc = getattr(param, "Fc", 193.1e12)
     param.prec = getattr(param, "prec", cp.complex128)
     param.amp = getattr(param, "amp", "edfa")
-    param.gain = getattr(param, "gain", 22)
+    param.edfaGain = getattr(param, "edfaGain", 22)    
     param.NF = getattr(param, "NF", 4.5)
+    param.alphaPump = getattr(param, "alphaPump", 0.3)
+    param.ramanGain = getattr(param, "ramanGain", 10)
+    param.ramanConfig = getattr(param, "ramanConfig", "backward")
+    param.ramanRatio = getattr(param, "ramanRatio", 0.5)
+    param.ramanGr = getattr(param, "ramanGr", 0.6)
+    param.ramanStep = getattr(param, "ramanStep", 0.1)
     param.extraLoss = getattr(param, "extraLoss", 0)
     param.maxIter = getattr(param, "maxIter", 10)
     param.tol = getattr(param, "tol", 1e-5)
@@ -949,6 +945,13 @@ def manakovSSFwRaman(Ei, param):
     amp = param.amp
     gain = param.gain
     NF = param.NF
+    alphaPump = param.alphaPump
+    ramanGain = param.ramanGain
+    ramanConfig = param.ramanConfig
+    ramanRatio = param.ramanRatio
+    ramanGr = param.ramanGr
+    ramanGain = param.ramanGain
+    ramanStep = param.ramanStep
     extraLoss = param.extraLoss
     Fc = param.Fc
     prec = param.prec
@@ -972,13 +975,24 @@ def manakovSSFwRaman(Ei, param):
     γ = gamma
 
     # edfa parameters
-    paramAmp = parameters()
-    paramAmp.G = gain
-    paramAmp.NF = NF
-    paramAmp.Fc = Fc
-    paramAmp.Fs = Fs
-    paramAmp.prec = prec
-    paramAmp.seed = seed
+    paramEDFA = parameters()
+    paramEDFA.G = gain
+    paramEDFA.NF = NF
+    paramEDFA.Fc = Fc
+    paramEDFA.Fs = Fs
+    paramEDFA.prec = prec
+    paramEDFA.seed = seed
+
+    # Raman parameters    
+    paramRaman = parameters()
+    paramRaman.L = Lspan
+    paramRaman.alphaSignal = alpha
+    paramRaman.alphaPump = alhpaPump
+    paramRaman.gr = ramamGr   
+    paramRaman.step = ramanStep
+    paramRaman.config = ramanConfig
+    paramRaman.ratio = ramanRatio
+    paramRaman.totalPumpPower = calcRamanPumpPower(ramanGain, paramRaman)
 
     c_kms = cp.asarray(c_kms, dtype=prec)  # speed of light (vacuum) in km/s
     λ = cp.asarray(λ, dtype=prec)
