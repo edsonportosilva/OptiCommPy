@@ -565,7 +565,7 @@ def nlinPhaseRot(Ex, Ey, Pch, γ):
         nonlinear phase-shift of each sample of the signal.
 
     """
-    return ((8 / 9) * γ * (Pch + Ex * cp.conj(Ex) + Ey * cp.conj(Ey)) / 2).astype(cp.float64)
+    return ((8 / 9) * γ * (Pch + Ex * cp.conj(Ex) + Ey * cp.conj(Ey)) / 2).real
 
 
 def convergenceCondition(Ex_fd, Ey_fd, Ex_conv, Ey_conv):
