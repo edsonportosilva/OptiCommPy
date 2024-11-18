@@ -24,7 +24,7 @@ from tqdm.notebook import tqdm
 
 from optic.utils import parameters
 from optic.dsp.core import signal_power
-
+from optic.models.raman import ramanPowerProfile, calcEffectiveAttenuation, calcRamanPumpPower
 
 def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
     """
@@ -925,7 +925,7 @@ def manakovSSFwRaman(Ei, param):
     param.ramanConfig = getattr(param, "ramanConfig", "backward")
     param.ramanRatio = getattr(param, "ramanRatio", 0.5)
     param.ramanGr = getattr(param, "ramanGr", 0.6)
-    param.ramanStep = getattr(param, "ramanStep", 0.1)
+    param.ramanStep = getattr(param, "ramanStep", 0.5)
     param.extraLoss = getattr(param, "extraLoss", 0)
     param.maxIter = getattr(param, "maxIter", 10)
     param.tol = getattr(param, "tol", 1e-5)
@@ -943,7 +943,7 @@ def manakovSSFwRaman(Ei, param):
     D = param.D
     gamma = param.gamma
     amp = param.amp
-    gain = param.gain
+    edfaGain = param.edfaGain
     NF = param.NF
     alphaPump = param.alphaPump
     ramanGain = param.ramanGain
@@ -976,7 +976,7 @@ def manakovSSFwRaman(Ei, param):
 
     # edfa parameters
     paramEDFA = parameters()
-    paramEDFA.G = gain
+    paramEDFA.G = edfaGain
     paramEDFA.NF = NF
     paramEDFA.Fc = Fc
     paramEDFA.Fs = Fs
@@ -987,19 +987,20 @@ def manakovSSFwRaman(Ei, param):
     paramRaman = parameters()
     paramRaman.L = Lspan
     paramRaman.alphaSignal = alpha
-    paramRaman.alphaPump = alhpaPump
-    paramRaman.gr = ramamGr   
+    paramRaman.alphaPump = alphaPump
+    paramRaman.gr = ramanGr   
     paramRaman.step = ramanStep
     paramRaman.config = ramanConfig
     paramRaman.ratio = ramanRatio
     paramRaman.totalPumpPower = calcRamanPumpPower(ramanGain, paramRaman)
 
+    alphaEff, Nase, zSpan, Pz = ramanPowerProfile(paramRaman)
+
     c_kms = cp.asarray(c_kms, dtype=prec)  # speed of light (vacuum) in km/s
-    λ = cp.asarray(λ, dtype=prec)
-    α = cp.asarray(α, dtype=prec)
+    λ = cp.asarray(λ, dtype=prec)   
     β2 = cp.asarray(β2, dtype=prec)
     γ = cp.asarray(γ, dtype=prec)
-    hz = cp.asarray(hz, dtype=prec)
+    #hz = cp.asarray(hz, dtype=prec)
     Ltotal = cp.asarray(Ltotal, dtype=prec)
     maxNlinPhaseRot = cp.asarray(maxNlinPhaseRot, dtype=prec)
 
@@ -1013,7 +1014,7 @@ def manakovSSFwRaman(Ei, param):
     Ech_y = Ei_[:, 1::2].T
 
     # define static part of the linear operator
-    argLimOp = cp.array(-(α / 2) + 1j * (β2 / 2) * (ω**2)).astype(prec)
+    argLimOp = cp.array(1j * (β2 / 2) * (ω**2)).astype(prec)
 
     if Ech_x.shape[0] > 1:
         argLimOp = cp.tile(argLimOp, (Ech_x.shape[0], 1))
@@ -1029,7 +1030,7 @@ def manakovSSFwRaman(Ei, param):
         Ex_conv = Ech_x.copy()
         Ey_conv = Ech_y.copy()
         z_current = 0
-
+        
         # fiber propagation steps
         while z_current < Lspan:
             Pch = Ech_x * cp.conj(Ech_x) + Ech_y * cp.conj(Ech_y)
@@ -1050,7 +1051,8 @@ def manakovSSFwRaman(Ei, param):
                 hz_ = hz
 
             # define the linear operator
-            linOperator = cp.exp(argLimOp * (hz_ / 2))
+            α = calcEffectiveAttenuation(z_current + hz_, z_current, zSpan, alphaEff)
+            linOperator = cp.exp((cp.asarray(-α / 2, dtype=prec) + argLimOp) * (hz_ / 2))
 
             # First linear step (frequency domain)
             Ex_hd = ifft(fft(Ech_x) * linOperator)
@@ -1084,15 +1086,15 @@ def manakovSSFwRaman(Ei, param):
 
             Ech_x = Ech_x_fd.copy()
             Ech_y = Ech_y_fd.copy()
-
+            
             z_current += hz_  # update propagated distance
 
         # amplification step
         if amp == "edfa":
             Ech_x = Ech_x * cp.exp(-α_extra / 4)
             Ech_y = Ech_y * cp.exp(-α_extra / 4)
-            Ech_x = edfa(Ech_x, paramAmp)
-            Ech_y = edfa(Ech_y, paramAmp)
+            Ech_x = edfa(Ech_x, paramEDFA)
+            Ech_y = edfa(Ech_y, paramEDFA)
             Ech_x = Ech_x * cp.exp(-α_extra / 4)
             Ech_y = Ech_y * cp.exp(-α_extra / 4)
         elif amp == "ideal":
@@ -1117,3 +1119,5 @@ def manakovSSFwRaman(Ei, param):
         Ech[:, 1::2] = Ech_y.T
 
     return (Ech, param) if returnParameters else Ech
+
+
