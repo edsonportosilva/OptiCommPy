@@ -24,7 +24,7 @@ from tqdm.notebook import tqdm
 
 from optic.utils import parameters
 from optic.dsp.core import signal_power
-from optic.models.raman import ramanPowerProfile, calcEffectiveAttenuation, calcRamanPumpPower
+from optic.models.raman import ramanPowerProfile, calcRamanPumpPower, calcStepAttenuation
 
 def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
     """
@@ -417,8 +417,7 @@ def manakovSSF(Ei, param):
     paramEDFA.Fc = Fc
     paramEDFA.Fs = Fs
     paramEDFA.prec = prec
-    paramEDFA.seed = seed
-
+    
     c_kms = cp.asarray(c_kms, dtype=prec)  # speed of light (vacuum) in km/s
     λ = cp.asarray(λ, dtype=prec)
     α = cp.asarray(α, dtype=prec)
@@ -514,10 +513,11 @@ def manakovSSF(Ei, param):
 
         # amplification step
         if amp == "edfa":
+            paramEDFA.seed = seed + spanN if seed is not None else None
             Ech_x = Ech_x * cp.exp(-α_extra / 4)
             Ech_y = Ech_y * cp.exp(-α_extra / 4)
-            Ech_x = edfa(Ech_x, paramAmp)
-            Ech_y = edfa(Ech_y, paramAmp)
+            Ech_x = edfa(Ech_x, paramEDFA)
+            Ech_y = edfa(Ech_y, paramEDFA)
             Ech_x = Ech_x * cp.exp(-α_extra / 4)
             Ech_y = Ech_y * cp.exp(-α_extra / 4)
         elif amp == "ideal":
@@ -565,7 +565,7 @@ def nlinPhaseRot(Ex, Ey, Pch, γ):
         nonlinear phase-shift of each sample of the signal.
 
     """
-    return ((8 / 9) * γ * (Pch + Ex * cp.conj(Ex) + Ey * cp.conj(Ey)) / 2).real
+    return ((8 / 9) * γ * (Pch + Ex * cp.conj(Ex) + Ey * cp.conj(Ey)) / 2).astype(cp.float64)
 
 
 def convergenceCondition(Ex_fd, Ey_fd, Ex_conv, Ey_conv):
@@ -981,8 +981,7 @@ def manakovSSFwRaman(Ei, param):
     paramEDFA.Fc = Fc
     paramEDFA.Fs = Fs
     paramEDFA.prec = prec
-    paramEDFA.seed = seed
-
+    
     # Raman parameters    
     paramRaman = parameters()
     paramRaman.L = Lspan
@@ -1000,9 +999,9 @@ def manakovSSFwRaman(Ei, param):
     λ = cp.asarray(λ, dtype=prec)   
     β2 = cp.asarray(β2, dtype=prec)
     γ = cp.asarray(γ, dtype=prec)
-    #hz = cp.asarray(hz, dtype=prec)
+    hz = cp.asarray(hz, dtype=cp.float64)
     Ltotal = cp.asarray(Ltotal, dtype=prec)
-    maxNlinPhaseRot = cp.asarray(maxNlinPhaseRot, dtype=prec)
+    maxNlinPhaseRot = cp.asarray(maxNlinPhaseRot, dtype=cp.float64)
 
     # generate frequency axis
     Nfft = len(Ei)
@@ -1051,12 +1050,14 @@ def manakovSSFwRaman(Ei, param):
                 hz_ = hz
 
             # define the linear operator
-            α = calcEffectiveAttenuation(z_current + hz_, z_current, zSpan, alphaEff)
-            linOperator = cp.exp((cp.asarray(-α / 2, dtype=prec) + argLimOp) * (hz_ / 2))
+            α = calcStepAttenuation(cp.asnumpy(z_current + hz_), cp.asnumpy(z_current), zSpan, Pz) / (10 * np.log10(np.exp(1)))
+
+            linOperator = cp.exp(argLimOp * (hz_ / 2))
+            Att = cp.exp(cp.asarray(-α / 2, dtype=cp.float64) * (hz_ / 2))
 
             # First linear step (frequency domain)
-            Ex_hd = ifft(fft(Ech_x) * linOperator)
-            Ey_hd = ifft(fft(Ech_y) * linOperator)
+            Ex_hd = ifft(fft(Ech_x) * linOperator) * Att
+            Ey_hd = ifft(fft(Ech_y) * linOperator) * Att
 
             # Nonlinear step (time domain)
             for nIter in range(maxIter):
@@ -1066,8 +1067,8 @@ def manakovSSFwRaman(Ei, param):
                 Ech_y_fd = Ey_hd * rotOperator
 
                 # Second linear step (frequency domain)
-                Ech_x_fd = ifft(fft(Ech_x_fd) * linOperator)
-                Ech_y_fd = ifft(fft(Ech_y_fd) * linOperator)
+                Ech_x_fd = ifft(fft(Ech_x_fd) * linOperator) * Att
+                Ech_y_fd = ifft(fft(Ech_y_fd) * linOperator) * Att
 
                 # check convergence o trapezoidal integration in phiRot
                 lim = convergenceCondition(Ech_x_fd, Ech_y_fd, Ex_conv, Ey_conv)
@@ -1091,6 +1092,7 @@ def manakovSSFwRaman(Ei, param):
 
         # amplification step
         if amp == "edfa":
+            paramEDFA.seed = seed + spanN if seed is not None else None
             Ech_x = Ech_x * cp.exp(-α_extra / 4)
             Ech_y = Ech_y * cp.exp(-α_extra / 4)
             Ech_x = edfa(Ech_x, paramEDFA)
