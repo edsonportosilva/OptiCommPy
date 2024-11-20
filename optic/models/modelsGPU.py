@@ -24,7 +24,13 @@ from tqdm.notebook import tqdm
 
 from optic.utils import parameters
 from optic.dsp.core import signal_power
-from optic.models.raman import ramanPowerProfile, calcRamanPumpPower, calcStepAttenuation
+from optic.models.raman import (
+    ramanPowerProfile,
+    calcRamanPumpPower,
+    calcStepAttenuation,
+    calcStepNoise,
+)
+
 
 def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
     """
@@ -160,7 +166,7 @@ def ssfm(Ei, param):
 
     References
     ----------
-    [1] G. P. Agrawal, Nonlinear Fiber Optics, Elsevier Science, 2013. 
+    [1] G. P. Agrawal, Nonlinear Fiber Optics, Elsevier Science, 2013.
 
     [2] O. V. Sinkin, R. Holzlöhner, J. Zweck, e C. R. Menyuk, “Optimization of the split-step Fourier method in modeling optical-fiber communications systems”, Journal of Lightwave Technology, vol. 21, nº 1, p. 61–68, jan. 2003, doi: 10.1109/JLT.2003.808628.
 
@@ -417,7 +423,7 @@ def manakovSSF(Ei, param):
     paramEDFA.Fc = Fc
     paramEDFA.Fs = Fs
     paramEDFA.prec = prec
-    
+
     c_kms = cp.asarray(c_kms, dtype=prec)  # speed of light (vacuum) in km/s
     λ = cp.asarray(λ, dtype=prec)
     α = cp.asarray(α, dtype=prec)
@@ -646,7 +652,7 @@ def manakovDBP(Ei, param):
         Optical signal after nonlinear backward propagation.
     param : parameter object  (struct)
         Object with physical/simulation parameters used in the split-step alg.
-    
+
     References
     ----------
     [1] E. Ip e J. M. Kahn, “Compensation of dispersion and nonlinear impairments using digital backpropagation”, Journal of Lightwave Technology, vol. 26, nº 20, p. 3416–3425, 2008, doi: 10.1109/JLT.2008.927791.
@@ -839,7 +845,7 @@ def setPowerforParSSFM(sig, powers):
 
 def manakovSSFwRaman(Ei, param):
     """
-    Run the Manakov split-step Fourier model (symmetric, dual-pol.).
+    Run the Manakov split-step Fourier model (symmetric, dual-pol.) with Raman+EDFA amplification.
 
     Parameters
     ----------
@@ -870,6 +876,20 @@ def manakovSSFwRaman(Ei, param):
         - param.amp: 'edfa', 'ideal', or 'None. [default:'edfa']
 
         - param.NF: edfa noise figure [dB] [default: 4.5 dB]
+
+        - param.alphaPump: Raman pump attenuation coefficient [dB/km][default: 0.3 dB/km]
+
+        - param.ramanGain: Raman gain coefficient [1/W/km][default: 10 1/W/km]
+
+        - param.ramanConfig: Raman configuration ['backward', 'forward'][default: 'backward']
+
+        - param.ramanRatio: Raman pump power ratio [default: 0.5]
+
+        - param.ramanGr: Raman gain efficiency [default: 0.6]
+
+        - param.ramanStep: Raman pump step-size [km][default: 0.5 km]
+
+        - param.extraLoss: extra loss [dB] [default: 0 dB]
 
         - param.maxIter: max number of iter. in the trap. integration [default: 10]
 
@@ -918,7 +938,7 @@ def manakovSSFwRaman(Ei, param):
     param.Fc = getattr(param, "Fc", 193.1e12)
     param.prec = getattr(param, "prec", cp.complex128)
     param.amp = getattr(param, "amp", "edfa")
-    param.edfaGain = getattr(param, "edfaGain", 22)    
+    param.edfaGain = getattr(param, "edfaGain", 22)
     param.NF = getattr(param, "NF", 4.5)
     param.alphaPump = getattr(param, "alphaPump", 0.3)
     param.ramanGain = getattr(param, "ramanGain", 10)
@@ -939,7 +959,7 @@ def manakovSSFwRaman(Ei, param):
     Ltotal = param.Ltotal
     Lspan = param.Lspan
     hz = param.hz
-    alpha = param.alpha
+    alphaSignal = param.alpha
     D = param.D
     gamma = param.gamma
     amp = param.amp
@@ -969,7 +989,7 @@ def manakovSSFwRaman(Ei, param):
     # channel parameters
     c_kms = const.c / 1e3  # speed of light (vacuum) in km/s
     λ = c_kms / Fc
-    α = alpha / (10 * np.log10(np.exp(1)))
+    alphaSignal_lin = alphaSignal / (10 * np.log10(np.exp(1)))
     α_extra = extraLoss / (10 * np.log10(np.exp(1)))
     β2 = -(D * λ**2) / (2 * np.pi * c_kms)
     γ = gamma
@@ -981,13 +1001,13 @@ def manakovSSFwRaman(Ei, param):
     paramEDFA.Fc = Fc
     paramEDFA.Fs = Fs
     paramEDFA.prec = prec
-    
-    # Raman parameters    
+
+    # Raman parameters
     paramRaman = parameters()
     paramRaman.L = Lspan
-    paramRaman.alphaSignal = alpha
+    paramRaman.alphaSignal = alphaSignal
     paramRaman.alphaPump = alphaPump
-    paramRaman.gr = ramanGr   
+    paramRaman.gr = ramanGr
     paramRaman.step = ramanStep
     paramRaman.config = ramanConfig
     paramRaman.ratio = ramanRatio
@@ -996,7 +1016,7 @@ def manakovSSFwRaman(Ei, param):
     alphaEff, Nase, zSpan, Pz = ramanPowerProfile(paramRaman)
 
     c_kms = cp.asarray(c_kms, dtype=prec)  # speed of light (vacuum) in km/s
-    λ = cp.asarray(λ, dtype=prec)   
+    λ = cp.asarray(λ, dtype=prec)
     β2 = cp.asarray(β2, dtype=prec)
     γ = cp.asarray(γ, dtype=prec)
     hz = cp.asarray(hz, dtype=cp.float64)
@@ -1029,7 +1049,7 @@ def manakovSSFwRaman(Ei, param):
         Ex_conv = Ech_x.copy()
         Ey_conv = Ech_y.copy()
         z_current = 0
-        
+
         # fiber propagation steps
         while z_current < Lspan:
             Pch = Ech_x * cp.conj(Ech_x) + Ech_y * cp.conj(Ech_y)
@@ -1050,14 +1070,20 @@ def manakovSSFwRaman(Ei, param):
                 hz_ = hz
 
             # define the linear operator
-            α = calcStepAttenuation(cp.asnumpy(z_current + hz_), cp.asnumpy(z_current), zSpan, Pz) / (10 * np.log10(np.exp(1)))
+            α = calcStepAttenuation(
+                cp.asnumpy(z_current + hz_), cp.asnumpy(z_current), zSpan, Pz
+            ) / (10 * np.log10(np.exp(1)))
 
-            linOperator = cp.exp(argLimOp * (hz_ / 2))
-            Att = cp.exp(cp.asarray(-α / 2, dtype=cp.float64) * (hz_ / 2))
+            dispersionOperator = cp.exp(argLimOp * (hz_ / 2))
+            attenuationOperator = cp.exp(
+                cp.asarray(-α / 2, dtype=cp.float64) * (hz_ / 2)
+            )
+
+            linOperator = dispersionOperator * attenuationOperator
 
             # First linear step (frequency domain)
-            Ex_hd = ifft(fft(Ech_x) * linOperator) * Att
-            Ey_hd = ifft(fft(Ech_y) * linOperator) * Att
+            Ex_hd = ifft(fft(Ech_x) * linOperator)
+            Ey_hd = ifft(fft(Ech_y) * linOperator)
 
             # Nonlinear step (time domain)
             for nIter in range(maxIter):
@@ -1067,8 +1093,8 @@ def manakovSSFwRaman(Ei, param):
                 Ech_y_fd = Ey_hd * rotOperator
 
                 # Second linear step (frequency domain)
-                Ech_x_fd = ifft(fft(Ech_x_fd) * linOperator) * Att
-                Ech_y_fd = ifft(fft(Ech_y_fd) * linOperator) * Att
+                Ech_x_fd = ifft(fft(Ech_x_fd) * linOperator)
+                Ech_y_fd = ifft(fft(Ech_y_fd) * linOperator)
 
                 # check convergence o trapezoidal integration in phiRot
                 lim = convergenceCondition(Ech_x_fd, Ech_y_fd, Ex_conv, Ey_conv)
@@ -1087,7 +1113,17 @@ def manakovSSFwRaman(Ei, param):
 
             Ech_x = Ech_x_fd.copy()
             Ech_y = Ech_y_fd.copy()
-            
+
+            deltaNoise = calcStepNoise(
+                cp.asnumpy(z_current + hz_),
+                cp.asnumpy(z_current),
+                zSpan,
+                Nase,
+                alphaSignal_lin,
+            )
+            Ech_x = ramanASEnoise(Ech_x, deltaNoise, Fs)
+            Ech_y = ramanASEnoise(Ech_y, deltaNoise, Fs)
+
             z_current += hz_  # update propagated distance
 
         # amplification step
@@ -1100,8 +1136,8 @@ def manakovSSFwRaman(Ei, param):
             Ech_x = Ech_x * cp.exp(-α_extra / 4)
             Ech_y = Ech_y * cp.exp(-α_extra / 4)
         elif amp == "ideal":
-            Ech_x = Ech_x * cp.exp(α / 2 * Lspan)
-            Ech_y = Ech_y * cp.exp(α / 2 * Lspan)
+            Ech_x = Ech_x * cp.exp(alphaSignal_lin / 2 * Lspan + α_extra / 2)
+            Ech_y = Ech_y * cp.exp(alphaSignal_lin / 2 * Lspan + α_extra / 2)
         elif amp is None:
             Ech_x = Ech_x * cp.exp(0)
             Ech_y = Ech_y * cp.exp(0)
@@ -1123,3 +1159,32 @@ def manakovSSFwRaman(Ei, param):
     return (Ech, param) if returnParameters else Ech
 
 
+def ramanASEnoise(Ei, N_ase, Fs, seed=None, prec=cp.complex128):
+    """
+    Add Raman ASE noise to the input signal.
+
+    Parameters
+    ----------
+    Ei : np.array
+        Input optical signal field.
+    N_ase : real scalar
+         ASE noise density [W/Hz].
+    Fs : real scalar
+        Sampling frequency [Hz].
+    seed : int, optional
+        Seed for the random number generator. The default is None.
+    prec : numpy dtype, optional
+        Numerical precision. The default is cp.complex128.
+
+    Returns
+    -------
+    Ei : np.array
+        Input optical signal field with Raman ASE noise.
+
+    """
+    p_noise = N_ase * Fs
+
+    noise = gaussianComplexNoise(Ei.shape, p_noise, seed)
+    noise = cp.array(noise).astype(prec)
+
+    return Ei + noise
