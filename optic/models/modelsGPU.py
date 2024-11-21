@@ -1136,11 +1136,15 @@ def manakovSSFwRaman(Ei, param):
             Ech_x = Ech_x * cp.exp(-α_extra / 4)
             Ech_y = Ech_y * cp.exp(-α_extra / 4)
         elif amp == "ideal":
+            Ech_x = Ech_x * cp.exp(-α_extra / 4)
+            Ech_y = Ech_y * cp.exp(-α_extra / 4)
             Ech_x = Ech_x * cp.exp(alphaSignal_lin / 2 * Lspan + α_extra / 2)
             Ech_y = Ech_y * cp.exp(alphaSignal_lin / 2 * Lspan + α_extra / 2)
+            Ech_x = Ech_x * cp.exp(-α_extra / 4)
+            Ech_y = Ech_y * cp.exp(-α_extra / 4)
         elif amp is None:
-            Ech_x = Ech_x * cp.exp(0)
-            Ech_y = Ech_y * cp.exp(0)
+            Ech_x = Ech_x * cp.exp(-α_extra / 2)
+            Ech_y = Ech_y * cp.exp(-α_extra / 2)
         if spanN in saveSpanN:
             Ech_spans[:, 2 * indRecSpan : 2 * indRecSpan + 1] = Ech_x.T
             Ech_spans[:, 2 * indRecSpan + 1 : 2 * indRecSpan + 2] = Ech_y.T
