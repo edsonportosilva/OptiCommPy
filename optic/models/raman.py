@@ -8,7 +8,7 @@ Models for Raman distributed amplification (:mod:`optic.models.raman`)
 
 """
 import numpy as np
-from optic.utils import parameters
+from optic.utils import parameters, lin2dB, dBm2W
 from numba import njit
 from scipy import constants as const  # Import physical constants
 
@@ -105,8 +105,8 @@ def ramanPowerProfile(param):
     Fc = getattr(param, "Fc", 193.1e12)
 
     # Convert input powers from dBm to linear scale (W)
-    totalPumpPower = 10 ** (totalPumpPower / 10) * 1e-3
-    Pin = 10 ** (Pin / 10) * 1e-3
+    totalPumpPower = dBm2W(totalPumpPower)
+    Pin = dBm2W(Pin)
 
     # Convert attenuation from dB/km to linear scale
     alphaPump = alphaPump / (10 * np.log10(np.exp(1)))
@@ -116,10 +116,8 @@ def ramanPowerProfile(param):
     z = np.arange(0, L + step, step)
 
     if config == "backward":  # backwand pumping
-        # Pz = Pin * np.exp(gr * totalPumpPower * np.exp(-alphaPump * L) * (np.exp(alphaPump * z) - 1) / alphaPump - alphaSignal * z)
         ratio = 1
     elif config == "forward":  # forward pumping
-        # Pz = Pin * np.exp(gr * totalPumpPower * (1 - np.exp(-alphaPump * z))/alphaPump  - alphaSignal * z)
         ratio = 0
     elif config == "bidirectional":  # bidirectional pumping
         pass
@@ -149,28 +147,12 @@ def ramanPowerProfile(param):
         # Calculate ASE noise power  ([1] Eq. (2.2.5))
         Nase[i] = nsp * const.h * Fc * gr * Gz[i] * np.trapz(Pp[0:i] / Gz[0:i], dx=step)
 
-        # # Calculate noise variance added per step
-        # if i==0:
-        #     var[i] = Nase[i]
-        #     sum[i] = Nase[i]
-        # else:
-        #     var[i] = Nase[i] - Nase[i-1]*np.exp(-alphaSignal*step)
-        #     sum[i] = sum[i-1]*np.exp(-alphaSignal*step) + var[i]
-
     # Compute signal power profile along the fiber ([1] Eq. (2.1.14))
     Pz = Pin * np.exp(gr * intPump - alphaSignal * z)  # Calculate signal power profile
 
-    Pz_dBm = 10 * np.log10(Pz / 1e-3)  # Convert signal power to dBm
+    Pz_dBm = lin2dB(Pz / 1e-3)  # Convert signal power to dBm
 
-    # Calculate effective attenuation
-    alpha_eff = -np.gradient(Pz_dBm, step)  # Calculate effective attenuation
-
-    # Compute the average values of alpha_eff and Nase considering the midpoints of the intervals
-    # alpha_eff = (alpha_eff[1:] + alpha_eff[:-1]) / 2
-    # Nase = (Nase[1:] + Nase[:-1]) / 2
-    # z = (z[1:] + z[:-1]) / 2
-
-    return alpha_eff, Nase, z, Pz_dBm
+    return Pz_dBm, Nase, z 
 
 
 def calcRamanPumpPower(gain, paramRaman, maxPump=30):
@@ -218,7 +200,7 @@ def calcRamanPumpPower(gain, paramRaman, maxPump=30):
 
     for ind, pump in enumerate(Pp):
         paramRaman.totalPumpPower = pump
-        alpha_eff, Nase, z, Pz = ramanPowerProfile(paramRaman)
+        Pz, _, _ = ramanPowerProfile(paramRaman)
         gainValues[ind] = Pz[-1] - (Pz[0] - paramRaman.alphaSignal * paramRaman.L)
 
     pumpPower = np.interp(gain, gainValues, Pp)
