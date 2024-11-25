@@ -1013,7 +1013,7 @@ def manakovSSFwRaman(Ei, param):
     paramRaman.ratio = ramanRatio
     paramRaman.totalPumpPower = calcRamanPumpPower(ramanGain, paramRaman)
 
-    alphaEff, Nase, zSpan, Pz = ramanPowerProfile(paramRaman)
+    Pz, Nase, zSpan = ramanPowerProfile(paramRaman)
 
     c_kms = cp.asarray(c_kms, dtype=prec)  # speed of light (vacuum) in km/s
     λ = cp.asarray(λ, dtype=prec)
