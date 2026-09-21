@@ -6,11 +6,20 @@ Models for Raman distributed amplification (:mod:`optic.models.raman`)
 .. autosummary::
    :toctree: generated/
 
+   - pumpPowerProfile: Compute the pump power profile along a fiber span.
+   - ramanPowerProfile: Compute the power profile of the signal, the effective attenuation, and the ASE noise power along a fiber span subject to distributed Raman amplification.
+   - calcRamanPumpPower: Calculate the required pump power to achieve a given Raman gain.
+   - calcEffectiveAttenuation: Calculate the effective attenuation at a given distance x.
+   - calcStepAttenuation: Calculate the attenuation between two points in the fiber.
+   - calcStepNoise: Calculate the noise power to be added between two points in the fiber.
+
 """
+
 import numpy as np
-from optic.utils import parameters, lin2dB, dBm2W
 from numba import njit
 from scipy import constants as const  # Import physical constants
+
+from optic.utils import dBm2W, lin2dB, parameters
 
 
 def pumpPowerProfile(z, dz, totalPumpPower, alphaPump, L, bf_ratio):
@@ -136,23 +145,25 @@ def ramanPowerProfile(param):
             z[i], step / 100, totalPumpPower, alphaPump, L, ratio
         )  # Calculate pump power from 0 to z[i]
         Pp[i] = pump[-1]
-        intPump[i] = np.trapz(
+        intPump[i] = np.trapezoid(
             pump, dx=step / 100
         )  # Integrate pump power from 0 to z[i]
 
         Gz[i] = np.exp(
-            np.trapz(gr * pump - alphaSignal, dx=step / 100)
+            np.trapezoid(gr * pump - alphaSignal, dx=step / 100)
         )  # Integrate gain from 0 to z[i]
 
         # Calculate ASE noise power  ([1] Eq. (2.2.5))
-        Nase[i] = nsp * const.h * Fc * gr * Gz[i] * np.trapz(Pp[0:i] / Gz[0:i], dx=step)
+        Nase[i] = (
+            nsp * const.h * Fc * gr * Gz[i] * np.trapezoid(Pp[0:i] / Gz[0:i], dx=step)
+        )
 
     # Compute signal power profile along the fiber ([1] Eq. (2.1.14))
     Pz = Pin * np.exp(gr * intPump - alphaSignal * z)  # Calculate signal power profile
 
     Pz_dBm = lin2dB(Pz / 1e-3)  # Convert signal power to dBm
 
-    return Pz_dBm, Nase, z 
+    return Pz_dBm, Nase, z
 
 
 def calcRamanPumpPower(gain, paramRaman, maxPump=30):
@@ -220,6 +231,11 @@ def calcEffectiveAttenuation(zNext, zCurrent, zValues, alpha_eff):
         Fiber length (km)
     alpha_eff : numpy array
         Effective attenuation along the fiber (dB/km)
+
+    Returns
+    -------
+    alphaEff : float
+        Effective attenuation at distance x (dB/km)
     """
     return (
         np.interp(zNext, zValues, alpha_eff) + np.interp(zCurrent, zValues, alpha_eff)
@@ -241,6 +257,11 @@ def calcStepAttenuation(zNext, zCurrent, zValues, Pz_dBm):
         Fiber length (km)
     Pz_dBm : numpy array
         Signal power profile along the fiber (dBm)
+
+    Returns
+    -------
+    deltaAlpha : float
+        Attenuation between zCurrent and zNext (dB/km)
     """
     pNext = np.interp(zNext, zValues, Pz_dBm)
     pCurrent = np.interp(zCurrent, zValues, Pz_dBm)
@@ -266,6 +287,11 @@ def calcStepNoise(zNext, zCurrent, zValues, Nase, alphaSignal):
         ASE noise power (W/Hz)
     alphaSignal : float
         Signal attenuation coefficient (dB/km)
+
+    Returns
+    -------
+    deltaNase : float
+        Noise power to be added between zCurrent and zNext (W/Hz)
     """
     step = zNext - zCurrent
     nNext = np.interp(zNext, zValues, Nase)
