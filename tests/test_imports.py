@@ -23,6 +23,7 @@ MODULES = [
     "optic.dsp.clockRecovery",
     "optic.dsp.core",
     "optic.dsp.equalization",
+    "optic.dsp.estimation",
     "optic.dsp.synchronization",
     "optic.models.amplification",
     "optic.models.channels",
