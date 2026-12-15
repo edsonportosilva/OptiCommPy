@@ -201,7 +201,50 @@ class TestResampling:
 
 
 class TestQuantizer:
-    # quantizer() indexes x.shape[1], so inputs must be 2D
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int64])
+    @pytest.mark.parametrize("stride", [1, 2, -1])
+    def test_quantizer_preserves_1d_shape_and_matches_single_column(self, dtype, stride):
+        x = np.array([-2, -1, 0, 1, 2], dtype=dtype)[::stride]
+        before = x.copy()
+
+        y = quantizer(x, 2, 1, -1)
+
+        assert y.shape == x.shape
+        assert y.dtype == np.float64
+        np.testing.assert_array_equal(y, quantizer(x[:, None], 2, 1, -1)[:, 0])
+        np.testing.assert_array_equal(x, before)
+
+    @pytest.mark.parametrize("layout", ["C", "F", "transpose", "reverse", "readonly"])
+    def test_quantizer_preserves_matrix_values_and_input(self, layout):
+        x = np.array([[-2., -0.4], [0.4, 2.]])
+        expected = np.array([[-1., -1/3], [1/3, 1.]])
+        if layout == "F":
+            x = np.asfortranarray(x)
+        elif layout == "transpose":
+            x, expected = x.T, expected.T
+        elif layout == "reverse":
+            x, expected = x[::-1], expected[::-1]
+        elif layout == "readonly":
+            x.flags.writeable = False
+        before = x.copy()
+
+        y = quantizer(x, 2, 1, -1)
+
+        assert y.shape == x.shape
+        np.testing.assert_allclose(y, expected, atol=1e-15)
+        np.testing.assert_array_equal(x, before)
+
+    @pytest.mark.parametrize("shape", [(0,), (0, 2)])
+    def test_quantizer_preserves_empty_shape(self, shape):
+        y = quantizer(np.empty(shape), 2, 1, -1)
+        assert y.shape == shape
+        assert y.dtype == np.float64
+
+    @pytest.mark.parametrize("shape", [(), (2, 2, 2)])
+    def test_quantizer_rejects_unsupported_dimensions(self, shape):
+        with pytest.raises(ValueError, match="1D or 2D"):
+            quantizer(np.zeros(shape), 2, 1, -1)
+
     @pytest.mark.parametrize("nBits", [2, 4, 6])
     def test_quantizer_produces_at_most_two_to_the_nBits_levels(self, nBits):
         x = np.linspace(-1, 1, 5000).reshape(-1, 1)
