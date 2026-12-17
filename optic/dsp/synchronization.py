@@ -53,6 +53,7 @@ def syncDataSequences(rx, tx, param):
         - param.constType : type of constellation [Default: 'pam']
         - param.M : modulation order. [default: 4]
         - param.deskewIQ : estimate and compensate the time skew between the Q and I components of each received mode before synchronization (I is taken as reference). [default: False]
+        - param.maxSkew : maximum absolute IQ skew searched when param.deskewIQ is True, in samples. If None, skews up to half the length of the transmitted sequence are accepted. [default: None]
 
     Returns
     -------
@@ -138,6 +139,7 @@ def syncDataSequences(rx, tx, param):
         paramSkew = parameters()
         paramSkew.SpS = SpS
         paramSkew.rollOff = rollOff
+        paramSkew.maxSkew = getattr(param, "maxSkew", None)
         txRef = txWave if reference == "symbols" else tx
         skew = estimateIQSkewRef(rx, txRef, paramSkew)
         # same shape and dtype as the input; the Q samples that are not available
