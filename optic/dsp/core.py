@@ -803,8 +803,6 @@ def symbolSync(rx, tx, SpS, mode="amp"):
         # If tx is a 1D array, reshape it to a 2D array
         tx = tx.reshape(len(tx), 1)
 
-    nModes = rx.shape[1]
-
     if SpS > 1:
         # decimate received signal
         paramDec = parameters()
@@ -813,8 +811,29 @@ def symbolSync(rx, tx, SpS, mode="amp"):
 
         rx = decimate(rx, paramDec)
 
-    # calculate time delay
+    swap, rot, conj, delay = _symbolSyncParams(rx, tx, mode)
+    tx = _applySymbolSync(tx, swap, rot, conj, delay)
+
+    if input1D:
+        # If the output is 1D, return it as a 1D array
+        tx = tx.flatten()
+
+    return tx
+
+
+def _symbolSyncParams(rx, tx, mode="amp"):
+    """
+    Estimate the operations that synchronize tx to rx (both 2D, at the same rate).
+
+    Returns the mode permutation `swap` (output mode k is taken from tx mode
+    swap[k]), the rotation `rot[k]` and the conjugation flag `conj[k]` applied to
+    each output mode, and the circular delay `delay[k]` (samples) to be removed.
+    """
+    nModes = rx.shape[1]
+
     delay = np.zeros(nModes)
+    rotOut = np.ones(nModes, dtype=complex)
+    conjOut = np.zeros(nModes, dtype=bool)
 
     corrMatrix = np.zeros((nModes, nModes))
     rot = np.ones((nModes, nModes), dtype=np.complex64)
@@ -831,10 +850,8 @@ def symbolSync(rx, tx, SpS, mode="amp"):
 
         swap = np.argmax(corrMatrix, axis=0)
 
-        tx = tx[:, swap]
-
         for k in range(nModes):
-            abs_tx = np.abs(tx[:, k])
+            abs_tx = np.abs(tx[:, swap[k]])
             abs_tx -= np.mean(abs_tx)
             abs_rx = np.abs(rx[:, k])
             abs_rx -= np.mean(abs_rx)
@@ -867,30 +884,36 @@ def symbolSync(rx, tx, SpS, mode="amp"):
                         rot[m, n] = 1j
 
         swap = np.argmax(corrMatrix, axis=0)
-        tx = tx[:, swap]
 
         for k in range(nModes):
             # apply rotation
-            tx[:, k] = rot[k, swap[k]] * tx[:, k]
+            rotOut[k] = rot[k, swap[k]]
+            txk = rotOut[k] * tx[:, swap[k]]
 
             # calculate delay
-            delay[k] = finddelay(np.real(tx[:, k]), np.real(rx[:, k]))
+            delay[k] = finddelay(np.real(txk), np.real(rx[:, k]))
 
             # check if conjugation is needed
-            cii = signal.correlate(np.imag(tx[:, k]), np.imag(rx[:, k]))
+            cii = signal.correlate(np.imag(txk), np.imag(rx[:, k]))
             cii_peak = cii[np.argmax(np.abs(cii))]
 
-            if cii_peak < 0:
-                tx[:, k] = tx[:, k].conj()
+            conjOut[k] = cii_peak < 0
 
-    # compensate time delay
-    for k in range(nModes):
+    return swap, rotOut, conjOut, delay
+
+
+def _applySymbolSync(tx, swap, rot, conj, delay):
+    """Apply the operations estimated by _symbolSyncParams to tx (2D)."""
+    tx = tx[:, swap]
+    if np.any(rot != 1) or np.any(conj):
+        tx = tx.astype(complex)
+    for k in range(tx.shape[1]):
+        if rot[k] != 1:
+            tx[:, k] = rot[k] * tx[:, k]
+        if conj[k]:
+            tx[:, k] = tx[:, k].conj()
+        # compensate time delay
         tx[:, k] = np.roll(tx[:, k], -int(delay[k]))
-
-    if input1D:
-        # If the output is 1D, return it as a 1D array
-        tx = tx.flatten()
-
     return tx
 
 
