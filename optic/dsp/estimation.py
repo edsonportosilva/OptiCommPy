@@ -9,6 +9,7 @@ DSP algorithms for parameter estimation (:mod:`optic.dsp.estimation`)
    estimateIQImbalanceWL    -- Estimate receiver IQ imbalance and IQ skew from the taps of a widely-linear MIMO equalizer.
    estimateIQImbalanceBlind -- Blind estimation of receiver IQ imbalance and IQ skew from the second-order statistics of the received signal.
    wlIdentifiabilityIndex   -- Check whether the received signal allows receiver IQ impairments to be separated from the transmitted signal.
+   estimateIQSkewRef        -- Estimate the time skew between the Q and I components of each received mode using a reference signal.
 """
 
 """Estimators of physical/device parameters from simulated or experimental data."""
@@ -445,3 +446,189 @@ def wlIdentifiabilityIndex(sigIn, param=None):
             )
 
     return index
+
+
+def _centeredSq(x):
+    """Return x**2 (real x) or |x|**2 (complex x) with the mean removed."""
+    p = np.abs(x) ** 2
+    return p - np.mean(p)
+
+
+def _shiftInt(x, d):
+    """Return y with y[n] = x[n + d] (integer d), zero-filled where unavailable."""
+    y = np.zeros_like(x)
+    N = len(x)
+    if d >= 0:
+        y[: N - d] = x[d:]
+    else:
+        y[-d:] = x[: N + d]
+    return y
+
+
+def _residualSkew(a, b, e, fMax, Nfft):
+    """Weighted LS slope of the phase of the cross-spectra (b, e) / (a, e), in samples."""
+    nBlocks = len(a) // Nfft
+    win = np.hanning(Nfft)
+    CI = np.zeros(Nfft, dtype=complex)
+    CQ = np.zeros(Nfft, dtype=complex)
+    for k in range(nBlocks):
+        sl = slice(k * Nfft, (k + 1) * Nfft)
+        E = np.conj(np.fft.fft(win * e[sl]))
+        CI += np.fft.fft(win * a[sl]) * E
+        CQ += np.fft.fft(win * b[sl]) * E
+    f = np.fft.fftfreq(Nfft)  # cycles/sample
+    band = (np.abs(f) > 0) & (np.abs(f) <= fMax)
+    ψ = np.angle(CQ[band] * np.conj(CI[band]))
+    w = np.abs(CQ[band]) * np.abs(CI[band])
+    fb = f[band]
+    # ψ(f) = -2π f τ  (Q delayed by τ samples with respect to I)
+    return -np.sum(w * fb * ψ) / (2 * np.pi * np.sum(w * fb**2))
+
+
+def estimateIQSkewRef(rx, tx, param=None):
+    r"""
+    Estimate the time skew between the Q and I components of each received mode using a reference signal.
+
+    Parameters
+    ----------
+    rx : np.array
+        Received signal, with shape (nSamples, nModes), sampled at SpS samples per
+        symbol. It does not need to be synchronized with `tx`, and may contain
+        frequency offset, phase noise and polarization mixing.
+    tx : np.array
+        Reference (transmitted) signal at the same sampling rate of `rx`, with shape
+        (nSamplesTx, nModesTx): either the transmitted waveform or the transmitted
+        symbols upsampled by zero insertion. If it is shorter than `rx`, it is
+        assumed to be periodic and is repeated.
+    param : optic.utils.parameters object, optional
+        Parameter object containing the following attributes:
+
+        - param.SpS : int, samples per symbol of `rx` and `tx` [default: 2]
+        - param.rollOff : float, roll-off factor of the signal spectrum, used to set the default fitting band [default: 0.1]
+        - param.fitBand : float, maximum frequency (in units of the symbol rate) used to estimate the fractional part of the skew. If None, it is set to 0.9 min(SpS/2, SpS - 1 - rollOff) [default: None]
+        - param.Nfft : int, FFT size used for the fractional estimation [default: 1024]
+        - param.nIter : int, number of refinement iterations of the fractional estimation [default: 3]
+        - param.Fs : float, sampling frequency [Hz], used only to print the skew in ps [default: None]
+        - param.printResults : bool, print the estimates [default: False]
+
+    Returns
+    -------
+    skew : np.array
+        Delay of the Q component with respect to the I component of each received
+        mode, in samples (positive: Q lags I). Divide by the sampling frequency to
+        obtain the skew in seconds. The estimates can be passed directly to
+        :func:`optic.dsp.core.compensateIQSkew`.
+
+    Notes
+    -----
+    Writing the received field of a mode as :math:`r(t)` (any combination of the
+    transmitted modes, rotated by an arbitrary, possibly time-varying, phase), the
+    squared I and Q components are
+
+    .. math::
+        r_I^2(t) = \frac{|r(t)|^2 + \mathrm{Re}\{r^2(t)\}}{2},\qquad
+        r_Q^2(t-\tau) = \frac{|r(t-\tau)|^2 - \mathrm{Re}\{r^2(t-\tau)\}}{2}. \tag{1}
+
+    The terms :math:`|r|^2` do not depend on the carrier phase, and are correlated
+    with the instantaneous power :math:`e_m(t) = |s_m(t)|^2` of the transmitted mode
+    that dominates :math:`r`. For QAM constellations, :math:`\mathbb{E}[s^2|s|^2] = 0`,
+    so the terms :math:`\mathrm{Re}\{r^2\}` are uncorrelated with :math:`e_m`. Hence,
+    the cross-correlations of :math:`r_I^2` and :math:`r_Q^2` with :math:`e_m` peak at
+    lags that differ exactly by the IQ skew :math:`\tau`, regardless of frequency
+    offset, phase noise and polarization rotation. Note that the I and Q components
+    of the received signal alone do not carry this information, since the I and Q
+    components of square QAM symbols are independent.
+
+    The skew is estimated in two steps:
+
+    1. Integer part: difference between the lags of the peaks of the
+       cross-correlations of :math:`r_I^2` and :math:`r_Q^2` with :math:`e_m`, searched
+       over all lags (arbitrarily large skews are supported). When `tx` is periodic,
+       the skew is reduced modulo its period.
+    2. Fractional part: after aligning Q to I, the phase of the ratio between the
+       cross-spectra of :math:`r_Q^2` and :math:`r_I^2` with :math:`e_m` is
+       :math:`-2\pi f\tau`, and :math:`\tau` is obtained from a weighted least-squares
+       fit of its slope. Since squaring doubles the bandwidth, only frequencies free
+       of aliasing, :math:`|f| < (SpS - 1 - \alpha)R_s`, are used: the fractional
+       estimate requires SpS ≥ 2 (with SpS = 1, only the integer part is estimated).
+       The estimate is refined iteratively.
+
+    The method requires a reference with non-constant instantaneous power: QAM
+    symbols, or the pulse-shaped waveform of any format. For constant-modulus symbol
+    references (e.g. QPSK), use the transmitted waveform as reference.
+    """
+    if param is None:
+        param = []
+
+    SpS = getattr(param, "SpS", 2)
+    rollOff = getattr(param, "rollOff", 0.1)
+    fitBand = getattr(param, "fitBand", None)
+    Nfft = getattr(param, "Nfft", 1024)
+    nIter = getattr(param, "nIter", 3)
+    Fs = getattr(param, "Fs", None)
+    printResults = getattr(param, "printResults", False)
+
+    from scipy.signal import correlate
+    from optic.dsp.core import compensateIQSkew
+
+    rx = np.asarray(rx)
+    tx = np.asarray(tx)
+    if rx.ndim == 1:
+        rx = rx.reshape(-1, 1)
+    if tx.ndim == 1:
+        tx = tx.reshape(-1, 1)
+
+    N, nModes = rx.shape
+    P = tx.shape[0]  # period of the reference
+    tx_ = np.tile(tx, (int(np.ceil(N / P)), 1))[:N]
+
+    if fitBand is None:
+        fitBand = 0.9 * min(SpS / 2, SpS - 1 - rollOff)
+    fMax = fitBand / SpS  # cycles/sample
+    Nfft = min(Nfft, N)
+
+    e = np.stack([_centeredSq(tx_[:, m]) for m in range(tx_.shape[1])], axis=1)
+
+    skew = np.zeros(nModes)
+    for n in range(nModes):
+        a = _centeredSq(rx[:, n].real)
+        b = _centeredSq(rx[:, n].imag)
+
+        # 1) integer part: lags of the correlation peaks of rI^2 and rQ^2 with e_m
+        nModesTx = e.shape[1]
+        score = np.zeros(nModesTx)
+        dI = np.zeros(nModesTx, dtype=int)
+        dQ = np.zeros(nModesTx, dtype=int)
+        for m in range(nModesTx):
+            cI = correlate(a, e[:, m], mode="full", method="fft")
+            cQ = correlate(b, e[:, m], mode="full", method="fft")
+            score[m] = np.max(cI) + np.max(cQ)
+            dI[m] = np.argmax(cI) - (N - 1)
+            dQ[m] = np.argmax(cQ) - (N - 1)
+        m = int(np.argmax(score))  # dominant transmitted mode
+
+        k = dQ[m] - dI[m]
+        if P < N:  # periodic reference: reduce modulo the period
+            k = int((k + P // 2) % P - P // 2)
+
+        # reference aligned with the I component: eAl[n] ~ a[n]
+        eAl = _shiftInt(e[:, m], -dI[m])
+
+        # 2) fractional part
+        τ = float(k)
+        if fMax > 0:
+            for _ in range(nIter):
+                xQ = compensateIQSkew(1j * rx[:, n].imag, τ)
+                bAl = _centeredSq(xQ.imag)
+                τ += _residualSkew(a, bAl, eAl, fMax, Nfft)
+        skew[n] = τ
+
+    if printResults:
+        print("Estimated IQ skew (Q with respect to I):")
+        for n in range(nModes):
+            line = f"  mode {n}: {skew[n]:+.3f} samples ({skew[n] / SpS:+.4f} symbol periods)"
+            if Fs is not None:
+                line += f", {skew[n] / Fs * 1e12:+.3f} ps"
+            print(line)
+
+    return skew
