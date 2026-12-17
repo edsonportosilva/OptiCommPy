@@ -477,7 +477,7 @@ def quantizer(x, nBits=16, maxV=1, minV=-1):
     """
     Δ = (maxV - minV) / (2**nBits - 1)
 
-    d = np.arange(minV, maxV + Δ, Δ)
+    d = np.linspace(minV, maxV, 2**nBits)
     lastLevel = len(d) - 1
 
     y = np.zeros(x.shape, dtype=np.float64)
