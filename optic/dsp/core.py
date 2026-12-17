@@ -30,6 +30,7 @@ Core digital signal processing utilities (:mod:`optic.dsp.core`)
    blockwiseFFTConv        -- Calculates convolutions in the frequency domain.
    freqShift               -- Applies a frequency shift to a signal.
    iqMixing                -- Add IQ mixing (IQ imbalance and skew) to a signal.
+   compensateIQSkew        -- Compensate the time skew of the Q component of each mode with respect to I.
    calcMZM                 -- Fast function to be used in the Mach-Zehnder modulator (MZM) model.
    calcPM                  -- Fast function to be used in the phase modulator (PM) model.
    levinson                -- Solve the Toeplitz system of equations using the Levinson-Durbin algorithm.
@@ -1305,6 +1306,74 @@ def iqMixing(sig, param):
     sQ = delaySignal(np.imag(sig_), delay, Fs).real
 
     return sI + 1j * sQ
+
+
+def compensateIQSkew(sigIn, timeSkew, Fs=1):
+    r"""
+    Compensate the time skew of the Q component of each mode, taking the I component as reference.
+
+    Parameters
+    ----------
+    sigIn : np.array
+        Input signal, with shape (nSamples,) or (nSamples, nModes).
+    timeSkew : float or np.array
+        Delay of the Q component with respect to the I component of each mode, in
+        seconds (or in samples if `Fs` = 1). A positive value means that Q lags I.
+        A scalar is applied to all modes.
+    Fs : float, optional
+        Sampling frequency of the signal [Hz]. Default is 1.
+
+    Returns
+    -------
+    sigOut : np.array
+        Signal with the I components unchanged and the Q components advanced by
+        `timeSkew`, with the same shape as `sigIn`.
+
+    Notes
+    -----
+    For each mode, the output is
+
+    .. math::
+        y(t) = s_I(t) + j\, s_Q(t + \tau), \tag{1}
+
+    where :math:`\tau` is the time skew of that mode. The integer part of the skew
+    (in samples) is applied by shifting the samples, and the fractional part with
+    :func:`delaySignal`, so that arbitrarily large skews can be handled. The last
+    (or first, for negative skews) :math:`\lceil|\tau| F_s\rceil` samples of the Q
+    component are not available and are filled with zeros. With the convention of
+    :func:`iqMixing`, compensating a skew equal to its `timeSkew` parameter aligns
+    the Q component to the I component.
+    """
+    input1D = sigIn.ndim == 1
+    sig = sigIn.reshape(-1, 1) if input1D else sigIn
+    nSamples, nModes = sig.shape
+
+    timeSkew = np.broadcast_to(np.atleast_1d(np.asarray(timeSkew, dtype=float)), (nModes,))
+
+    sigOut = np.array(sig, dtype=complex, copy=True)
+
+    for k in range(nModes):
+        d = timeSkew[k] * Fs  # skew in samples
+        dInt = int(np.round(d))
+        dFrac = d - dInt
+
+        sQ = np.imag(sig[:, k]).astype(float)
+        sQ_ = np.zeros(nSamples)
+        # integer part: sQ_[n] = sQ[n + dInt]
+        if dInt >= 0:
+            sQ_[: nSamples - dInt] = sQ[dInt:]
+        else:
+            sQ_[-dInt:] = sQ[: nSamples + dInt]
+        # fractional part: advance by dFrac samples
+        if dFrac != 0:
+            sQ_ = delaySignal(sQ_, -dFrac, 1).real
+
+        sigOut[:, k] = np.real(sig[:, k]) + 1j * sQ_
+
+    if input1D:
+        sigOut = sigOut.flatten()
+
+    return sigOut
 
 
 def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False):
