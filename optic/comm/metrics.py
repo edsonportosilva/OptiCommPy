@@ -813,9 +813,12 @@ def calcEVM(symb, M, constType, symbTx=None):
             decided = constSymb[ind]
         else:
             if constType in ["qam", "psk"]:
-                # correct (possible) phase ambiguity
-                rot = np.mean(symbTx[:, ii] / symb[:, ii])
-                symb[:, ii] = rot * symb[:, ii]
+                # Erasures cannot estimate the complex gain, but they still
+                # contribute to the error against the full reference sequence.
+                nonzero = symb[:, ii] != 0
+                if np.any(nonzero):
+                    rot = np.mean(symbTx[nonzero, ii] / symb[nonzero, ii])
+                    symb[:, ii] = rot * symb[:, ii]
             decided = symbTx[:, ii]
 
         EVM[ii] = np.mean(np.abs(symb[:, ii] - decided) ** 2) / np.mean(
