@@ -454,17 +454,6 @@ def _centeredSq(x):
     return p - np.mean(p)
 
 
-def _shiftInt(x, d):
-    """Return y with y[n] = x[n + d] (integer d), zero-filled where unavailable."""
-    y = np.zeros_like(x)
-    N = len(x)
-    if d >= 0:
-        y[: N - d] = x[d:]
-    else:
-        y[-d:] = x[: N + d]
-    return y
-
-
 def _residualSkew(a, b, e, fMax, Nfft):
     """Weighted LS slope of the phase of the cross-spectra (b, e) / (a, e), in samples."""
     nBlocks = len(a) // Nfft
@@ -498,8 +487,9 @@ def estimateIQSkewRef(rx, tx, param=None):
     tx : np.array
         Reference (transmitted) signal at the same sampling rate of `rx`, with shape
         (nSamplesTx, nModesTx): either the transmitted waveform or the transmitted
-        symbols upsampled by zero insertion. If it is shorter than `rx`, it is
-        assumed to be periodic and is repeated.
+        symbols upsampled by zero insertion. It is assumed to be periodic (one
+        period of the transmitted sequence), and may be shorter or longer than `rx`:
+        `rx` may start at any position of the period.
     param : optic.utils.parameters object, optional
         Parameter object containing the following attributes:
 
@@ -508,6 +498,7 @@ def estimateIQSkewRef(rx, tx, param=None):
         - param.fitBand : float, maximum frequency (in units of the symbol rate) used to estimate the fractional part of the skew. If None, it is set to 0.9 min(SpS/2, SpS - 1 - rollOff) [default: None]
         - param.Nfft : int, FFT size used for the fractional estimation [default: 1024]
         - param.nIter : int, number of refinement iterations of the fractional estimation [default: 3]
+        - param.maxSkew : float, maximum absolute skew searched, in samples. If None, any skew up to half the period of the reference is accepted [default: None]
         - param.Fs : float, sampling frequency [Hz], used only to print the skew in ps [default: None]
         - param.printResults : bool, print the estimates [default: False]
 
@@ -535,16 +526,21 @@ def estimateIQSkewRef(rx, tx, param=None):
     so the terms :math:`\mathrm{Re}\{r^2\}` are uncorrelated with :math:`e_m`. Hence,
     the cross-correlations of :math:`r_I^2` and :math:`r_Q^2` with :math:`e_m` peak at
     lags that differ exactly by the IQ skew :math:`\tau`, regardless of frequency
-    offset, phase noise and polarization rotation. Note that the I and Q components
+    offset, phase noise and polarization rotation. Since :math:`r_I^2` and :math:`r_Q^2`
+    do not change when :math:`r` is conjugated, the estimate is also valid when the
+    received modes (or some of them) are conjugated versions of the transmitted
+    ones, e.g. due to swapped I/Q channels or spectral inversion. Note that the I and Q components
     of the received signal alone do not carry this information, since the I and Q
     components of square QAM symbols are independent.
 
     The skew is estimated in two steps:
 
-    1. Integer part: difference between the lags of the peaks of the
-       cross-correlations of :math:`r_I^2` and :math:`r_Q^2` with :math:`e_m`, searched
-       over all lags (arbitrarily large skews are supported). When `tx` is periodic,
-       the skew is reduced modulo its period.
+    1. Integer part: difference between the positions of the peaks of the circular
+       cross-correlations of :math:`r_I^2` and :math:`r_Q^2` with the periodic
+       :math:`e_m`, searched over all circular shifts of the period, so that the
+       received record may start anywhere in the transmitted sequence and be shorter
+       or longer than it. Arbitrarily large skews (up to half the period, or
+       `param.maxSkew`) are supported.
     2. Fractional part: after aligning Q to I, the phase of the ratio between the
        cross-spectra of :math:`r_Q^2` and :math:`r_I^2` with :math:`e_m` is
        :math:`-2\pi f\tau`, and :math:`\tau` is obtained from a weighted least-squares
@@ -566,6 +562,7 @@ def estimateIQSkewRef(rx, tx, param=None):
     Nfft = getattr(param, "Nfft", 1024)
     nIter = getattr(param, "nIter", 3)
     Fs = getattr(param, "Fs", None)
+    maxSkew = getattr(param, "maxSkew", None)
     printResults = getattr(param, "printResults", False)
 
     from scipy.signal import correlate
@@ -580,39 +577,45 @@ def estimateIQSkewRef(rx, tx, param=None):
 
     N, nModes = rx.shape
     P = tx.shape[0]  # period of the reference
-    tx_ = np.tile(tx, (int(np.ceil(N / P)), 1))[:N]
 
     if fitBand is None:
         fitBand = 0.9 * min(SpS / 2, SpS - 1 - rollOff)
     fMax = fitBand / SpS  # cycles/sample
     Nfft = min(Nfft, N)
 
-    e = np.stack([_centeredSq(tx_[:, m]) for m in range(tx_.shape[1])], axis=1)
+    # instantaneous power of one period of the reference, extended periodically so
+    # that every circular shift of the period overlaps the whole received record
+    e = np.stack([_centeredSq(tx[:, m]) for m in range(tx.shape[1])], axis=1)
+    eExt = np.tile(e, (int(np.ceil((N + P - 1) / P)), 1))[: N + P - 1]
 
     skew = np.zeros(nModes)
     for n in range(nModes):
         a = _centeredSq(rx[:, n].real)
         b = _centeredSq(rx[:, n].imag)
 
-        # 1) integer part: lags of the correlation peaks of rI^2 and rQ^2 with e_m
+        # 1) integer part: circular offsets o (rx[n] ~ tx[(n + o) mod P]) of the
+        # correlation peaks of rI^2 and rQ^2 with e_m
         nModesTx = e.shape[1]
         score = np.zeros(nModesTx)
-        dI = np.zeros(nModesTx, dtype=int)
-        dQ = np.zeros(nModesTx, dtype=int)
+        cIm, cQm = [], []
         for m in range(nModesTx):
-            cI = correlate(a, e[:, m], mode="full", method="fft")
-            cQ = correlate(b, e[:, m], mode="full", method="fft")
+            cI = correlate(eExt[:, m], a, mode="valid", method="fft")  # length P
+            cQ = correlate(eExt[:, m], b, mode="valid", method="fft")
             score[m] = np.max(cI) + np.max(cQ)
-            dI[m] = np.argmax(cI) - (N - 1)
-            dQ[m] = np.argmax(cQ) - (N - 1)
+            cIm.append(cI)
+            cQm.append(cQ)
         m = int(np.argmax(score))  # dominant transmitted mode
+        cI, cQ = cIm[m], cQm[m]
 
-        k = dQ[m] - dI[m]
-        if P < N:  # periodic reference: reduce modulo the period
-            k = int((k + P // 2) % P - P // 2)
+        oI = int(np.argmax(cI))
+        # skew (Q lags I by k samples) associated with each offset of Q, in (-P/2, P/2]
+        kAll = (oI - np.arange(P) + P // 2) % P - P // 2
+        if maxSkew is not None:
+            cQ = np.where(np.abs(kAll) <= maxSkew, cQ, -np.inf)
+        k = int(kAll[np.argmax(cQ)])
 
         # reference aligned with the I component: eAl[n] ~ a[n]
-        eAl = _shiftInt(e[:, m], -dI[m])
+        eAl = eExt[oI : oI + N, m]
 
         # 2) fractional part
         τ = float(k)
