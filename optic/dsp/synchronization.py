@@ -16,6 +16,8 @@ import numpy as np
 
 from optic.comm.modulation import detector, grayMapping
 from optic.dsp.core import (
+    _applySymbolSync,
+    _symbolSyncParams,
     compensateIQSkew,
     decimate,
     firFilter,
@@ -82,7 +84,7 @@ def syncDataSequences(rx, tx, param):
           With param.deskewIQ set to True, the skew of each mode is first estimated
           with :func:`optic.dsp.estimation.estimateIQSkewRef`, which uses the
           instantaneous power of the reference and is insensitive to frequency offset,
-          phase noise and polarization rotation, and is then compensated with
+          phase noise, polarization rotation and conjugation of the received modes, and is then compensated with
           :func:`optic.dsp.core.compensateIQSkew`. Skews of any size are supported,
           with sub-sample precision for SpS >= 2.
 
@@ -122,6 +124,11 @@ def syncDataSequences(rx, tx, param):
     if reference == "symbols":
         # Upsample transmitted signal
         tx = upsample(tx, SpS)
+        # periodic pulse-shaped waveform of the transmitted sequence, whose
+        # instantaneous power varies for any modulation format and is used as
+        # reference for synchronization and skew estimation
+        P = tx.shape[0]
+        txWave = firFilter(pulse, np.tile(tx, (3, 1)))[P : 2 * P, :]
     else:
         logg.warning(
             "Reference type is set to 'signal'. rx and tx should be sampled at the same rate."
@@ -131,13 +138,7 @@ def syncDataSequences(rx, tx, param):
         paramSkew = parameters()
         paramSkew.SpS = SpS
         paramSkew.rollOff = rollOff
-        if reference == "symbols":
-            # use the (periodic) pulse-shaped waveform as reference, whose
-            # instantaneous power varies for any modulation format
-            P = tx.shape[0]
-            txRef = firFilter(pulse, np.tile(tx, (3, 1)))[P : 2 * P, :]
-        else:
-            txRef = tx
+        txRef = txWave if reference == "symbols" else tx
         skew = estimateIQSkewRef(rx, txRef, paramSkew)
         # same shape and dtype as the input; the Q samples that are not available
         # at the edges (about |skew| samples) are filled with zeros
@@ -156,8 +157,17 @@ def syncDataSequences(rx, tx, param):
         rx = np.pad(rx, ((0, padL), (0, 0)))
 
     # synchronize signals
-    tx_ = symbolSync(rx, tx_, 1, mode=syncMode)
-    tx_ = tx_[0 : rx.shape[0] - padL, :]
+    if reference == "symbols":
+        # estimate the synchronization with the pulse-shaped waveform (correlating
+        # with the upsampled symbols is ambiguous by one sample), and apply the same
+        # operations to the upsampled symbols and to the waveform
+        txWave_ = np.tile(txWave, (int(repeats), 1))
+        syncOps = _symbolSyncParams(rx, txWave_, mode=syncMode)
+        tx_ = _applySymbolSync(tx_, *syncOps)[0 : rx.shape[0] - padL, :]
+        txWave_ = _applySymbolSync(txWave_, *syncOps)[0 : rx.shape[0] - padL, :]
+    else:
+        tx_ = symbolSync(rx, tx_, 1, mode=syncMode)
+        tx_ = tx_[0 : rx.shape[0] - padL, :]
 
     if reference == "symbols":
         nSymb = int(np.ceil(tx_.shape[0] // SpS) + 1)
@@ -167,9 +177,8 @@ def syncDataSequences(rx, tx, param):
             outSymb = tx_[tx_[:, ind] != 0, ind]
             symb[0 : len(outSymb), ind] = pnorm(outSymb)  # extract transmitted symbols
 
-        # generate waveform from synchronized symbols
-        tx_ = firFilter(pulse, tx_)
-        tx_ = pnorm(tx_)
+        # synchronized transmitted waveform
+        tx_ = pnorm(txWave_)
     elif reference == "signal":
         # resample to 41 samples per symbol
         paramRes = parameters()
