@@ -60,9 +60,10 @@ def syncDataSequences(rx, tx, param):
         Detected transmitted symbols.
     rx_ : np.array
         Only if param.deskewIQ is True: received signal with the IQ skew of each mode
-        compensated, to which `tx_` and `symb` are synchronized. The first and/or last
-        samples, for which the skew-compensated Q component is not available, are
-        discarded (in multiples of SpS, so that the sampling phase is preserved).
+        compensated (I is kept as reference), to which `tx_` and `symb` are
+        synchronized. It has the same shape (and dtype) as `rx`. In the last (or
+        first, for negative skews) ceil(|skew|) samples of each mode, the
+        skew-compensated Q component is not available and is set to zero.
     skew : np.array
         Only if param.deskewIQ is True: estimated delay of the Q component with
         respect to the I component of each received mode, in samples (positive: Q
@@ -138,13 +139,9 @@ def syncDataSequences(rx, tx, param):
         else:
             txRef = tx
         skew = estimateIQSkewRef(rx, txRef, paramSkew)
-        rx = compensateIQSkew(rx, skew)
-
-        # discard the samples for which the compensated Q component is not available
-        # (multiples of SpS, to preserve the sampling phase and the number of samples per symbol)
-        nStart = SpS * int(np.ceil(max(0.0, -np.min(skew)) / SpS))
-        nEnd = SpS * int(np.ceil(max(0.0, np.max(skew)) / SpS))
-        rx = rx[nStart : rx.shape[0] - nEnd, :]
+        # same shape and dtype as the input; the Q samples that are not available
+        # at the edges (about |skew| samples) are filled with zeros
+        rx = compensateIQSkew(rx, skew).astype(rx.dtype, copy=False)
         rxDeskew = rx.copy()
 
     # find repetitions of the transmitted signal to match length of received signal"
