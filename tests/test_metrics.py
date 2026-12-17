@@ -141,6 +141,48 @@ class TestCalcEVM:
         assert EVM == pytest.approx(10 ** (-snrdB / 10), rel=0.1)
 
 
+    @pytest.mark.parametrize(
+        "M,const_type,reference,erased",
+        [
+            (4, "psk", [1, 1j, -1, -1j], [2]),
+            (16, "qam", [1+1j, 3+3j, -1-1j, -3+1j], [0, 3]),
+        ],
+    )
+    def test_evm_counts_erased_symbols_without_using_them_for_gain(
+        self, M, const_type, reference, erased
+    ):
+        tx = np.array(reference, dtype=complex)
+        rx = 0.6 * np.exp(0.37j) * tx
+        rx[erased] = 0
+        expected = np.sum(np.abs(tx[erased]) ** 2) / np.sum(np.abs(tx) ** 2)
+
+        with np.errstate(divide="raise", invalid="raise"):
+            actual = calcEVM(rx, M, const_type, tx)
+
+        np.testing.assert_allclose(actual, [expected], rtol=0, atol=1e-12)
+
+    @pytest.mark.parametrize("transpose", [False, True])
+    def test_evm_keeps_powered_and_erased_modes_separate(self, transpose):
+        tx = np.column_stack(([1, 1j, -1, -1j], [-1j, 1, 1j, -1]))
+        rx = (0.6 * np.exp(0.37j)) * tx
+        rx[:, 1] = 0
+        if transpose:
+            tx, rx = tx.T, rx.T
+
+        # The complete record is powered, but the second mode is an erasure.
+        with np.errstate(divide="raise", invalid="raise"):
+            actual = calcEVM(rx, 4, "psk", tx)
+
+        np.testing.assert_allclose(actual, [0.0, 1.0], rtol=0, atol=1e-12)
+
+    def test_evm_preserves_phase_only_and_decision_directed_paths(self):
+        tx = np.array([1, 1j, -1, -1j])
+        rotated = 0.6 * np.exp(0.37j) * tx
+
+        np.testing.assert_allclose(calcEVM(rotated, 4, "psk", tx), [0.0], atol=1e-12)
+        np.testing.assert_allclose(calcEVM(tx, 4, "psk"), [0.0], atol=1e-12)
+
+
 class TestInformationRates:
     @pytest.mark.parametrize("M", [4, 16])
     def test_gmi_approaches_the_number_of_bits_per_symbol_at_high_snr(self, M):
