@@ -7,7 +7,8 @@ Test functions in the optic.comm.sources module.
 import numpy as np
 import pytest
 
-from optic.comm.sources import cazacSequence, prbsGenerator
+from optic.comm.modulation import pamConst
+from optic.comm.sources import cazacSequence, prbsGenerator, ssprq
 
 
 class TestPrbsGenerator:
@@ -44,3 +45,37 @@ class TestCazacSequence:
         autocorr = np.fft.ifft(np.abs(np.fft.fft(x)) ** 2)
         np.testing.assert_allclose(autocorr[0], N)
         np.testing.assert_allclose(autocorr[1:], 0, atol=1e-8)
+
+
+def outerRuns(labels, level):
+    """Lengths of the runs of consecutive symbols of a given level."""
+    x = np.diff(np.concatenate(([0], (labels == level).astype(int), [0])))
+    return np.flatnonzero(x == -1) - np.flatnonzero(x == 1)
+
+
+class TestSSPRQ:
+    def test_one_period_of_4pam_symbols(self):
+        pattern = ssprq()
+        assert pattern.shape == (65535,)
+        np.testing.assert_allclose(np.unique(pattern), pamConst(4) / np.sqrt(5))
+        assert np.mean(pattern**2) == pytest.approx(1, abs=1e-3)
+
+    def test_is_deterministic(self):
+        np.testing.assert_array_equal(ssprq(), ssprq())
+
+    def test_sections_start_from_the_prbs31_seeds_as_generator_state(self):
+        # the first section is the PRBS31 output after the seed 0x00000002 (state), i.e.,
+        # the bits following the 31 seed bits, Gray coded into symbols
+        bits = prbsGenerator(31, 31 + 64, 0x00000002)[31:]
+        symbols = np.array([0, 1, 3, 2])[2 * bits[0::2] + bits[1::2]]
+        levels = pamConst(4) / np.sqrt(5)
+        np.testing.assert_allclose(ssprq()[:32], levels[np.array([2, 1, 0, 3])[symbols]])
+
+    def test_level_statistics_regression(self):
+        labels = np.digitize(ssprq(), np.array([-2, 0, 2]) / np.sqrt(5))
+        np.testing.assert_array_equal(np.bincount(labels), [15215, 15215, 17553, 17552])
+
+    def test_has_the_outer_level_runs_used_to_measure_the_outer_oma(self):
+        labels = np.digitize(ssprq(), np.array([-2, 0, 2]) / np.sqrt(5))
+        assert np.any(outerRuns(labels, 0) >= 6)
+        assert np.any(outerRuns(labels, 3) >= 7)

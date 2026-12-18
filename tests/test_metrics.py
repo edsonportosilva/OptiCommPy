@@ -351,19 +351,35 @@ class TestCalcTDECQ:
     def test_outer_oma_is_measured_on_the_settled_outer_levels(self):
         # outer levels reach -/+3 only in long runs; isolated outer symbols are compressed by ISI
         labels = np.array([0] * 6 + [3] * 7 + [1, 0, 2, 3, 1, 0, 3, 2] * 10)
-        uiMeans = np.array([-3.0, -1.0, 1.0, 3.0])[labels]
-        uiMeans[13:] *= 0.8
-        OMA, exact = _tdecqOuterOMA(uiMeans, labels)
+        W = np.repeat(np.array([-3.0, -1.0, 1.0, 3.0])[labels][:, None], 100, axis=1)
+        W[13:] *= 0.8
+        OMA, exact = _tdecqOuterOMA(W, labels)
         assert exact
         assert OMA == pytest.approx(6.0)
 
     def test_outer_oma_uses_the_longest_runs_if_the_prescribed_ones_are_missing(self):
         labels = np.array([0, 0, 3, 3, 3] + [1, 0, 2, 3] * 10)
-        uiMeans = np.array([-3.0, -1.0, 1.0, 3.0])[labels]
-        uiMeans[5:] *= 0.8
-        OMA, exact = _tdecqOuterOMA(uiMeans, labels)
+        W = np.repeat(np.array([-3.0, -1.0, 1.0, 3.0])[labels][:, None], 100, axis=1)
+        W[5:] *= 0.8
+        OMA, exact = _tdecqOuterOMA(W, labels)
         assert not exact
-        assert OMA == pytest.approx(6.0)
+        # the 2-UI window spans the whole run of 2 symbols, so the boundary samples of
+        # the neighboring symbols contribute with half a sample
+        assert OMA == pytest.approx(6.0, abs=0.02)
+
+    @pytest.mark.parametrize("nPhases", [100, 16, 7])
+    def test_outer_oma_window_is_centered_in_the_runs(self, nPhases):
+        # the highest level is still settling (linear ramp) along its run of 7 symbols:
+        # the central 2 UI [2.5, 4.5) of the run average to the value at 3.5 UI
+        labels = np.array([1, 2] + [0] * 6 + [1, 2] + [3] * 7 + [1, 2])
+        t = np.arange(labels.size * nPhases) / nPhases  # sample instants (UI)
+        W = np.array([-3.0, -1.0, 1.0, 3.0])[labels].repeat(nPhases)
+        start = 10  # first UI of the run of the highest level
+        inRun = (t >= start) & (t < start + 7)
+        W[inRun] = 2 + 0.2 * (t[inRun] - start)  # P3(t) = 2 + 0.2 t
+        OMA, exact = _tdecqOuterOMA(W.reshape(-1, nPhases), labels)
+        assert exact
+        assert OMA == pytest.approx((2 + 0.2 * 3.5) - (-3.0), abs=1e-9)
 
     def test_warns_if_the_pattern_has_no_long_outer_runs(self, caplog):
         symb = np.tile([-3, 3, -1, 1, 3, -3, 1, -1], 1024)
