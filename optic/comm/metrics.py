@@ -35,9 +35,8 @@ from scipy.integrate import dblquad, quad
 from scipy.linalg import toeplitz
 from scipy.special import erfc, erfcinv
 
-from optic.comm.modulation import demodulateGray, grayMapping, minEuclid, pamConst
+from optic.comm.modulation import demodulateGray, grayMapping, minEuclid
 from optic.dsp.core import (
-    finddelay,
     firFilter,
     lowPassFIR,
     pnorm,
@@ -1937,27 +1936,42 @@ def _tdecqNoiseEnhancement(heq, Rs, hRx=None, Fs=None, nPoints=4096):
         Symbol rate in baud.
     hRx : np.array, optional
         Coefficients of the reference receiver filter (Bessel-Thomson), sampled at `Fs`.
-        If None, the noise is assumed white within the Nyquist band.
+        If None, the noise is assumed white within the Nyquist band :math:`[0, R_s/2)`.
     Fs : float, optional
         Sampling frequency of `hRx`.
     nPoints : int, optional
-        Number of frequency points in :math:`[0, R_s/2)`.
+        Number of frequency points in the integration band.
 
     Returns
     -------
     float
         :math:`C_{eq}` (linear).
+
+    Notes
+    -----
+    :math:`C_{eq}` is the ratio between the RMS noise at the output of the equalizer and
+    the RMS noise at the output of the receiver filter alone (white noise at the input
+    of the reference receiver),
+
+    .. math::
+        C_{eq}^2 = \frac{\int_0^{F_s/2} |H_{rx}(f)|^2\,|H_{eq}(f)|^2\,df}
+        {\int_0^{F_s/2} |H_{rx}(f)|^2\,df},
+
+    where :math:`H_{eq}(f)` is the (periodic) response of the T-spaced equalizer. The
+    integrals cover the whole sampled band, since the response of the receiver filter
+    extends above :math:`R_s/2` and the equalizer also acts on that noise. With identity
+    taps, :math:`C_{eq} = 1`.
     """
-    f = np.arange(nPoints) * (Rs / 2) / nPoints
+    if hRx is None:
+        f = np.arange(nPoints) * (Rs / 2) / nPoints
+        Hrx2 = np.ones(nPoints)
+    else:
+        f = np.arange(nPoints) * (Fs / 2) / nPoints
+        _, Hrx = signal.freqz(hRx, 1, worN=f, fs=Fs)
+        Hrx2 = np.abs(Hrx) ** 2
     _, Heq = signal.freqz(heq, 1, worN=f, fs=Rs)
 
-    if hRx is None:
-        Hbt2 = np.ones(nPoints)
-    else:
-        _, Hbt = signal.freqz(hRx, 1, worN=f, fs=Fs)
-        Hbt2 = np.abs(Hbt / np.sum(hRx)) ** 2
-
-    return np.sqrt(np.mean(Hbt2 * np.abs(Heq) ** 2))
+    return np.sqrt(np.sum(Hrx2 * np.abs(Heq) ** 2) / np.sum(Hrx2))
 
 
 @njit(cache=True)
@@ -2116,6 +2130,25 @@ def _tdecqEqualize(X, heq):
     return Y
 
 
+def _tdecqCyclicLag(x, y):
+    r"""
+    Lag of the cyclic sequence `x` with respect to `y` (signed circular correlation).
+
+    Parameters
+    ----------
+    x, y : np.array
+        Real sequences with the same length.
+
+    Returns
+    -------
+    int
+        Lag :math:`l` that maximizes :math:`\sum_k x[(k + l) \bmod N]\, y[k]`, so that
+        ``np.roll(x, -l)`` is aligned with `y`.
+    """
+    corr = np.fft.irfft(np.fft.rfft(x) * np.conj(np.fft.rfft(y)), n=len(x))
+    return int(np.argmax(corr))
+
+
 def _tdecqEyeSamples(X, phases):
     r"""
     Samples of each symbol at extended phases spanning three UIs.
@@ -2162,6 +2195,12 @@ def _tdecqTimeCenter(X, symbTx, labels):
         maximum correlation with the NRZ transmitted signal.
     """
     nSymb, nPhases = X.shape
+    for start, stop in [(0, 3), (3, 0)]:
+        if not np.any((labels == start) & (np.roll(labels, -1) == stop)):
+            raise ValueError(
+                "The reference pattern must contain transitions between the outer levels "
+                "in both directions (lowest to highest and highest to lowest)."
+            )
 
     # coarse center: middle of the one-UI window of maximum correlation with the NRZ
     # Tx signal (sum_k a_k X[k + s, j] = sum_k a_{k - s} X[k, j], s = -1, 0, 1)
@@ -2330,8 +2369,15 @@ def calcTDECQ(sigRx, sigTx, param=None):
         raise ValueError(
             "sigTx must be a waveform with the length of sigRx or a sequence of len(sigRx)//SpS symbols."
         )
+    # 4-PAM levels of the reference: thresholds placed between its extreme amplitudes
+    # (independent of the probabilities of the levels)
+    span = np.max(symbTx) - np.min(symbTx)
+    if span <= 0:
+        raise ValueError("sigTx must be a 4-PAM reference with four distinct levels.")
+    labels = np.digitize(6 * (symbTx - np.min(symbTx)) / span - 3, [-2, 0, 2])
+    if np.any(np.bincount(labels, minlength=4) == 0):
+        raise ValueError("sigTx must be a 4-PAM reference with four distinct levels.")
     symbTx = pnorm(symbTx - np.mean(symbTx))
-    labels = np.digitize(symbTx, pnorm(pamConst(4))[:-1] + 1 / np.sqrt(5))
 
     # 4th-order Bessel-Thomson reference receiver filter (group delay compensated);
     # the capture is a cyclic pattern, so it is filtered by circular convolution
@@ -2345,7 +2391,7 @@ def calcTDECQ(sigRx, sigTx, param=None):
     # sample of symbol k at j/SpSeye UI, aligned with the transmitted symbols
     X = signal.resample(sigIn, nSymb * SpSeye).reshape(nSymb, SpSeye)
     phases = np.arange(0, SpSeye, max(SpSeye // 8, 1))
-    lag = finddelay(X[:, phases[np.argmax(np.var(X[:, phases], axis=0))]], symbTx)
+    lag = _tdecqCyclicLag(X[:, phases[np.argmax(np.var(X[:, phases], axis=0))]], symbTx)
     X = np.roll(X, -lag, axis=0)
 
     # symbol-spaced sequence used to design the equalizer (phase of maximum correlation)
