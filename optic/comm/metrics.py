@@ -2315,11 +2315,13 @@ def calcTDECQ(sigRx, sigTx, param=None):
     symbTx = pnorm(symbTx - np.mean(symbTx))
     labels = np.digitize(symbTx, pnorm(pamConst(4))[:-1] + 1 / np.sqrt(5))
 
-    # 4th-order Bessel-Thomson reference receiver filter (group delay compensated)
+    # 4th-order Bessel-Thomson reference receiver filter (group delay compensated);
+    # the capture is a cyclic pattern, so it is filtered by circular convolution
     hBT = None
     if applyBessel:
         hBT = lowPassFIR(fcBessel * Rs, SpS * Rs, 16 * SpS + 1, typeF="bessel", order=4)
-        sigIn = firFilter(hBT, sigIn)
+        pad = len(hBT) // 2
+        sigIn = firFilter(hBT, np.pad(sigIn, (pad, pad), mode="wrap"))[pad:-pad]
 
     # band-limited (FFT) interpolation to SpSeye phases per symbol: X[k, j] is the
     # sample of symbol k at j/SpSeye UI, aligned with the transmitted symbols
