@@ -2131,14 +2131,17 @@ def _tdecqEqualize(X, heq):
     return Y
 
 
-def _tdecqOuterOMA(uiMeans, labels, minRuns=(6, 7)):
+def _tdecqOuterOMA(W, labels, minRuns=(6, 7)):
     r"""
     Outer OMA measured on the settled outer levels (runs of consecutive outer symbols).
 
     Parameters
     ----------
-    uiMeans : np.array
-        Mean of the signal over the UI of each symbol (before equalization).
+    W : np.array
+        Signal before equalization, shape (nSymbols, nPhases): row k holds the samples
+        of the UI of symbol k, i.e., the samples at the instants
+        :math:`k + j/n_{phases}` UI, :math:`j = 0, \ldots, n_{phases} - 1`, measured
+        from the start of the UI of symbol 0.
     labels : np.array
         Index (0 to 3) of the transmitted 4-PAM level of each symbol.
     minRuns : tuple of int, optional
@@ -2157,10 +2160,16 @@ def _tdecqOuterOMA(uiMeans, labels, minRuns=(6, 7)):
     -----
     As in IEEE 802.3, :math:`\mathrm{OMA}_{outer} = P_3 - P_0`, where :math:`P_3`
     and :math:`P_0` are the mean levels of the central 2 UI of the runs of (at least)
-    7 consecutive symbols of the highest level and 6 of the lowest level. As done by
-    measurement equipment, the longest runs available are used when the pattern does
-    not contain such runs.
+    7 consecutive symbols of the highest level and 6 of the lowest level. The central
+    2 UI of a run of :math:`n` symbols starting at the UI :math:`a` is the interval
+    :math:`[a + n/2 - 1, a + n/2 + 1)` (e.g. [2.5, 4.5) UI for a run of 7 symbols),
+    and the waveform is integrated over it, with fractional weights for the samples at
+    its edges. As done by measurement equipment, the longest runs available are used
+    when the pattern does not contain such runs (for runs of a single symbol, the
+    window is reduced to the UI of the symbol).
     """
+    nPhases = W.shape[1]
+    w = W.ravel()  # sample i (instant i/nPhases UI) represents [i - 1/2, i + 1/2)/nPhases UI
     P = []
     exact = True
     for lvl, minRun in zip((0, 3), minRuns):
@@ -2171,11 +2180,20 @@ def _tdecqOuterOMA(uiMeans, labels, minRuns=(6, 7)):
         if not np.any(lengths >= minRun):
             exact = False
             minRun = np.max(lengths)
-        idx = []
+        total, weight = 0.0, 0.0
         for a, n in zip(starts[lengths >= minRun], lengths[lengths >= minRun]):
-            c = a + (n - 2) // 2  # central 2 UI of the run (1 UI for single symbols)
-            idx += [c, c + 1] if n >= 2 else [a]
-        P.append(np.mean(uiMeans[idx]))
+            width = min(2, n)  # central 2 UI of the run (1 UI for single symbols)
+            t0 = (a + n / 2 - width / 2) * nPhases + 0.5  # window, in units of samples
+            # (shifted by 1/2 sample: sample i covers [i, i + 1) in these units)
+            t1 = t0 + width * nPhases
+            i0, i1 = int(np.floor(t0)), int(np.ceil(t1))
+            weights = np.ones(i1 - i0)
+            weights[0] -= t0 - i0
+            weights[-1] -= i1 - t1
+            weights = weights[: w.size - i0]  # run at the end of the analyzed interval
+            total += np.sum(weights * w[i0:i1])
+            weight += np.sum(weights)
+        P.append(total / weight)
     return P[1] - P[0], exact
 
 
@@ -2467,8 +2485,8 @@ def calcTDECQ(sigRx, sigTx, param=None):
     # outer OMA from the settled outer levels, before equalization (mean over the UI
     # of each symbol, centered at the time center of the eye). The equalizer has unit
     # DC gain, so this OMA is reused in every trial, scaled by its normalization.
-    ui = _tdecqEyeSamples(X, phaseEq - SpSeye // 2 + np.arange(SpSeye)).mean(axis=1)
-    OMAouter, exactRuns = _tdecqOuterOMA(ui[valid], labels[valid])
+    W = _tdecqEyeSamples(X, phaseEq - SpSeye // 2 + np.arange(SpSeye))  # UI of each symbol
+    OMAouter, exactRuns = _tdecqOuterOMA(W[valid], labels[valid])
     if not exactRuns:
         logg.warning(
             "calcTDECQ: the pattern has no runs of 6 lowest and 7 highest levels; the "
