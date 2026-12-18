@@ -2009,7 +2009,7 @@ def _tdecqSER(yi, prob, L, σ):
 
 
 @njit(cache=True)
-def _tdecqEyeClosure(eye, labels, Ceq, Qt, targetSER, bins, histRange, σmin, σmax):
+def _tdecqEyeClosure(eye, labels, OMA, Ceq, Qt, targetSER, bins, histRange, σmin, σmax):
     r"""
     TDECQ of a 4-PAM eye from the vertical histograms of one sampling window.
 
@@ -2020,6 +2020,8 @@ def _tdecqEyeClosure(eye, labels, Ceq, Qt, targetSER, bins, histRange, σmin, σ
         samples of symbol k within the histogram window.
     labels : np.array
         Index (0 to 3) of the transmitted 4-PAM level of each symbol.
+    OMA : float
+        Outer OMA, in the units of `eye`, measured on the settled outer levels.
     Ceq : float
         Noise enhancement coefficient of the equalizer (linear).
     Qt : float
@@ -2041,7 +2043,7 @@ def _tdecqEyeClosure(eye, labels, Ceq, Qt, targetSER, bins, histRange, σmin, σ
     """
     nSymb, nSamp = eye.shape
 
-    # mean of each level, outer OMA and decision thresholds
+    # mean of each level and decision thresholds
     m = np.zeros(4)
     count = np.zeros(4)
     for k in range(nSymb):
@@ -2049,7 +2051,6 @@ def _tdecqEyeClosure(eye, labels, Ceq, Qt, targetSER, bins, histRange, σmin, σ
             m[labels[k]] += eye[k, n]
         count[labels[k]] += nSamp
     m = m / count
-    OMA = m[3] - m[0]
     L = (m[1:] + m[:-1]) / 2
 
     # histograms over m_k -/+ OMA/histRange (right edge included, as in np.histogram).
@@ -2128,6 +2129,54 @@ def _tdecqEqualize(X, heq):
             for j in range(nPhases):
                 Y[k, j] += heq[i] * X[row, j]
     return Y
+
+
+def _tdecqOuterOMA(uiMeans, labels, minRuns=(6, 7)):
+    r"""
+    Outer OMA measured on the settled outer levels (runs of consecutive outer symbols).
+
+    Parameters
+    ----------
+    uiMeans : np.array
+        Mean of the signal over the UI of each symbol (before equalization).
+    labels : np.array
+        Index (0 to 3) of the transmitted 4-PAM level of each symbol.
+    minRuns : tuple of int, optional
+        Minimum lengths of the runs of the lowest and of the highest level (6 and 7).
+
+    Returns
+    -------
+    OMA : float
+        Difference between the mean levels of the central 2 UI of the runs of the
+        highest level and of the runs of the lowest level.
+    exact : bool
+        False if, for some outer level, there is no run of the prescribed length and
+        the longest runs available were used instead.
+
+    Notes
+    -----
+    As in IEEE 802.3, :math:`\mathrm{OMA}_{outer} = P_3 - P_0`, where :math:`P_3`
+    and :math:`P_0` are the mean levels of the central 2 UI of the runs of (at least)
+    7 consecutive symbols of the highest level and 6 of the lowest level. As done by
+    measurement equipment, the longest runs available are used when the pattern does
+    not contain such runs.
+    """
+    P = []
+    exact = True
+    for lvl, minRun in zip((0, 3), minRuns):
+        isLvl = np.concatenate(([0], (labels == lvl).astype(int), [0]))
+        edges = np.diff(isLvl)
+        starts, stops = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+        lengths = stops - starts
+        if not np.any(lengths >= minRun):
+            exact = False
+            minRun = np.max(lengths)
+        idx = []
+        for a, n in zip(starts[lengths >= minRun], lengths[lengths >= minRun]):
+            c = a + (n - 2) // 2  # central 2 UI of the run (1 UI for single symbols)
+            idx += [c, c + 1] if n >= 2 else [a]
+        P.append(np.mean(uiMeans[idx]))
+    return P[1] - P[0], exact
 
 
 def _tdecqCyclicLag(x, y):
@@ -2306,7 +2355,11 @@ def calcTDECQ(sigRx, sigTx, param=None):
     .. math::
         \mathrm{TDECQ} = 10\log_{10}\left(\frac{\mathrm{OMA}_{outer}}{6\,Q_t\,\sigma_G}\right), \tag{2}
 
-    with :math:`Q_t = Q^{-1}(2\,\mathrm{SER}_t/3)` (3.414 for
+    where :math:`\mathrm{OMA}_{outer}` is measured before the equalizer, as the
+    difference between the mean levels of the central 2 UI of the runs of 7
+    consecutive symbols of the highest level and 6 of the lowest level (the longest
+    runs available are used, with a warning, if the pattern has no such runs), and
+    :math:`Q_t = Q^{-1}(2\,\mathrm{SER}_t/3)` (3.414 for
     :math:`\mathrm{SER}_t = 4.8\times10^{-4}`). The final value is the worst case
     between the sampling instants at the best time center. The equalizer is
     recalculated with increasing regularization (noise of standard deviation
@@ -2402,9 +2455,25 @@ def calcTDECQ(sigRx, sigTx, param=None):
             "Too few symbols remain for equalization; reduce discard or provide a longer capture."
         )
     valid = slice(discard, nSymb - discard)
+    if np.any(np.bincount(labels[valid], minlength=4) == 0):
+        raise ValueError(
+            "All four 4-PAM levels must occur in the analyzed interval (after discarding "
+            "`discard` symbols at each end); reduce discard or provide a longer capture."
+        )
     phaseEq = int(round(_tdecqTimeCenter(X, symbTx, labels)))
     symbRx = _tdecqEyeSamples(X, phaseEq)[:, 0]
     symbRx = pnorm(symbRx - np.mean(symbRx))
+
+    # outer OMA from the settled outer levels, before equalization (mean over the UI
+    # of each symbol, centered at the time center of the eye). The equalizer has unit
+    # DC gain, so this OMA is reused in every trial, scaled by its normalization.
+    ui = _tdecqEyeSamples(X, phaseEq - SpSeye // 2 + np.arange(SpSeye)).mean(axis=1)
+    OMAouter, exactRuns = _tdecqOuterOMA(ui[valid], labels[valid])
+    if not exactRuns:
+        logg.warning(
+            "calcTDECQ: the pattern has no runs of 6 lowest and 7 highest levels; the "
+            "outer OMA was measured on the longest runs available."
+        )
 
     Qt = np.sqrt(2) * erfcinv(2 * (2 / 3) * targetSER)
     shifts = np.arange(-round(0.05 * SpSeye), round(0.05 * SpSeye) + 1)  # time centers
@@ -2419,7 +2488,8 @@ def calcTDECQ(sigRx, sigTx, param=None):
 
         # equalized eye, normalized to zero mean and unit standard deviation
         Y = _tdecqEqualize(X, heq)
-        Y = (Y - np.mean(Y)) / np.std(Y)
+        scale = np.std(Y)
+        Y = (Y - np.mean(Y)) / scale
         center = int(round(_tdecqTimeCenter(Y, symbTx, labels)))
 
         # best time center (within -/+ 0.05 UI), worst of the two histogram positions
@@ -2428,7 +2498,7 @@ def calcTDECQ(sigRx, sigTx, param=None):
             for indSide, side in enumerate([-halfSpacing, halfSpacing]):
                 eye = _tdecqEyeSamples(Y, center + shift + side + window)[valid]
                 TDECQ[indShift, indSide] = _tdecqEyeClosure(
-                    eye, labels[valid], Ceq, Qt, targetSER, bins, histRange, σmin, σmax
+                    eye, labels[valid], OMAouter / scale, Ceq, Qt, targetSER, bins, histRange, σmin, σmax
                 )
         TDECQtrial = np.min(np.max(TDECQ, axis=1))
 
