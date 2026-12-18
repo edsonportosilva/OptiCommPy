@@ -240,6 +240,21 @@ class TestCalcTDECQ:
         noisy = calcTDECQ(*pam4OpticalField(bw=0.35, noise=0.03), tdecqParams())[0]
         assert noisy > clean + 0.3
 
+    def test_samples_outside_the_histogram_window_are_not_dropped(self):
+        # 1% of the level-0 symbols displaced by one level spacing: a SER of 2.5e-3,
+        # above the target SER, from samples outside the histogram window of level 0
+        field, symb = pam4OpticalField(nSymbols=2**14)
+        P = np.abs(field).reshape(-1, 8) ** 2
+        lvl0 = np.flatnonzero(symb == -3)
+        displaced = np.random.default_rng(1).choice(lvl0, lvl0.size // 100, replace=False)
+        P[displaced] += (P.max() - P.min()) / 3
+
+        param = tdecqParams(opticalInput=False)
+        clean = calcTDECQ(np.abs(field) ** 2, symb, param)[0]
+        closed = calcTDECQ(P.ravel(), symb, param)[0]
+        assert abs(clean) < 0.3
+        assert closed > 10
+
     def test_optical_and_photodetected_inputs_agree(self):
         field, symb = pam4OpticalField(bw=0.35)
         optical = calcTDECQ(field, symb, tdecqParams())[0]
