@@ -1968,9 +1968,9 @@ def _tdecqSER(yi, prob, L, σ):
     Parameters
     ----------
     yi : np.array
-        Centers of the histogram bins, shape (4, bins).
+        Centers of the histogram bins, shape (4, nBins).
     prob : np.array
-        Probabilities of the histogram bins, shape (4, bins).
+        Probabilities of the histogram bins, shape (4, nBins).
     L : np.array
         Decision thresholds [L0, L1, L2].
     σ : float
@@ -1982,11 +1982,15 @@ def _tdecqSER(yi, prob, L, σ):
         Average symbol error rate.
     """
     ser = 0.0
-    for b in range(yi.shape[1]):
-        ser += prob[0, b] * QfuncScalar((L[0] - yi[0, b]) / σ)
-        ser += prob[1, b] * (QfuncScalar((yi[1, b] - L[0]) / σ) + QfuncScalar((L[1] - yi[1, b]) / σ))
-        ser += prob[2, b] * (QfuncScalar((yi[2, b] - L[1]) / σ) + QfuncScalar((L[2] - yi[2, b]) / σ))
-        ser += prob[3, b] * QfuncScalar((yi[3, b] - L[2]) / σ)
+    for b in range(yi.shape[1]):  # empty bins are skipped
+        if prob[0, b] > 0:
+            ser += prob[0, b] * QfuncScalar((L[0] - yi[0, b]) / σ)
+        if prob[1, b] > 0:
+            ser += prob[1, b] * (QfuncScalar((yi[1, b] - L[0]) / σ) + QfuncScalar((L[1] - yi[1, b]) / σ))
+        if prob[2, b] > 0:
+            ser += prob[2, b] * (QfuncScalar((yi[2, b] - L[1]) / σ) + QfuncScalar((L[2] - yi[2, b]) / σ))
+        if prob[3, b] > 0:
+            ser += prob[3, b] * QfuncScalar((yi[3, b] - L[2]) / σ)
     return ser / 4
 
 
@@ -2009,9 +2013,10 @@ def _tdecqEyeClosure(eye, labels, Ceq, Qt, targetSER, bins, histRange, σmin, σ
     targetSER : float
         Target SER.
     bins : int
-        Number of histogram bins per level.
+        Number of histogram bins per level in the window :math:`m_k \pm \mathrm{OMA}/\mathrm{histRange}`.
     histRange : float
-        Each histogram covers :math:`m_k \pm \mathrm{OMA}/\mathrm{histRange}`.
+        Each histogram window covers :math:`m_k \pm \mathrm{OMA}/\mathrm{histRange}`; bins of
+        the same width are added outside it to hold all the samples.
     σmin, σmax : float
         Search interval of :math:`\sigma_G`.
 
@@ -2033,20 +2038,33 @@ def _tdecqEyeClosure(eye, labels, Ceq, Qt, targetSER, bins, histRange, σmin, σ
     OMA = m[3] - m[0]
     L = (m[1:] + m[:-1]) / 2
 
-    # histograms over m_k -/+ OMA/histRange (right edge included, as in np.histogram)
+    # histograms over m_k -/+ OMA/histRange (right edge included, as in np.histogram).
+    # Samples outside this window are not dropped: the grid of bins is extended, with
+    # the same bin width, until it covers all of them, so that their probability mass
+    # (and the errors they cause) is kept in the SER.
     Δ = OMA / histRange
     width = 2 * Δ / bins
-    prob = np.zeros((4, bins))
+    pos = np.empty((nSymb, nSamp))
+    first, last = 0, bins - 1  # range of bin indexes (window: 0 to bins - 1)
+    for k in range(nSymb):
+        for n in range(nSamp):
+            p = (eye[k, n] - m[labels[k]] + Δ) / width
+            pos[k, n] = p
+            idx = bins - 1 if p == bins else int(np.floor(p))
+            first = min(first, idx)
+            last = max(last, idx)
+    nBins = last - first + 1
+    prob = np.zeros((4, nBins))
     for k in range(nSymb):
         lvl = labels[k]
         for n in range(nSamp):
-            pos = (eye[k, n] - m[lvl] + Δ) / width
-            if 0 <= pos <= bins:
-                prob[lvl, min(int(pos), bins - 1)] += 1
-    yi = np.zeros((4, bins))
+            p = pos[k, n]
+            idx = bins - 1 if p == bins else int(np.floor(p))
+            prob[lvl, idx - first] += 1
+    yi = np.zeros((4, nBins))
     for lvl in range(4):
         prob[lvl] = prob[lvl] / max(np.sum(prob[lvl]), 1.0)
-        yi[lvl] = m[lvl] - Δ + (np.arange(bins) + 0.5) * width
+        yi[lvl] = m[lvl] - Δ + (np.arange(first, last + 1) + 0.5) * width
 
     # σG such that the noise Ceq*σG at the decision gives the target SER:
     # bisection on log(σ) (the SER increases monotonically with σ)
@@ -2198,7 +2216,7 @@ def calcTDECQ(sigRx, sigTx, param=None):
         - param.histWindow : width (in UI) of the window of each vertical histogram. If 0,
           a single sampling instant is used [default: 0].
         - param.bins : number of histogram bins per 4-PAM level [default: 25].
-        - param.histRange : histograms span :math:`m_k \pm \mathrm{OMA}/\mathrm{histRange}` [default: 3.2].
+        - param.histRange : the histogram bins are defined in :math:`m_k \pm \mathrm{OMA}/\mathrm{histRange}`; samples outside this window are kept in bins of the same width [default: 3.2].
         - param.minSigmaG : lower bound in the search of :math:`\sigma_G` [default: 1e-4].
         - param.maxSigmaG : upper bound in the search of :math:`\sigma_G` [default: 0.5].
         - param.maxIter : maximum number of equalizer regularization trials [default: 20].
