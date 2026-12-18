@@ -49,7 +49,7 @@ It is designed for **students** learning optical communications, **researchers**
 | **Receiver DSP** | Resampling, matched filtering, Gardner clock recovery, chromatic dispersion compensation, N×N MIMO adaptive equalization (CMA, RDE, NLMS, DD-LMS, DA-RDE, RLS, DD-RLS), Manakov digital backpropagation, frequency offset estimation, carrier phase recovery (blind phase search, DD-PLL, Viterbi & Viterbi), sequence synchronization |
 | **IM-DD DSP** | Feedforward (FFE), decision feedback (DFE) and Volterra equalizers, maximum likelihood sequence estimation (MLSE) |
 | **Forward error correction** | LDPC encoding and decoding (sum-product and min-sum belief propagation, DVB-S2 codes, ALIST files) and Hamming codes |
-| **Performance metrics** | BER, SER, SNR, Q-factor, EVM, mutual information (MI), generalized mutual information (GMI) and normalized GMI (NGMI), log-likelihood ratios, theoretical BER/MI/GMI curves, OSNR evolution in multi-span links |
+| **Performance metrics** | BER, SER, SNR, Q-factor, EVM, mutual information (MI), generalized mutual information (GMI) and normalized GMI (NGMI), log-likelihood ratios, theoretical BER/MI/GMI curves, OSNR evolution in multi-span links, TDECQ of 4-PAM optical signals (IEEE 802.3 reference receiver) |
 | **Visualization** | Density constellation plots, eye diagrams, power spectral density, decision boundaries, animated constellations |
 
 ## Installation
