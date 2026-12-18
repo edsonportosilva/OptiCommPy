@@ -241,6 +241,45 @@ class TestLowPassFIR:
         assert gainDC == pytest.approx(1.0, rel=0.05)
         assert gainStop < 0.1 * gainDC
 
+    @pytest.mark.parametrize("order", [2, 4, 6])
+    def test_bessel_filter_matches_the_analog_bessel_response(self, order):
+        from scipy import signal
+
+        fs, fc, N = 400.0, 25.0, 257
+        h = lowPassFIR(fc, fs, N, typeF="bessel", order=order)
+
+        f = np.linspace(0, 3 * fc, 300)
+        _, H = signal.freqz(h, 1, worN=f, fs=fs)
+        b, a = signal.bessel(order, 2 * np.pi * fc, analog=True, norm="mag")
+        _, Ha = signal.freqs(b, a, worN=2 * np.pi * f)
+
+        assert np.sum(h) == pytest.approx(1.0)
+        assert np.allclose(np.abs(H), np.abs(Ha), atol=1e-3)
+        assert 20 * np.log10(np.abs(H[np.argmin(np.abs(f - fc))])) == pytest.approx(-3.01, abs=0.05)
+
+    def test_bessel_filter_group_delay_is_compensated(self):
+        fs, fc, N = 400.0, 25.0, 257
+        h = lowPassFIR(fc, fs, N, typeF="bessel")
+        centroid = np.sum(np.arange(N) * h) / np.sum(h)  # group delay at DC, in samples
+
+        assert centroid == pytest.approx((N - 1) / 2, abs=0.01)
+
+    def test_unknown_filter_type_raises(self):
+        with pytest.raises(ValueError):
+            lowPassFIR(10.0, 100.0, 11, typeF="butter")
+
+    @pytest.mark.parametrize("order", [1, 4])
+    def test_bessel_filter_with_even_length_keeps_the_nyquist_magnitude(self, order):
+        from scipy import signal
+
+        fs, N = 1.0, 32
+        h = lowPassFIR(fs / 2, fs, N, typeF="bessel", order=order)
+        b, a = signal.bessel(order, 2 * np.pi * fs / 2, analog=True, norm="mag")
+        _, Ha = signal.freqs(b, a, worN=[np.pi * fs])
+
+        assert np.abs(np.fft.fft(h)[N // 2]) == pytest.approx(np.abs(Ha[0]), rel=1e-9)
+        assert np.abs(Ha[0]) == pytest.approx(1 / np.sqrt(2), rel=1e-6)
+
 
 class TestFrequencyShift:
     def test_freqShift_moves_the_spectral_peak_to_the_expected_frequency(self):

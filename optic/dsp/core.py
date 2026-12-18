@@ -500,7 +500,7 @@ def quantizer(x, nBits=16, maxV=1, minV=-1):
     return y
 
 
-def lowPassFIR(fc, fs, N, typeF="rect"):
+def lowPassFIR(fc, fs, N, typeF="rect", order=4):
     r"""
     Calculate FIR coefficients of a lowpass filter.
 
@@ -513,7 +513,9 @@ def lowPassFIR(fc, fs, N, typeF="rect"):
     N : int
         Number of filter coefficients.
     typeF : string, optional
-        Type of response ('rect', 'gauss'). The default is "rect".
+        Type of response ('rect', 'gauss', 'bessel'). The default is "rect".
+    order : int, optional
+        Order of the Bessel filter (only used if `typeF` is 'bessel'). The default is 4.
 
     Returns
     -------
@@ -523,7 +525,7 @@ def lowPassFIR(fc, fs, N, typeF="rect"):
     Notes
     -----
     With the normalized cutoff frequency :math:`f_u = f_c/f_s` and the filter delay
-    :math:`d = (N-1)/2`, two responses are available:
+    :math:`d = (N-1)/2`, three responses are available:
 
     - ``'rect'``: truncated impulse response of the ideal lowpass filter, whose
       frequency response is rectangular with cutoff :math:`f_c`,
@@ -541,7 +543,24 @@ def lowPassFIR(fc, fs, N, typeF="rect"):
           h[n] = \sqrt{\frac{2\pi}{\ln 2}}\, f_u
           \exp\left[-\frac{2}{\ln 2}\left(\pi f_u (n-d)\right)^2\right]. \tag{2}
 
-    In both cases the coefficients are then normalized to unit sum (unit gain at DC).
+    - ``'bessel'``: Bessel(-Thomson) filter of order :math:`K` (`order`), with 3-dB cutoff at
+      :math:`f_c`, such as the 4th-order reference receiver filter of IEEE 802.3. The
+      analog prototype is :math:`H(s) = b_0/\sum_{k=0}^{K} a_k s^k`. The coefficients
+      are obtained by frequency sampling,
+
+      .. math::
+          h[n] = \frac{1}{N}\sum_{k=0}^{N-1} H(j2\pi f_k)\,
+          e^{j2\pi f_k(\tau_g - d/f_s)}\, e^{j2\pi kn/N}, \tag{3}
+
+      with :math:`f_k = k f_s/N` (taken in :math:`[-f_s/2, f_s/2)`) and
+      :math:`\tau_g = a_1/a_0` the group delay of the filter at DC. Hence, the
+      (almost constant) group delay of the filter is compensated and the main lobe of
+      the impulse response is centered at :math:`n = d`. The number of coefficients
+      :math:`N` must be large enough to contain the impulse response, which lasts a
+      few times :math:`1/f_c`. For even :math:`N`, the sample at :math:`f_s/2`, which
+      must be real, keeps the magnitude :math:`|H(j\pi f_s)|` of the prototype.
+
+    In all cases the coefficients are then normalized to unit sum (unit gain at DC).
 
     References
     ----------
@@ -561,6 +580,22 @@ def lowPassFIR(fc, fs, N, typeF="rect"):
             * fu
             * np.exp(-(2 / np.log(2)) * (np.pi * fu * (n - d)) ** 2)
         )
+    elif typeF == "bessel":
+        # analog Bessel prototype with 3 dB cutoff at fc
+        b, a = signal.bessel(order, 2 * np.pi * fc, btype="low", analog=True, norm="mag")
+        τg = a[-2] / a[-1]  # group delay at DC
+        # frequency sampling: group delay compensated and response centered at n = d
+        f = np.fft.fftfreq(N, d=1 / fs)
+        _, H = signal.freqs(b, a, worN=2 * np.pi * f)
+        H = H * np.exp(1j * 2 * np.pi * f * (τg - d / fs))
+        if N % 2 == 0:
+            # the Nyquist bin has no conjugate partner and must be real for a real
+            # filter: keep its magnitude (the closest real value, up to the sign)
+            k = N // 2
+            H[k] = np.abs(H[k]) * (1 if np.real(H[k]) >= 0 else -1)
+        h = np.real(np.fft.ifft(H))
+    else:
+        raise ValueError("typeF must be 'rect', 'gauss' or 'bessel'.")
     h = h / np.sum(h)  # Normalize the filter coefficients
 
     return h
