@@ -268,6 +268,18 @@ class TestLowPassFIR:
         with pytest.raises(ValueError):
             lowPassFIR(10.0, 100.0, 11, typeF="butter")
 
+    @pytest.mark.parametrize("order", [1, 4])
+    def test_bessel_filter_with_even_length_keeps_the_nyquist_magnitude(self, order):
+        from scipy import signal
+
+        fs, N = 1.0, 32
+        h = lowPassFIR(fs / 2, fs, N, typeF="bessel", order=order)
+        b, a = signal.bessel(order, 2 * np.pi * fs / 2, analog=True, norm="mag")
+        _, Ha = signal.freqs(b, a, worN=[np.pi * fs])
+
+        assert np.abs(np.fft.fft(h)[N // 2]) == pytest.approx(np.abs(Ha[0]), rel=1e-9)
+        assert np.abs(Ha[0]) == pytest.approx(1 / np.sqrt(2), rel=1e-6)
+
 
 class TestFrequencyShift:
     def test_freqShift_moves_the_spectral_peak_to_the_expected_frequency(self):

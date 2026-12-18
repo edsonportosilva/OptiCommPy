@@ -6,11 +6,14 @@ Test functions in the optic.comm.metrics module.
 
 import numpy as np
 import pytest
+from scipy.special import erfcinv
 
 from optic.comm.metrics import (
     Qfunc,
     calcEVM,
     calcLLR,
+    _tdecqEyeClosure,
+    _tdecqMMSEtaps,
     _tdecqNoiseEnhancement,
     _tdecqOuterOMA,
     calcTDECQ,
@@ -229,6 +232,19 @@ def tdecqParams(SpS=8, opticalInput=True):
     return param
 
 
+def eyeClosureArgs(eye, labels, σmin=1e-4, σmax=0.5, targetSER=4.8e-4):
+    """Arguments of _tdecqEyeClosure for a unit-power 4-PAM eye (identity equalizer)."""
+    Qt = np.sqrt(2) * erfcinv(2 * (2 / 3) * targetSER)
+    return (eye, labels, 6 / np.sqrt(5), 1.0, Qt, targetSER, 25, 3.2, σmin, σmax)
+
+
+def noisyEye(nSymbols=4000, nSamples=5, noise=0.05, seed=0):
+    rng = np.random.default_rng(seed)
+    labels = rng.integers(0, 4, nSymbols)
+    levels = np.array([-3.0, -1.0, 1.0, 3.0]) / np.sqrt(5)
+    return levels[labels][:, None] + noise * rng.normal(size=(nSymbols, nSamples)), labels
+
+
 class TestCalcTDECQ:
     def test_ideal_eye_has_tdecq_close_to_zero(self):
         field, symb = pam4OpticalField()
@@ -386,3 +402,60 @@ class TestCalcTDECQ:
         with caplog.at_level("WARNING"):
             calcTDECQ(opticalFieldFromSymbols(symb), symb, tdecqParams())
         assert "longest runs" in caplog.text
+
+    def test_eye_closure_does_not_depend_on_the_initial_search_interval(self):
+        eye, labels = noisyEye()
+        ref = _tdecqEyeClosure(*eyeClosureArgs(eye, labels))
+        assert np.isfinite(ref)
+        for σmin, σmax in [(0.3, 0.31), (1e-9, 1e-8), (5.0, 10.0)]:
+            assert _tdecqEyeClosure(*eyeClosureArgs(eye, labels, σmin, σmax)) == pytest.approx(ref, abs=1e-9)
+
+    def test_eye_closure_is_infinite_if_the_error_floor_exceeds_the_target(self):
+        # 10% of the symbols of level 1 are received on level 3: SER floor = 0.1/4
+        eye, labels = noisyEye()
+        wrong = (labels == 1) & (np.arange(labels.size) % 10 == 0)
+        eye[wrong] = 3 / np.sqrt(5)
+        assert _tdecqEyeClosure(*eyeClosureArgs(eye, labels)) == np.inf
+
+    def test_eye_closure_memory_does_not_grow_with_outlier_excursion(self):
+        # a single sample 1e9 OMAs away would need ~1e10 dense bins
+        eye, labels = noisyEye()
+        eye[0, 0] += 1e9
+        TDECQ = _tdecqEyeClosure(*eyeClosureArgs(eye, labels))
+        assert TDECQ > 0  # finite or inf (the outlier also shifts the mean of its level)
+
+    def test_far_outliers_keep_their_probability_mass(self):
+        # 1% of the samples of each level are moved 20 OMAs away: SER floor = 0.01 > target
+        eye, labels = noisyEye(nSamples=1)
+        eye[::100, 0] += 20 * 6 / np.sqrt(5)
+        assert _tdecqEyeClosure(*eyeClosureArgs(eye, labels)) == np.inf
+
+    def test_mmse_taps_with_singular_correlation(self):
+        x = np.tile([1.0, -1.0], 500)
+        heq = _tdecqMMSEtaps(x, np.random.default_rng(0).normal(size=1000), 5, 0.0)
+        assert np.all(np.isfinite(heq))
+
+    def test_closed_eye_gives_infinite_tdecq(self, caplog):
+        # the received signal alternates between two levels, regardless of the symbols
+        symb = np.random.default_rng(1).integers(0, 4, 8192) * 2 - 3.0
+        sigRx = np.sqrt(0.5 + 0.4 * np.repeat(np.tile([1.0, -1.0], 4096), 8))
+        with caplog.at_level("WARNING"):
+            TDECQ, heq, Ceq, _ = calcTDECQ(sigRx, symb, tdecqParams())
+        assert TDECQ == np.inf
+        assert heq.shape == (5,)
+        assert "cannot be attained" in caplog.text
+
+    @pytest.mark.parametrize("targetSER", [0.0, 0.75, 1.0])
+    def test_invalid_target_ser_raises(self, targetSER):
+        sigTx, symb = pam4OpticalField(nSymbols=4096)
+        param = tdecqParams()
+        param.targetSER = targetSER
+        with pytest.raises(ValueError):
+            calcTDECQ(sigTx, symb, param)
+
+    def test_non_finite_input_raises(self):
+        sigTx, symb = pam4OpticalField(nSymbols=4096)
+        sigTx = sigTx.astype(complex)
+        sigTx[10] = np.nan
+        with pytest.raises(ValueError):
+            calcTDECQ(sigTx, symb, tdecqParams())

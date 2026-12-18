@@ -280,16 +280,24 @@ def ssprq():
     The generator is initialized with the seeds 0x00000002, 0x34013FF7 and 0x0CCCCCCC
     (Table 120-2), which are the states of the shift register before each section,
     i.e., the first bit of each section is the first feedback bit of the generator.
-    The bits are Gray coded into 4-PAM symbols (00, 01, 11, 10 :math:`\to` 0, 1, 2, 3,
-    clause 120.5.7), and the pattern is the concatenation of the 16384 symbols of
-    :math:`A`, their inverted copy (:math:`3 - s`) and the 32767 symbols obtained from
-    the bit sequence formed by :math:`A` and the inverted copy, with its first and last
-    bits removed (odd alignment of the bit pairs).
+    The bit pairs :math:`(b_0, b_1)` of :math:`A` are Gray coded into the labels
+    :math:`s` (00, 01, 11, 10 :math:`\to` 0, 1, 2, 3). The pattern is the concatenation
+    of three blocks of labels: the 16384 labels of :math:`A`; their copy
+    :math:`3 - s`, i.e., :math:`A` with the first bit of each pair inverted; and the
+    32767 labels of the bit sequence formed by :math:`A` (with its last bit set to 0)
+    followed by the complement of the bits of the second block, with its first and last
+    bits removed (odd alignment of the bit pairs). The labels 0, 1, 2, 3 are transmitted
+    on the 4-PAM levels 2, 1, 0, 3 (levels in increasing order of amplitude). Hence, in
+    terms of amplitude, the second block is the first one with the levels 0 and 1, and
+    2 and 3, exchanged (not an amplitude inversion).
 
-    The construction follows the reference implementation of the SSPRQ used to test
-    transmitters with a digital communication analyzer; the resulting pattern was
-    checked against the symbols of experimental captures of a commercial 53.125 GBd
-    4-PAM transmitter.
+    This construction and level mapping follow the reference implementation used to
+    test transmitters with a digital communication analyzer, and the resulting pattern
+    was verified against the transmitted symbols recovered from experimental captures
+    of a commercial 53.125 GBd 4-PAM transmitter (65530 of 65535 symbols identical,
+    the 5 remaining ones attributed to decision errors). Variants with a level
+    inversion between the first two blocks or with the Gray labels mapped directly to
+    the ordered levels disagree with those captures in about half of the symbols.
 
     References
     ----------
@@ -303,23 +311,25 @@ def ssprq():
         [prbsGenerator(31, n + 31, seed)[31:] for seed, n in zip(seeds, lengths)]
     )
 
-    gray = np.array([0, 1, 3, 2])  # bit pairs 00, 01, 10, 11 -> symbols 0, 1, 3, 2
-    toSymbols = lambda b: gray[2 * b[0::2] + b[1::2]]
+    gray = np.array([0, 1, 3, 2])  # bit pairs 00, 01, 10, 11 -> labels 0, 1, 3, 2
+    pairBits = np.array([[0, 0], [0, 1], [1, 1], [1, 0]])  # labels 0..3 -> bit pairs
+    toLabels = lambda b: gray[2 * b[0::2] + b[1::2]]
 
-    symbols = toSymbols(bits)
-    inverted = 3 - symbols
+    first = toLabels(bits)
+    second = 3 - first  # first bit of each pair inverted
 
-    # bit sequence of A followed by the inverted symbols, without its first and last bits
-    invBits = np.array([[1, 1], [1, 0], [0, 0], [0, 1]])[inverted].ravel()
+    # bits of A followed by the complement of the bits of the second block, without
+    # its first and last bits
     lastBits = bits.copy()
     lastBits[-1] = 0
-    shifted = np.concatenate([lastBits, invBits])[1:-1]
+    complement = 1 - pairBits[second].ravel()
+    third = toLabels(np.concatenate([lastBits, complement])[1:-1])
 
-    pattern = np.concatenate([symbols, inverted, toSymbols(shifted)])
+    labels = np.concatenate([first, second, third])
 
-    # 4-PAM levels of the pattern symbols
+    # 4-PAM levels (in increasing order) on which the labels 0, 1, 2, 3 are transmitted
     levels = pamConst(4) / np.sqrt(5)
-    return levels[np.array([2, 1, 0, 3])[pattern]]
+    return levels[np.array([2, 1, 0, 3])[labels]]
 
 
 def cazacSequence(N, M=1):

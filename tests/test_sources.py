@@ -79,3 +79,10 @@ class TestSSPRQ:
         labels = np.digitize(ssprq(), np.array([-2, 0, 2]) / np.sqrt(5))
         assert np.any(outerRuns(labels, 0) >= 6)
         assert np.any(outerRuns(labels, 3) >= 7)
+
+    def test_second_block_exchanges_levels_0_1_and_2_3(self):
+        # structure of the pattern recovered from measurements of commercial equipment:
+        # the second block is the first one with the first bit of each Gray pair
+        # inverted, i.e., levels 0 <-> 1 and 2 <-> 3 (not an amplitude inversion)
+        labels = np.digitize(ssprq(), np.array([-2, 0, 2]) / np.sqrt(5))
+        np.testing.assert_array_equal(labels[16384:32768], labels[:16384] ^ 1)

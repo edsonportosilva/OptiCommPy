@@ -1919,7 +1919,12 @@ def _tdecqMMSEtaps(symbRx, symbTx, nTaps, σ):
         [np.dot(symbRx[nTaps - k : N - k], d[nTaps:N]) / (N - nTaps) for k in range(nTaps)]
     )
 
-    heq = np.linalg.solve(R, p)
+    try:
+        heq = np.linalg.solve(R, p)
+    except np.linalg.LinAlgError:
+        # singular correlation matrix (e.g., unregularized trial with a received
+        # signal of rank-deficient autocorrelation): minimum-norm least-squares taps
+        heq = np.linalg.lstsq(R, p, rcond=None)[0]
 
     return heq / np.sum(heq)
 
@@ -1975,16 +1980,18 @@ def _tdecqNoiseEnhancement(heq, Rs, hRx=None, Fs=None, nPoints=4096):
 
 
 @njit(cache=True)
-def _tdecqSER(yi, prob, L, σ):
+def _tdecqSER(yi, prob, lvl, L, σ):
     r"""
     Average SER of a 4-PAM eye from the histograms of its levels plus Gaussian noise.
 
     Parameters
     ----------
     yi : np.array
-        Centers of the histogram bins, shape (4, nBins).
+        Centers of the non-empty histogram bins.
     prob : np.array
-        Probabilities of the histogram bins, shape (4, nBins).
+        Probabilities of the bins (normalized within each level).
+    lvl : np.array
+        Level (0 to 3) of each bin.
     L : np.array
         Decision thresholds [L0, L1, L2].
     σ : float
@@ -1996,15 +2003,14 @@ def _tdecqSER(yi, prob, L, σ):
         Average symbol error rate.
     """
     ser = 0.0
-    for b in range(yi.shape[1]):  # empty bins are skipped
-        if prob[0, b] > 0:
-            ser += prob[0, b] * QfuncScalar((L[0] - yi[0, b]) / σ)
-        if prob[1, b] > 0:
-            ser += prob[1, b] * (QfuncScalar((yi[1, b] - L[0]) / σ) + QfuncScalar((L[1] - yi[1, b]) / σ))
-        if prob[2, b] > 0:
-            ser += prob[2, b] * (QfuncScalar((yi[2, b] - L[1]) / σ) + QfuncScalar((L[2] - yi[2, b]) / σ))
-        if prob[3, b] > 0:
-            ser += prob[3, b] * QfuncScalar((yi[3, b] - L[2]) / σ)
+    for b in range(yi.size):
+        y, k = yi[b], lvl[b]
+        e = 0.0
+        if k > 0:  # error towards the level below
+            e += QfuncScalar((y - L[k - 1]) / σ)
+        if k < 3:  # error towards the level above
+            e += QfuncScalar((L[k] - y) / σ)
+        ser += prob[b] * e
     return ser / 4
 
 
@@ -2034,12 +2040,14 @@ def _tdecqEyeClosure(eye, labels, OMA, Ceq, Qt, targetSER, bins, histRange, σmi
         Each histogram window covers :math:`m_k \pm \mathrm{OMA}/\mathrm{histRange}`; bins of
         the same width are added outside it to hold all the samples.
     σmin, σmax : float
-        Search interval of :math:`\sigma_G`.
+        Initial search interval of :math:`\sigma_G`, expanded if it does not contain
+        the solution.
 
     Returns
     -------
     float
-        TDECQ in dB.
+        TDECQ in dB, or ``np.inf`` if the target SER cannot be attained (error floor of
+        the eye without noise above the target SER).
     """
     nSymb, nSamp = eye.shape
 
@@ -2054,49 +2062,67 @@ def _tdecqEyeClosure(eye, labels, OMA, Ceq, Qt, targetSER, bins, histRange, σmi
     L = (m[1:] + m[:-1]) / 2
 
     # histograms over m_k -/+ OMA/histRange (right edge included, as in np.histogram).
-    # Samples outside this window are not dropped: the grid of bins is extended, with
-    # the same bin width, until it covers all of them, so that their probability mass
-    # (and the errors they cause) is kept in the SER.
+    # Samples outside this window are not dropped: they fall in bins of the same width
+    # beyond the window, so that their probability mass (and the errors they cause) is
+    # kept in the SER. Only the non-empty bins are stored (sorted bin indexes of each
+    # level), so the memory does not depend on how far the outliers are.
     Δ = OMA / histRange
     width = 2 * Δ / bins
-    pos = np.empty((nSymb, nSamp))
-    first, last = 0, bins - 1  # range of bin indexes (window: 0 to bins - 1)
+    maxIdx = 2.0**52  # bins farther than this are equivalent for the SER
+    nTot = nSymb * nSamp
+    keys = np.empty(nTot, dtype=np.int64)
+    lvlOf = np.empty(nTot, dtype=np.int64)
     for k in range(nSymb):
         for n in range(nSamp):
             p = (eye[k, n] - m[labels[k]] + Δ) / width
-            pos[k, n] = p
-            idx = bins - 1 if p == bins else int(np.floor(p))
-            first = min(first, idx)
-            last = max(last, idx)
-    nBins = last - first + 1
-    prob = np.zeros((4, nBins))
-    for k in range(nSymb):
-        lvl = labels[k]
-        for n in range(nSamp):
-            p = pos[k, n]
-            idx = bins - 1 if p == bins else int(np.floor(p))
-            prob[lvl, idx - first] += 1
-    yi = np.zeros((4, nBins))
-    for lvl in range(4):
-        prob[lvl] = prob[lvl] / max(np.sum(prob[lvl]), 1.0)
-        yi[lvl] = m[lvl] - Δ + (np.arange(first, last + 1) + 0.5) * width
+            p = min(max(p, -maxIdx), maxIdx)
+            keys[k * nSamp + n] = bins - 1 if p == bins else int(np.floor(p))
+            lvlOf[k * nSamp + n] = labels[k]
+    yi = np.empty(nTot)
+    prob = np.empty(nTot)
+    lvl = np.empty(nTot, dtype=np.int64)
+    nb = 0
+    for k in range(4):
+        idx = np.sort(keys[lvlOf == k])
+        j = 0
+        while j < idx.size:
+            j1 = j
+            while j1 < idx.size and idx[j1] == idx[j]:
+                j1 += 1
+            yi[nb] = m[k] - Δ + (idx[j] + 0.5) * width
+            prob[nb] = (j1 - j) / idx.size
+            lvl[nb] = k
+            nb += 1
+            j = j1
+    yi, prob, lvl = yi[:nb], prob[:nb], lvl[:nb]
 
-    # σG such that the noise Ceq*σG at the decision gives the target SER:
-    # bisection on log(σ) (the SER increases monotonically with σ)
+    # σG such that the noise Ceq*σG at the decision gives the target SER: bisection on
+    # log(σ) (the SER increases monotonically with σ, from the error floor of the eye
+    # at σ -> 0 to 3/4 at σ -> ∞). The search interval is expanded until it brackets
+    # the solution; if the error floor already exceeds the target, the target cannot
+    # be attained and the TDECQ is infinite.
+    logSER = lambda σ: np.log(_tdecqSER(yi, prob, lvl, L, Ceq * σ) + 1e-300)
     logTarget = np.log(targetSER)
     lo, hi = np.log(σmin), np.log(σmax)
-    if np.log(_tdecqSER(yi, prob, L, Ceq * σmin) + 1e-300) >= logTarget:
-        σG = σmin
-    elif np.log(_tdecqSER(yi, prob, L, Ceq * σmax) + 1e-300) <= logTarget:
-        σG = σmax
-    else:
-        for _ in range(60):
-            mid = (lo + hi) / 2
-            if np.log(_tdecqSER(yi, prob, L, Ceq * np.exp(mid)) + 1e-300) < logTarget:
-                lo = mid
-            else:
-                hi = mid
-        σG = np.exp((lo + hi) / 2)
+    attainable = False
+    for _ in range(200):  # lower bound (down to σ ~ 1e-87 σmin)
+        if logSER(np.exp(lo)) < logTarget:
+            attainable = True
+            break
+        lo -= 1.0
+    if not attainable:
+        return np.inf
+    for _ in range(200):  # upper bound (the SER tends to 3/4 > targetSER)
+        if logSER(np.exp(hi)) > logTarget:
+            break
+        hi += 1.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if logSER(np.exp(mid)) < logTarget:
+            lo = mid
+        else:
+            hi = mid
+    σG = np.exp((lo + hi) / 2)
 
     return 10 * np.log10(OMA / (6 * Qt * σG))
 
@@ -2323,8 +2349,8 @@ def calcTDECQ(sigRx, sigTx, param=None):
           specified by IEEE 802.3. If 0, a single sampling instant is used [default: 0.04].
         - param.bins : number of histogram bins per 4-PAM level [default: 25].
         - param.histRange : the histogram bins are defined in :math:`m_k \pm \mathrm{OMA}/\mathrm{histRange}`; samples outside this window are kept in bins of the same width [default: 3.2].
-        - param.minSigmaG : lower bound in the search of :math:`\sigma_G` [default: 1e-4].
-        - param.maxSigmaG : upper bound in the search of :math:`\sigma_G` [default: 0.5].
+        - param.minSigmaG : initial lower bound in the search of :math:`\sigma_G` (expanded if needed) [default: 1e-4].
+        - param.maxSigmaG : initial upper bound in the search of :math:`\sigma_G` (expanded if needed) [default: 0.5].
         - param.maxIter : maximum number of equalizer regularization trials [default: 20].
         - param.sigmaStep : step of the regularization noise between trials [default: 0.05].
         - param.discard : number of symbols discarded at each end of the sequence [default: 1000].
@@ -2333,7 +2359,8 @@ def calcTDECQ(sigRx, sigTx, param=None):
     Returns
     -------
     TDECQ : float
-        TDECQ in dB.
+        TDECQ in dB, or ``np.inf`` if the target SER cannot be attained by any trial
+        (the error floor of the equalized eye without noise exceeds the target SER).
     heq : np.array
         Taps of the reference equalizer that minimizes the TDECQ (sum equal to one).
     Ceq : float
@@ -2422,6 +2449,10 @@ def calcTDECQ(sigRx, sigTx, param=None):
 
     sigRx = np.asarray(sigRx).flatten()
     sigTx = np.asarray(sigTx).real.astype(float).flatten()
+    if not (np.all(np.isfinite(sigRx)) and np.all(np.isfinite(sigTx))):
+        raise ValueError("sigRx and sigTx must contain only finite values.")
+    if not 0 < targetSER < 0.75:
+        raise ValueError("targetSER must be in the interval (0, 0.75).")
 
     # photodetection (reference receiver)
     sigIn = np.abs(sigRx) ** 2 if opticalInput else sigRx.real.astype(float)
@@ -2498,7 +2529,7 @@ def calcTDECQ(sigRx, sigTx, param=None):
     halfSpacing = round(0.05 * SpSeye)  # histograms at center -/+ 0.05 UI
     window = np.arange(-int(round(histWindow * SpSeye) // 2), int(round(histWindow * SpSeye) // 2) + 1)
 
-    TDECQbest = np.inf
+    TDECQbest, heqBest = np.inf, None
     for nTrial in range(maxIter):
         # reference equalizer (regularized MMSE)
         heq = _tdecqMMSEtaps(symbRx[valid], symbTx[valid], nTaps, nTrial * sigmaStep)
@@ -2523,11 +2554,18 @@ def calcTDECQ(sigRx, sigTx, param=None):
         if printResults:
             print(f"iter {nTrial}: Ceq = {10*np.log10(Ceq):.3f} dB, TDECQ = {TDECQtrial:.3f} dB")
 
-        if TDECQtrial < TDECQbest:
+        # trials with an unattainable target SER (TDECQ = inf) are kept only if no trial
+        # attains it
+        if TDECQtrial < TDECQbest or heqBest is None:
             TDECQbest, heqBest, CeqBest, centerBest = TDECQtrial, heq, 10 * np.log10(Ceq), center
-        elif TDECQtrial - TDECQbest > 0.25:
+        elif np.isfinite(TDECQbest) and TDECQtrial - TDECQbest > 0.25:
             break
 
+    if np.isinf(TDECQbest):
+        logg.warning(
+            "calcTDECQ: the target SER cannot be attained (the error floor of the "
+            "equalized eye without noise exceeds the target SER): TDECQ = inf."
+        )
     if printResults:
         print(f"TDECQ = {TDECQbest:.2f} dB, Ceq = {CeqBest:.2f} dB")
 
