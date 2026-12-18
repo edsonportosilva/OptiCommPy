@@ -11,13 +11,14 @@ from optic.comm.metrics import (
     Qfunc,
     calcEVM,
     calcLLR,
+    calcTDECQ,
     fastBERcalc,
     monteCarloGMI,
     monteCarloMI,
     theoryBER,
 )
 from optic.comm.modulation import grayMapping, modulateGray
-from optic.dsp.core import pnorm
+from optic.dsp.core import firFilter, lowPassFIR, pnorm
 from optic.models.channels import awgn
 from optic.utils import dec2bitarray, parameters
 
@@ -197,3 +198,77 @@ class TestCalcLLR:
         ]
 
         assert np.all(np.diff(reliability) > 0)
+
+
+def pam4OpticalField(nSymbols=8192, SpS=8, Rs=53.125e9, bw=None, noise=0.0, seed=0):
+    """Generate an optical 4-PAM field and its symbols, with optional Tx bandwidth limitation and noise."""
+    rng = np.random.default_rng(seed)
+    symb = rng.integers(0, 4, nSymbols)
+    x = np.repeat(symb, SpS) / 3
+    if bw is not None:
+        x = firFilter(lowPassFIR(bw * Rs, SpS * Rs, 8 * SpS + 1, typeF="gauss"), x)
+    Pmin = 10 ** (-6 / 10)  # extinction ratio of 6 dB
+    P = Pmin + (1 - Pmin) * x + noise * rng.normal(size=x.size)
+    return np.sqrt(np.clip(P, 0, None)), 2.0 * symb - 3
+
+
+def tdecqParams(SpS=8, opticalInput=True):
+    param = parameters()
+    param.SpS = SpS
+    param.Rs = 53.125e9
+    param.opticalInput = opticalInput
+    return param
+
+
+class TestCalcTDECQ:
+    def test_ideal_eye_has_tdecq_close_to_zero(self):
+        field, symb = pam4OpticalField()
+        TDECQ, heq, Ceq, sigRxEQ = calcTDECQ(field, symb, tdecqParams())
+        assert abs(TDECQ) < 0.3
+        assert np.isclose(np.sum(heq), 1)
+        assert len(heq) == 5
+        assert sigRxEQ.shape == field.shape
+
+    def test_tdecq_increases_as_the_bandwidth_decreases(self):
+        tdecq = [
+            calcTDECQ(*pam4OpticalField(bw=bw), tdecqParams())[0] for bw in [0.5, 0.35, 0.25]
+        ]
+        assert np.all(np.diff(tdecq) > 0)
+
+    def test_tdecq_increases_with_noise(self):
+        clean = calcTDECQ(*pam4OpticalField(bw=0.35), tdecqParams())[0]
+        noisy = calcTDECQ(*pam4OpticalField(bw=0.35, noise=0.03), tdecqParams())[0]
+        assert noisy > clean + 0.3
+
+    def test_optical_and_photodetected_inputs_agree(self):
+        field, symb = pam4OpticalField(bw=0.35)
+        optical = calcTDECQ(field, symb, tdecqParams())[0]
+        electrical = calcTDECQ(np.abs(field) ** 2, symb, tdecqParams(opticalInput=False))[0]
+        assert np.isclose(optical, electrical)
+
+    def test_reference_as_symbols_or_waveform_gives_the_same_result(self):
+        field, symb = pam4OpticalField(bw=0.35)
+        fromSymbols = calcTDECQ(field, symb, tdecqParams())[0]
+        fromWaveform = calcTDECQ(field, np.repeat(symb, 8), tdecqParams())[0]
+        assert np.isclose(fromSymbols, fromWaveform)
+
+    def test_is_insensitive_to_a_time_shift_of_the_received_signal(self):
+        field, symb = pam4OpticalField(bw=0.35)
+        reference = calcTDECQ(field, symb, tdecqParams())[0]
+        shifted = calcTDECQ(np.roll(field, 1237), symb, tdecqParams())[0]
+        assert np.isclose(reference, shifted, atol=0.05)
+
+    def test_more_equalizer_taps_do_not_increase_tdecq(self):
+        field, symb = pam4OpticalField(bw=0.3)
+        param = tdecqParams()
+        param.nTaps = 5
+        TDECQ5 = calcTDECQ(field, symb, param)[0]
+        param.nTaps = 15
+        TDECQ15, heq15, _, _ = calcTDECQ(field, symb, param)
+        assert len(heq15) == 15
+        assert TDECQ15 <= TDECQ5 + 0.05
+
+    def test_raises_for_a_reference_of_wrong_length(self):
+        field, symb = pam4OpticalField(nSymbols=2048)
+        with pytest.raises(ValueError):
+            calcTDECQ(field, symb[:1000], tdecqParams())
