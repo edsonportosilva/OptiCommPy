@@ -12,6 +12,7 @@ from optic.comm.metrics import (
     calcEVM,
     calcLLR,
     _tdecqNoiseEnhancement,
+    _tdecqOuterOMA,
     calcTDECQ,
     fastBERcalc,
     monteCarloGMI,
@@ -324,7 +325,8 @@ class TestCalcTDECQ:
         # 49% of the symbols on each inner level and 1% on each outer level
         rng = np.random.default_rng(0)
         symb = rng.choice([-3, -1, 1, 3], 8192, p=[0.01, 0.49, 0.49, 0.01])
-        symb[4000:4006] = [-3, 3, -3, 3, -3, 3]  # transitions between the outer levels
+        # transitions between the outer levels and runs of 6 lowest / 7 highest levels (outer OMA)
+        symb[4000:4019] = [-3] * 6 + [3] * 7 + [-3] * 6
         TDECQ = calcTDECQ(opticalFieldFromSymbols(symb), symb, tdecqParams())[0]
         assert np.isfinite(TDECQ)
         assert 0 <= TDECQ < 0.5
@@ -338,3 +340,33 @@ class TestCalcTDECQ:
         rotated = calcTDECQ(field, symb, tdecqParams())[0]
         assert 0 <= reference < 0.5
         assert rotated == pytest.approx(reference, abs=0.05)
+
+    def test_raises_if_a_level_occurs_only_in_the_discarded_ends(self):
+        rng = np.random.default_rng(3)
+        symb = rng.choice([-1, 1, 3], 8192)
+        symb[100:120] = [-3] * 6 + [3] * 7 + [-3] * 7  # lowest level only within discard
+        with pytest.raises(ValueError, match="analyzed interval"):
+            calcTDECQ(opticalFieldFromSymbols(symb), symb, tdecqParams())
+
+    def test_outer_oma_is_measured_on_the_settled_outer_levels(self):
+        # outer levels reach -/+3 only in long runs; isolated outer symbols are compressed by ISI
+        labels = np.array([0] * 6 + [3] * 7 + [1, 0, 2, 3, 1, 0, 3, 2] * 10)
+        uiMeans = np.array([-3.0, -1.0, 1.0, 3.0])[labels]
+        uiMeans[13:] *= 0.8
+        OMA, exact = _tdecqOuterOMA(uiMeans, labels)
+        assert exact
+        assert OMA == pytest.approx(6.0)
+
+    def test_outer_oma_uses_the_longest_runs_if_the_prescribed_ones_are_missing(self):
+        labels = np.array([0, 0, 3, 3, 3] + [1, 0, 2, 3] * 10)
+        uiMeans = np.array([-3.0, -1.0, 1.0, 3.0])[labels]
+        uiMeans[5:] *= 0.8
+        OMA, exact = _tdecqOuterOMA(uiMeans, labels)
+        assert not exact
+        assert OMA == pytest.approx(6.0)
+
+    def test_warns_if_the_pattern_has_no_long_outer_runs(self, caplog):
+        symb = np.tile([-3, 3, -1, 1, 3, -3, 1, -1], 1024)
+        with caplog.at_level("WARNING"):
+            calcTDECQ(opticalFieldFromSymbols(symb), symb, tdecqParams())
+        assert "longest runs" in caplog.text
