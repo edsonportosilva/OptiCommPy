@@ -258,6 +258,15 @@ class TestCalcTDECQ:
         shifted = calcTDECQ(np.roll(field, 1237), symb, tdecqParams())[0]
         assert np.isclose(reference, shifted, atol=0.05)
 
+    @pytest.mark.parametrize("nRot", [1500, 4000])
+    def test_is_invariant_to_a_cyclic_rotation_of_the_captured_pattern(self, nRot):
+        # rotations larger than discard (1000 symbols) bring the capture boundary
+        # into the analyzed interval after the alignment of the pattern
+        field, symb = pam4OpticalField(bw=0.35)
+        reference = calcTDECQ(field, symb, tdecqParams())[0]
+        rotated = calcTDECQ(np.roll(field, nRot * 8), symb, tdecqParams())[0]
+        assert np.isclose(reference, rotated, atol=1e-6)
+
     def test_more_equalizer_taps_do_not_increase_tdecq(self):
         field, symb = pam4OpticalField(bw=0.3)
         param = tdecqParams()
