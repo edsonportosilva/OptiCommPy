@@ -1957,7 +1957,7 @@ def _tdecqNoiseEnhancement(heq, Rs, hRx=None, Fs=None, nPoints=4096):
         _, Hbt = signal.freqz(hRx, 1, worN=f, fs=Fs)
         Hbt2 = np.abs(Hbt / np.sum(hRx)) ** 2
 
-    return np.sqrt(np.mean(Hbt2) * np.mean(np.abs(Heq) ** 2))
+    return np.sqrt(np.mean(Hbt2 * np.abs(Heq) ** 2))
 
 
 @njit(cache=True)
