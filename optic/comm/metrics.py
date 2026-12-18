@@ -2329,6 +2329,12 @@ def calcTDECQ(sigRx, sigTx, param=None):
     X = np.roll(X, -lag, axis=0)
 
     # symbol-spaced sequence used to design the equalizer (phase of maximum correlation)
+    if discard < 0:
+        raise ValueError("discard must be nonnegative.")
+    if nSymb - 2 * discard <= nTaps:
+        raise ValueError(
+            "Too few symbols remain for equalization; reduce discard or provide a longer capture."
+        )
     valid = slice(discard, nSymb - discard)
     phaseEq = int(round(_tdecqTimeCenter(X, symbTx, labels)))
     symbRx = _tdecqEyeSamples(X, phaseEq)[:, 0]
