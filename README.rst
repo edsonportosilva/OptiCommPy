@@ -92,7 +92,8 @@ Features
    * - **Performance metrics**
      - BER, SER, SNR, Q-factor, EVM, mutual information (MI), generalized mutual information
        (GMI) and normalized GMI (NGMI), log-likelihood ratios, theoretical BER/MI/GMI curves,
-       OSNR evolution in multi-span links
+       OSNR evolution in multi-span links, TDECQ of 4-PAM optical signals (IEEE 802.3 reference
+       receiver)
    * - **Visualization**
      - Density constellation plots, eye diagrams, power spectral density, decision boundaries,
        animated constellations

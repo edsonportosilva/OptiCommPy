@@ -19,6 +19,7 @@ Metrics for signal and performance characterization (:mod:`optic.comm.metrics`)
    theoryMI                 -- Calculate mutual information for the DCMC AWGN channel
    theoryGMI                -- Calculate generalized mutual information for the DCMC AWGN channel
    calcLinOSNR              -- Calculate the OSNR evolution in a multi-span fiber transmission system
+   calcTDECQ                -- Calculate the TDECQ (transmitter and dispersion eye closure quaternary) of a 4-PAM signal
 """
 
 """Metrics for signal and performance characterization."""
@@ -29,12 +30,20 @@ from collections import defaultdict
 import numpy as np
 import scipy.constants as const
 from numba import njit, prange
+from scipy import signal
 from scipy.integrate import dblquad, quad
-from scipy.special import erfc
+from scipy.linalg import toeplitz
+from scipy.special import erfc, erfcinv
 
-from optic.comm.modulation import demodulateGray, grayMapping, minEuclid
-from optic.dsp.core import pnorm, signalPower
-from optic.utils import dB2lin, dec2bitarray, llr2bitProb
+from optic.comm.modulation import demodulateGray, grayMapping, minEuclid, pamConst
+from optic.dsp.core import (
+    finddelay,
+    firFilter,
+    lowPassFIR,
+    pnorm,
+    signalPower,
+)
+from optic.utils import dB2lin, dec2bitarray, llr2bitProb, parameters
 
 
 def bert(Irx, bitsTx=None, seed=123):
@@ -1876,3 +1885,499 @@ def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, Fc=193.1e12, Bref=12.5e9):
         Pn_in_edfa = Pn_out_edfa - α * Ls  # ASE power sent to the next EDFA
 
     return OSNR
+
+
+def _tdecqMMSEtaps(symbRx, symbTx, nTaps, σ):
+    r"""
+    Symbol-spaced MMSE equalizer used by the TDECQ reference receiver.
+
+    Parameters
+    ----------
+    symbRx : np.array
+        Received symbols (one sample per symbol), unit power and zero mean.
+    symbTx : np.array
+        Transmitted symbols aligned with `symbRx`, unit power and zero mean.
+    nTaps : int
+        Number of equalizer taps.
+    σ : float
+        Standard deviation of the noise assumed at the equalizer input. It regularizes
+        the solution, :math:`\mathbf{R} + \sigma^2\mathbf{I}`.
+
+    Returns
+    -------
+    np.array
+        Equalizer taps, normalized so that their sum is equal to one.
+    """
+    N = len(symbRx)
+
+    # unbiased autocorrelation of the input
+    r = np.array([np.dot(symbRx[: N - k], symbRx[k:]) / (N - k) for k in range(nTaps)])
+    R = toeplitz(r) + σ**2 * np.eye(nTaps)
+
+    # cross-correlation with the (delayed) reference: the main tap stays in the middle
+    d = np.roll(symbTx, nTaps // 2)
+    p = np.array(
+        [np.dot(symbRx[nTaps - k : N - k], d[nTaps:N]) / (N - nTaps) for k in range(nTaps)]
+    )
+
+    heq = np.linalg.solve(R, p)
+
+    return heq / np.sum(heq)
+
+
+def _tdecqNoiseEnhancement(heq, Rs, hRx=None, Fs=None, nPoints=4096):
+    r"""
+    Noise enhancement coefficient :math:`C_{eq}` of the TDECQ reference equalizer.
+
+    Parameters
+    ----------
+    heq : np.array
+        Symbol-spaced equalizer taps (sum of the taps equal to one).
+    Rs : float
+        Symbol rate in baud.
+    hRx : np.array, optional
+        Coefficients of the reference receiver filter (Bessel-Thomson), sampled at `Fs`.
+        If None, the noise is assumed white within the Nyquist band.
+    Fs : float, optional
+        Sampling frequency of `hRx`.
+    nPoints : int, optional
+        Number of frequency points in :math:`[0, R_s/2)`.
+
+    Returns
+    -------
+    float
+        :math:`C_{eq}` (linear).
+    """
+    f = np.arange(nPoints) * (Rs / 2) / nPoints
+    _, Heq = signal.freqz(heq, 1, worN=f, fs=Rs)
+
+    if hRx is None:
+        Hbt2 = np.ones(nPoints)
+    else:
+        _, Hbt = signal.freqz(hRx, 1, worN=f, fs=Fs)
+        Hbt2 = np.abs(Hbt / np.sum(hRx)) ** 2
+
+    return np.sqrt(np.mean(Hbt2) * np.mean(np.abs(Heq) ** 2))
+
+
+@njit(cache=True)
+def _tdecqSER(yi, prob, L, σ):
+    r"""
+    Average SER of a 4-PAM eye from the histograms of its levels plus Gaussian noise.
+
+    Parameters
+    ----------
+    yi : np.array
+        Centers of the histogram bins, shape (4, bins).
+    prob : np.array
+        Probabilities of the histogram bins, shape (4, bins).
+    L : np.array
+        Decision thresholds [L0, L1, L2].
+    σ : float
+        Standard deviation of the Gaussian noise.
+
+    Returns
+    -------
+    float
+        Average symbol error rate.
+    """
+    ser = 0.0
+    for b in range(yi.shape[1]):
+        ser += prob[0, b] * QfuncScalar((L[0] - yi[0, b]) / σ)
+        ser += prob[1, b] * (QfuncScalar((yi[1, b] - L[0]) / σ) + QfuncScalar((L[1] - yi[1, b]) / σ))
+        ser += prob[2, b] * (QfuncScalar((yi[2, b] - L[1]) / σ) + QfuncScalar((L[2] - yi[2, b]) / σ))
+        ser += prob[3, b] * QfuncScalar((yi[3, b] - L[2]) / σ)
+    return ser / 4
+
+
+@njit(cache=True)
+def _tdecqEyeClosure(eye, labels, Ceq, Qt, targetSER, bins, histRange, σmin, σmax):
+    r"""
+    TDECQ of a 4-PAM eye from the vertical histograms of one sampling window.
+
+    Parameters
+    ----------
+    eye : np.array
+        Samples of the equalized signal, shape (nSymbols, nSamples): row k holds the
+        samples of symbol k within the histogram window.
+    labels : np.array
+        Index (0 to 3) of the transmitted 4-PAM level of each symbol.
+    Ceq : float
+        Noise enhancement coefficient of the equalizer (linear).
+    Qt : float
+        Q-factor associated with the target SER.
+    targetSER : float
+        Target SER.
+    bins : int
+        Number of histogram bins per level.
+    histRange : float
+        Each histogram covers :math:`m_k \pm \mathrm{OMA}/\mathrm{histRange}`.
+    σmin, σmax : float
+        Search interval of :math:`\sigma_G`.
+
+    Returns
+    -------
+    float
+        TDECQ in dB.
+    """
+    nSymb, nSamp = eye.shape
+
+    # mean of each level, outer OMA and decision thresholds
+    m = np.zeros(4)
+    count = np.zeros(4)
+    for k in range(nSymb):
+        for n in range(nSamp):
+            m[labels[k]] += eye[k, n]
+        count[labels[k]] += nSamp
+    m = m / count
+    OMA = m[3] - m[0]
+    L = (m[1:] + m[:-1]) / 2
+
+    # histograms over m_k -/+ OMA/histRange (right edge included, as in np.histogram)
+    Δ = OMA / histRange
+    width = 2 * Δ / bins
+    prob = np.zeros((4, bins))
+    for k in range(nSymb):
+        lvl = labels[k]
+        for n in range(nSamp):
+            pos = (eye[k, n] - m[lvl] + Δ) / width
+            if 0 <= pos <= bins:
+                prob[lvl, min(int(pos), bins - 1)] += 1
+    yi = np.zeros((4, bins))
+    for lvl in range(4):
+        prob[lvl] = prob[lvl] / max(np.sum(prob[lvl]), 1.0)
+        yi[lvl] = m[lvl] - Δ + (np.arange(bins) + 0.5) * width
+
+    # σG such that the noise Ceq*σG at the decision gives the target SER:
+    # bisection on log(σ) (the SER increases monotonically with σ)
+    logTarget = np.log(targetSER)
+    lo, hi = np.log(σmin), np.log(σmax)
+    if np.log(_tdecqSER(yi, prob, L, Ceq * σmin) + 1e-300) >= logTarget:
+        σG = σmin
+    elif np.log(_tdecqSER(yi, prob, L, Ceq * σmax) + 1e-300) <= logTarget:
+        σG = σmax
+    else:
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            if np.log(_tdecqSER(yi, prob, L, Ceq * np.exp(mid)) + 1e-300) < logTarget:
+                lo = mid
+            else:
+                hi = mid
+        σG = np.exp((lo + hi) / 2)
+
+    return 10 * np.log10(OMA / (6 * Qt * σG))
+
+
+@njit(cache=True, parallel=True)
+def _tdecqEqualize(X, heq):
+    r"""
+    Apply a T-spaced equalizer to every sampling phase of a signal.
+
+    Parameters
+    ----------
+    X : np.array
+        Signal arranged by symbol, shape (nSymbols, nPhases): X[k, j] is the sample of
+        symbol k at phase j/nPhases UI.
+    heq : np.array
+        Equalizer taps, with the main tap in the middle.
+
+    Returns
+    -------
+    np.array
+        Equalized signal, :math:`Y[k, j] = \sum_i h_i X[k + \lfloor N/2 \rfloor - i, j]`
+        (cyclic in k), with the same shape of X.
+    """
+    nSymb, nPhases = X.shape
+    center = len(heq) // 2
+    Y = np.zeros_like(X)
+    for k in prange(nSymb):
+        for i in range(len(heq)):
+            row = (k + center - i) % nSymb
+            for j in range(nPhases):
+                Y[k, j] += heq[i] * X[row, j]
+    return Y
+
+
+def _tdecqEyeSamples(X, phases):
+    r"""
+    Samples of each symbol at extended phases spanning three UIs.
+
+    Parameters
+    ----------
+    X : np.array
+        Signal arranged by symbol, shape (nSymbols, nPhases).
+    phases : array_like of int
+        Extended phases u in [0, 3 nPhases), in units of 1/nPhases UI: u is phase
+        u mod nPhases of symbol k + u // nPhases - 1 (one UI before to one UI after
+        the symbol).
+
+    Returns
+    -------
+    np.array
+        Samples, shape (nSymbols, len(phases)).
+    """
+    nPhases = X.shape[1]
+    return np.stack(
+        [np.roll(X[:, u % nPhases], 1 - u // nPhases) for u in np.atleast_1d(phases)], axis=1
+    )
+
+
+def _tdecqTimeCenter(X, symbTx, labels):
+    r"""
+    Extended phase of the time center of the eye.
+
+    Parameters
+    ----------
+    X : np.array
+        Signal arranged by symbol, shape (nSymbols, nPhases), aligned with `symbTx`.
+    symbTx : np.array
+        Transmitted symbols.
+    labels : np.array
+        Index (0 to 3) of the transmitted 4-PAM level of each symbol.
+
+    Returns
+    -------
+    float
+        Extended phase (see `_tdecqEyeSamples`) of the time center of the eye, located
+        half a UI before the mean crossing time of the averaged 0-to-3 and 3-to-0
+        transitions. The crossings are searched around the end of the UI given by the
+        maximum correlation with the NRZ transmitted signal.
+    """
+    nSymb, nPhases = X.shape
+
+    # coarse center: middle of the one-UI window of maximum correlation with the NRZ
+    # Tx signal (sum_k a_k X[k + s, j] = sum_k a_{k - s} X[k, j], s = -1, 0, 1)
+    corr = np.concatenate([np.roll(symbTx, s) @ X for s in (-1, 0, 1)])
+    coarse = np.argmax(np.convolve(corr, np.ones(nPhases), mode="valid")) + nPhases // 2
+
+    # fine center: crossings of the averaged outer transitions (symbol k -> k + 1)
+    crossings = []
+    for start, stop in [(0, 3), (3, 0)]:
+        k = np.flatnonzero((labels == start) & (np.roll(labels, -1) == stop))
+        # averaged transition at extended phases 0 to 4*nPhases (symbols k - 1 to k + 2)
+        edge = np.concatenate([X[(k + s) % nSymb].mean(axis=0) for s in (-1, 0, 1, 2)])
+        # crossing at the midpoint between the levels of symbols k and k + 1
+        level = (edge[coarse] + edge[coarse + nPhases]) / 2
+        above = (edge - level) * np.sign(stop - start) > 0
+        n = np.flatnonzero(~above[:-1] & above[1:])
+        n = n[np.argmin(np.abs(n - coarse - nPhases / 2))]  # closest to the end of the UI
+        crossings.append(n + (level - edge[n]) / (edge[n + 1] - edge[n]))  # linear interpolation
+
+    return np.mean(crossings) - nPhases / 2
+
+
+def calcTDECQ(sigRx, sigTx, param=None):
+    r"""
+    Calculate the transmitter and dispersion eye closure quaternary (TDECQ) of a 4-PAM signal.
+
+    Parameters
+    ----------
+    sigRx : np.array
+        Received 4-PAM signal with `param.SpS` samples per symbol. By default it is
+        the optical field (the signal is detected as :math:`|E(t)|^2` by the reference
+        receiver). Set `param.opticalInput = False` to provide the photodetected
+        (electrical) signal instead.
+    sigTx : np.array
+        Reference transmitted 4-PAM signal. It can be either a waveform with the same
+        length of `sigRx` (`param.SpS` samples per symbol) or the sequence of transmitted
+        symbols (one sample per symbol), which is converted to an NRZ waveform. The
+        received signal is assumed to be a (cyclic) repetition of the test pattern, so
+        `sigTx` and `sigRx` may be misaligned in time.
+    param : optic.utils.parameters object, optional
+        Parameters of the TDECQ calculation.
+
+        - param.SpS : samples per symbol of `sigRx` [default: 8].
+        - param.Rs : symbol rate in baud [default: 53.125e9].
+        - param.opticalInput : if True, `sigRx` is the optical field [default: True].
+        - param.applyBessel : apply the 4th-order Bessel-Thomson reference receiver filter [default: True].
+        - param.fcBessel : 3 dB bandwidth of the Bessel-Thomson filter normalized to `Rs` [default: 0.5].
+        - param.nTaps : number of taps of the reference T-spaced equalizer [default: 5].
+        - param.targetSER : target symbol error rate [default: 4.8e-4].
+        - param.SpSeye : samples per symbol used to analyze the eye diagram. It sets the
+          resolution (1/SpSeye UI) of the eye analysis [default: 100].
+        - param.histWindow : width (in UI) of the window of each vertical histogram. If 0,
+          a single sampling instant is used [default: 0].
+        - param.bins : number of histogram bins per 4-PAM level [default: 25].
+        - param.histRange : histograms span :math:`m_k \pm \mathrm{OMA}/\mathrm{histRange}` [default: 3.2].
+        - param.minSigmaG : lower bound in the search of :math:`\sigma_G` [default: 1e-4].
+        - param.maxSigmaG : upper bound in the search of :math:`\sigma_G` [default: 0.5].
+        - param.maxIter : maximum number of equalizer regularization trials [default: 20].
+        - param.sigmaStep : step of the regularization noise between trials [default: 0.05].
+        - param.discard : number of symbols discarded at each end of the sequence [default: 1000].
+        - param.printResults : print the results of each trial [default: False].
+
+    Returns
+    -------
+    TDECQ : float
+        TDECQ in dB.
+    heq : np.array
+        Taps of the reference equalizer that minimizes the TDECQ (sum equal to one).
+    Ceq : float
+        Noise enhancement coefficient of `heq` in dB.
+    sigRxEQ : np.array
+        Received signal after the reference receiver (Bessel-Thomson filter and `heq`),
+        normalized to zero mean and unit standard deviation, with `param.SpS` samples per
+        symbol and aligned in time with `sigTx` (the time center of the eye of symbol k
+        lies on the sample of `sigTx` used as reference for that symbol).
+
+    Notes
+    -----
+    The signal is processed by the reference receiver: photodetection (for optical
+    inputs), the 4th-order Bessel-Thomson filter with 3 dB bandwidth
+    :math:`f_c R_s` and a T-spaced feed-forward equalizer with :math:`N_{taps}` taps,
+    optimized in the MMSE sense. Since the equalizer is T-spaced, the filtered signal is
+    interpolated only once (band-limited FFT interpolation) to `SpSeye` phases per
+    symbol, and each equalizer setting is applied directly to every phase of the eye.
+    The time center of the eye is placed half a UI before the mean crossing time of the
+    averaged 0-to-3 and 3-to-0 transitions, and the vertical histograms are taken at
+    -/+ 0.05 UI around it. The time center is varied by -/+ 0.05 UI (in steps of
+    1/`SpSeye` UI) to find the position that minimizes the TDECQ. For each instant, the
+    histograms of the four levels are used to find the standard deviation
+    :math:`\sigma_G` of the Gaussian noise that, added at the input of the receiver,
+    yields the target SER (found by bisection on :math:`\log\sigma_G`),
+
+    .. math::
+        \mathrm{SER}_t = \frac{1}{4}\sum_{k=0}^{3}\sum_{i} p_k(y_i)
+        \left[Q\left(\frac{y_i - L_{k-1}}{C_{eq}\sigma_G}\right)
+        + Q\left(\frac{L_k - y_i}{C_{eq}\sigma_G}\right)\right], \tag{1}
+
+    where :math:`p_k(y_i)` is the histogram of level :math:`k`, :math:`L_k` are the
+    decision thresholds (the outer terms are absent for the outer levels) and
+    :math:`C_{eq}` is the noise enhancement coefficient of the equalizer. The TDECQ is
+    then
+
+    .. math::
+        \mathrm{TDECQ} = 10\log_{10}\left(\frac{\mathrm{OMA}_{outer}}{6\,Q_t\,\sigma_G}\right), \tag{2}
+
+    with :math:`Q_t = Q^{-1}(2\,\mathrm{SER}_t/3)` (3.414 for
+    :math:`\mathrm{SER}_t = 4.8\times10^{-4}`). The final value is the worst case
+    between the sampling instants at the best time center. The equalizer is
+    recalculated with increasing regularization (noise of standard deviation
+    `sigmaStep` per trial), and the setting with the lowest TDECQ is kept.
+
+    Typical settings defined by the IEEE 802.3 standards are:
+
+    - 100G/lane (:math:`R_s` = 53.125 GBd): `targetSER` = 4.8e-4, `fcBessel` = 0.5
+      (3 dB bandwidth of 26.5625 GHz), `nTaps` = 5.
+    - 200G/lane (:math:`R_s` = 106.25 GBd): `targetSER` = 9.6e-3, `fcBessel` = 0.534
+      (3 dB bandwidth of 56.72 GHz), `nTaps` = 15.
+
+    `fcBessel` is the actual 3 dB bandwidth of the filter (magnitude normalization),
+    not the cutoff of the phase-normalized Bessel prototype.
+
+    References
+    ----------
+    [1] IEEE Standard for Ethernet, IEEE Std 802.3-2022, Clause 121.8.5 (TDECQ).
+
+    [2] IEEE P802.3dj, Clause 180.9.5 (TDECQ for 200 Gb/s per lane).
+    """
+    if param is None:
+        param = parameters()
+
+    SpS = int(getattr(param, "SpS", 8))
+    Rs = getattr(param, "Rs", 53.125e9)
+    opticalInput = getattr(param, "opticalInput", True)
+    applyBessel = getattr(param, "applyBessel", True)
+    fcBessel = getattr(param, "fcBessel", 0.5)
+    nTaps = int(getattr(param, "nTaps", 5))
+    targetSER = getattr(param, "targetSER", 4.8e-4)
+    SpSeye = int(getattr(param, "SpSeye", 100))
+    histWindow = getattr(param, "histWindow", 0.0)
+    bins = int(getattr(param, "bins", 25))
+    histRange = getattr(param, "histRange", 3.2)
+    σmin = getattr(param, "minSigmaG", 1e-4)
+    σmax = getattr(param, "maxSigmaG", 0.5)
+    maxIter = int(getattr(param, "maxIter", 20))
+    sigmaStep = getattr(param, "sigmaStep", 0.05)
+    discard = int(getattr(param, "discard", 1000))
+    printResults = getattr(param, "printResults", False)
+
+    sigRx = np.asarray(sigRx).flatten()
+    sigTx = np.asarray(sigTx).real.astype(float).flatten()
+
+    # photodetection (reference receiver)
+    sigIn = np.abs(sigRx) ** 2 if opticalInput else sigRx.real.astype(float)
+    nSymb = len(sigIn) // SpS
+    sigIn = sigIn[: nSymb * SpS] - np.mean(sigIn[: nSymb * SpS])
+
+    # transmitted symbols (the reference waveform is sampled at its maximum variance phase)
+    if len(sigTx) == nSymb:
+        symbTx = sigTx
+        txPhase = (SpS - 1) / 2  # center of the UI of the NRZ waveform np.repeat(symbTx, SpS)
+    elif len(sigTx) >= nSymb * SpS:
+        sigTx = sigTx[: nSymb * SpS]
+        txPhase = np.argmax(np.var(sigTx.reshape(-1, SpS), axis=0))
+        symbTx = sigTx[txPhase::SpS]
+    else:
+        raise ValueError(
+            "sigTx must be a waveform with the length of sigRx or a sequence of len(sigRx)//SpS symbols."
+        )
+    symbTx = pnorm(symbTx - np.mean(symbTx))
+    labels = np.digitize(symbTx, pnorm(pamConst(4))[:-1] + 1 / np.sqrt(5))
+
+    # 4th-order Bessel-Thomson reference receiver filter (group delay compensated)
+    hBT = None
+    if applyBessel:
+        hBT = lowPassFIR(fcBessel * Rs, SpS * Rs, 16 * SpS + 1, typeF="bessel", order=4)
+        sigIn = firFilter(hBT, sigIn)
+
+    # band-limited (FFT) interpolation to SpSeye phases per symbol: X[k, j] is the
+    # sample of symbol k at j/SpSeye UI, aligned with the transmitted symbols
+    X = signal.resample(sigIn, nSymb * SpSeye).reshape(nSymb, SpSeye)
+    phases = np.arange(0, SpSeye, max(SpSeye // 8, 1))
+    lag = finddelay(X[:, phases[np.argmax(np.var(X[:, phases], axis=0))]], symbTx)
+    X = np.roll(X, -lag, axis=0)
+
+    # symbol-spaced sequence used to design the equalizer (phase of maximum correlation)
+    valid = slice(discard, nSymb - discard)
+    phaseEq = int(round(_tdecqTimeCenter(X, symbTx, labels)))
+    symbRx = _tdecqEyeSamples(X, phaseEq)[:, 0]
+    symbRx = pnorm(symbRx - np.mean(symbRx))
+
+    Qt = np.sqrt(2) * erfcinv(2 * (2 / 3) * targetSER)
+    shifts = np.arange(-round(0.05 * SpSeye), round(0.05 * SpSeye) + 1)  # time centers
+    halfSpacing = round(0.05 * SpSeye)  # histograms at center -/+ 0.05 UI
+    window = np.arange(-int(round(histWindow * SpSeye) // 2), int(round(histWindow * SpSeye) // 2) + 1)
+
+    TDECQbest = np.inf
+    for nTrial in range(maxIter):
+        # reference equalizer (regularized MMSE)
+        heq = _tdecqMMSEtaps(symbRx[valid], symbTx[valid], nTaps, nTrial * sigmaStep)
+        Ceq = _tdecqNoiseEnhancement(heq, Rs, hBT, SpS * Rs)
+
+        # equalized eye, normalized to zero mean and unit standard deviation
+        Y = _tdecqEqualize(X, heq)
+        Y = (Y - np.mean(Y)) / np.std(Y)
+        center = int(round(_tdecqTimeCenter(Y, symbTx, labels)))
+
+        # best time center (within -/+ 0.05 UI), worst of the two histogram positions
+        TDECQ = np.zeros((len(shifts), 2))
+        for indShift, shift in enumerate(shifts):
+            for indSide, side in enumerate([-halfSpacing, halfSpacing]):
+                eye = _tdecqEyeSamples(Y, center + shift + side + window)[valid]
+                TDECQ[indShift, indSide] = _tdecqEyeClosure(
+                    eye, labels[valid], Ceq, Qt, targetSER, bins, histRange, σmin, σmax
+                )
+        TDECQtrial = np.min(np.max(TDECQ, axis=1))
+
+        if printResults:
+            print(f"iter {nTrial}: Ceq = {10*np.log10(Ceq):.3f} dB, TDECQ = {TDECQtrial:.3f} dB")
+
+        if TDECQtrial < TDECQbest:
+            TDECQbest, heqBest, CeqBest, centerBest = TDECQtrial, heq, 10 * np.log10(Ceq), center
+        elif TDECQtrial - TDECQbest > 0.25:
+            break
+
+    if printResults:
+        print(f"TDECQ = {TDECQbest:.2f} dB, Ceq = {CeqBest:.2f} dB")
+
+    # equalized waveform (SpS samples per symbol), aligned with the Tx reference:
+    # the center of the UI of symbol k is moved to sample txPhase + k*SpS
+    sigRxEQ = sum(
+        h * np.roll(sigIn, -(nTaps // 2 - i) * SpS) for i, h in enumerate(heqBest)
+    )
+    delay = (lag + centerBest / SpSeye - 1) * SpS - txPhase
+    sigRxEQ = np.roll(sigRxEQ, -int(round(delay)))
+    sigRxEQ = (sigRxEQ - np.mean(sigRxEQ)) / np.std(sigRxEQ)
+
+    return TDECQbest, heqBest, CeqBest, sigRxEQ

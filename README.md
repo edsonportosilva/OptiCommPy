@@ -50,7 +50,7 @@ It is designed for **students** learning optical communications, **researchers**
 | **IM-DD DSP** | Feedforward (FFE), decision feedback (DFE) and Volterra equalizers, maximum likelihood sequence estimation (MLSE) |
 | **Parameter estimation** | Estimators of system/device parameters from simulated or experimental data, e.g. receiver IQ imbalance and IQ skew from the taps of a widely-linear MIMO equalizer or blindly from second-order statistics, with an identifiability check |
 | **Forward error correction** | LDPC encoding and decoding (sum-product and min-sum belief propagation, DVB-S2 codes, ALIST files) and Hamming codes |
-| **Performance metrics** | BER, SER, SNR, Q-factor, EVM, mutual information (MI), generalized mutual information (GMI) and normalized GMI (NGMI), log-likelihood ratios, theoretical BER/MI/GMI curves, OSNR evolution in multi-span links |
+| **Performance metrics** | BER, SER, SNR, Q-factor, EVM, mutual information (MI), generalized mutual information (GMI) and normalized GMI (NGMI), log-likelihood ratios, theoretical BER/MI/GMI curves, OSNR evolution in multi-span links, TDECQ of 4-PAM optical signals (IEEE 802.3 reference receiver) |
 | **Visualization** | Density constellation plots, eye diagrams, power spectral density, decision boundaries, animated constellations |
 
 ## Installation

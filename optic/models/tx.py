@@ -16,6 +16,7 @@ from tqdm.auto import tqdm
 from optic.comm.modulation import grayMapping
 from optic.comm.sources import symbolSource
 from optic.dsp.core import (
+    lowPassFIR,
     phaseNoise,
     pnorm,
     pulseShape,
@@ -270,6 +271,10 @@ def pamTransmitter(param):
         - param.mzmER : MZM extinction ratio [dB][default: 80 dB].
         - param.power : optical output power [dBm][default:-3 dBm].
         - param.nPolModes : number of polarization modes [default: 1].
+        - param.txBW : 3 dB bandwidth of the driver and modulator [Hz]. If None, no bandwidth limitation is applied [default: None].
+        - param.txFilterType : type of the driver and modulator frequency response, as in :func:`optic.dsp.core.lowPassFIR` ('bessel', 'gauss' or 'rect') [default: 'bessel'].
+        - param.txFilterOrder : order of the Bessel response [default: 4].
+        - param.txFilterTaps : number of coefficients of the driver and modulator filter [default: 16*SpS + 1].
         - param.returnParam : whether to return the parameter object [default: False].
 
     Returns
@@ -297,6 +302,14 @@ def pamTransmitter(param):
     is finally scaled to the average optical power :math:`P`. At the quadrature bias,
     :math:`V_b = -V_\pi/2` (the default), the optical power :math:`|E(t)|^2` varies
     approximately linearly with small driving signals.
+
+    If ``txBW`` is given, the limited bandwidth of the driver and modulator is modeled by
+    filtering :math:`s(t)` with a low-pass filter of 3 dB bandwidth ``txBW`` (by default
+    a 4th-order Bessel response, see :func:`optic.dsp.core.lowPassFIR`) before the MZM,
+    i.e., :math:`u(t) = m V_\pi\,[s * h_{tx}](t)`. Together with the nonlinear transfer
+    function of the MZM (level compression for large ``mzmScale``), this reproduces the
+    main impairments that degrade the eye of a 4-PAM transmitter, as quantified by the
+    TDECQ (see :func:`optic.comm.metrics.calcTDECQ`).
     """
     # check input parameters
     param.M = getattr(param, "M", 4)
@@ -315,6 +328,10 @@ def pamTransmitter(param):
     param.mzmScale = getattr(param, "mzmScale", 0.25)
     param.nPolModes = getattr(param, "nPolModes", 1)
     param.power = getattr(param, "power", -3)
+    param.txBW = getattr(param, "txBW", None)
+    param.txFilterType = getattr(param, "txFilterType", "bessel")
+    param.txFilterOrder = getattr(param, "txFilterOrder", 4)
+    param.txFilterTaps = getattr(param, "txFilterTaps", 16 * param.SpS + 1)
     param.returnParam = getattr(param, "returnParam", False)
 
     # Symbol source parameters
@@ -366,6 +383,17 @@ def pamTransmitter(param):
         # pulse shaping
         sigTx = firFilter(pulse, symbolsUp)
         sigTx = param.mzmVpi * sigTx / np.max(np.abs(sigTx))
+
+        # driver and modulator frequency response (optional)
+        if param.txBW is not None:
+            hTx = lowPassFIR(
+                param.txBW,
+                param.SpS * param.Rs,
+                param.txFilterTaps,
+                typeF=param.txFilterType,
+                order=param.txFilterOrder,
+            )
+            sigTx = firFilter(hTx, sigTx)
 
         # optical modulation
         sigTxo_ = mzm(1, param.mzmScale * sigTx, paramMZM)
