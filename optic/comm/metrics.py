@@ -2213,8 +2213,8 @@ def calcTDECQ(sigRx, sigTx, param=None):
         - param.targetSER : target symbol error rate [default: 4.8e-4].
         - param.SpSeye : samples per symbol used to analyze the eye diagram. It sets the
           resolution (1/SpSeye UI) of the eye analysis [default: 100].
-        - param.histWindow : width (in UI) of the window of each vertical histogram. If 0,
-          a single sampling instant is used [default: 0].
+        - param.histWindow : width (in UI) of the window of each vertical histogram, as
+          specified by IEEE 802.3. If 0, a single sampling instant is used [default: 0.04].
         - param.bins : number of histogram bins per 4-PAM level [default: 25].
         - param.histRange : the histogram bins are defined in :math:`m_k \pm \mathrm{OMA}/\mathrm{histRange}`; samples outside this window are kept in bins of the same width [default: 3.2].
         - param.minSigmaG : lower bound in the search of :math:`\sigma_G` [default: 1e-4].
@@ -2247,10 +2247,10 @@ def calcTDECQ(sigRx, sigTx, param=None):
     interpolated only once (band-limited FFT interpolation) to `SpSeye` phases per
     symbol, and each equalizer setting is applied directly to every phase of the eye.
     The time center of the eye is placed half a UI before the mean crossing time of the
-    averaged 0-to-3 and 3-to-0 transitions, and the vertical histograms are taken at
-    -/+ 0.05 UI around it. The time center is varied by -/+ 0.05 UI (in steps of
-    1/`SpSeye` UI) to find the position that minimizes the TDECQ. For each instant, the
-    histograms of the four levels are used to find the standard deviation
+    averaged 0-to-3 and 3-to-0 transitions, and the vertical histograms are taken in
+    windows of `histWindow` UI (0.04 UI by default) centered at -/+ 0.05 UI around it.
+    The time center is varied by -/+ 0.05 UI (in steps of 1/`SpSeye` UI) to find the
+    position that minimizes the TDECQ. For each instant, the histograms of the four levels are used to find the standard deviation
     :math:`\sigma_G` of the Gaussian noise that, added at the input of the receiver,
     yields the target SER (found by bisection on :math:`\log\sigma_G`),
 
@@ -2300,7 +2300,7 @@ def calcTDECQ(sigRx, sigTx, param=None):
     nTaps = int(getattr(param, "nTaps", 5))
     targetSER = getattr(param, "targetSER", 4.8e-4)
     SpSeye = int(getattr(param, "SpSeye", 100))
-    histWindow = getattr(param, "histWindow", 0.0)
+    histWindow = getattr(param, "histWindow", 0.04)
     bins = int(getattr(param, "bins", 25))
     histRange = getattr(param, "histRange", 3.2)
     σmin = getattr(param, "minSigmaG", 1e-4)
