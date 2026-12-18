@@ -11,6 +11,7 @@ from optic.comm.metrics import (
     Qfunc,
     calcEVM,
     calcLLR,
+    _tdecqNoiseEnhancement,
     calcTDECQ,
     fastBERcalc,
     monteCarloGMI,
@@ -212,6 +213,13 @@ def pam4OpticalField(nSymbols=8192, SpS=8, Rs=53.125e9, bw=None, noise=0.0, seed
     return np.sqrt(np.clip(P, 0, None)), 2.0 * symb - 3
 
 
+def opticalFieldFromSymbols(symb, SpS=8):
+    """Ideal optical field (6 dB extinction ratio) of a sequence of 4-PAM symbols in {-3, -1, 1, 3}."""
+    Pmin = 10 ** (-6 / 10)
+    P = Pmin + (1 - Pmin) * np.repeat((np.asarray(symb) + 3) / 6, SpS)
+    return np.sqrt(P)
+
+
 def tdecqParams(SpS=8, opticalInput=True):
     param = parameters()
     param.SpS = SpS
@@ -224,7 +232,8 @@ class TestCalcTDECQ:
     def test_ideal_eye_has_tdecq_close_to_zero(self):
         field, symb = pam4OpticalField()
         TDECQ, heq, Ceq, sigRxEQ = calcTDECQ(field, symb, tdecqParams())
-        assert abs(TDECQ) < 0.3
+        # residual ISI of the reference receiver (Bessel-Thomson filter at Rs/2)
+        assert 0 <= TDECQ < 0.5
         assert np.isclose(np.sum(heq), 1)
         assert len(heq) == 5
         assert sigRxEQ.shape == field.shape
@@ -252,7 +261,7 @@ class TestCalcTDECQ:
         param = tdecqParams(opticalInput=False)
         clean = calcTDECQ(np.abs(field) ** 2, symb, param)[0]
         closed = calcTDECQ(P.ravel(), symb, param)[0]
-        assert abs(clean) < 0.3
+        assert 0 <= clean < 0.5
         assert closed > 10
 
     def test_optical_and_photodetected_inputs_agree(self):
@@ -296,3 +305,36 @@ class TestCalcTDECQ:
         field, symb = pam4OpticalField(nSymbols=2048)
         with pytest.raises(ValueError):
             calcTDECQ(field, symb[:1000], tdecqParams())
+
+    def test_identity_equalizer_has_unit_noise_enhancement(self):
+        SpS, Rs = 8, 53.125e9
+        hBT = lowPassFIR(0.5 * Rs, SpS * Rs, 16 * SpS + 1, typeF="bessel", order=4)
+        identity = np.array([0.0, 0.0, 1.0, 0.0, 0.0])
+        assert _tdecqNoiseEnhancement(identity, Rs, hBT, SpS * Rs) == pytest.approx(1.0)
+        assert _tdecqNoiseEnhancement(identity, Rs) == pytest.approx(1.0)
+        # a peaking equalizer enhances the noise
+        assert _tdecqNoiseEnhancement(np.array([0.0, -0.2, 1.4, -0.2, 0.0]), Rs, hBT, SpS * Rs) > 1
+
+    def test_raises_for_a_reference_without_both_outer_transitions(self):
+        symb = np.tile([-3, -1, 1, 3], 2048)  # no transition from the lowest to the highest level
+        with pytest.raises(ValueError, match="transitions"):
+            calcTDECQ(opticalFieldFromSymbols(symb), symb, tdecqParams())
+
+    def test_levels_with_unequal_probabilities_are_labeled_correctly(self):
+        # 49% of the symbols on each inner level and 1% on each outer level
+        rng = np.random.default_rng(0)
+        symb = rng.choice([-3, -1, 1, 3], 8192, p=[0.01, 0.49, 0.49, 0.01])
+        symb[4000:4006] = [-3, 3, -3, 3, -3, 3]  # transitions between the outer levels
+        TDECQ = calcTDECQ(opticalFieldFromSymbols(symb), symb, tdecqParams())[0]
+        assert np.isfinite(TDECQ)
+        assert 0 <= TDECQ < 0.5
+
+    def test_cyclic_alignment_does_not_lock_to_a_negated_pattern(self):
+        # second half of the pattern negates the first half; the capture starts at the second half
+        half = np.random.default_rng(2).choice([-3, -1, 1, 3], 2048)
+        symb = np.concatenate([half, -half])
+        field = opticalFieldFromSymbols(np.roll(symb, 2048))
+        reference = calcTDECQ(opticalFieldFromSymbols(symb), symb, tdecqParams())[0]
+        rotated = calcTDECQ(field, symb, tdecqParams())[0]
+        assert 0 <= reference < 0.5
+        assert rotated == pytest.approx(reference, abs=0.05)
