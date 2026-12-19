@@ -80,6 +80,9 @@ def bpsGPU(sigIn, N, constSymb, B):
     dmin = cp.min(dist, axis=3)
     sumDmin = oaconvolve(dmin, kernel, mode="valid")
 
-    indRot = cp.argmin(sumDmin, axis=2)
+    # index of the first minimum, equivalent to cp.argmin(sumDmin, axis=2), which
+    # some CuPy versions fail to compile for older GPUs (compute capability < 7.0)
+    isMin = sumDmin == cp.min(sumDmin, axis=2, keepdims=True)
+    indRot = cp.min(cp.where(isMin, cp.arange(B), B), axis=2)
 
     return cp.asnumpy(ϕ_test[indRot])
