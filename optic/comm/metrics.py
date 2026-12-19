@@ -8,42 +8,55 @@ Metrics for signal and performance characterization (:mod:`optic.comm.metrics`)
 
    bert                     -- Calculate BER and Q-factor for optical communication using On-Off Keying (OOK).
    fastBERcalc              -- Monte Carlo BER/SER/SNR calculation
-   calcLLR                  -- LLR calculation (circular AGWN channel)
+   calcLLR                  -- LLR calculation assuming a circular AGWN channel model
+   calcExtrLLR              -- Calculate the extrinsic bit LLRs assuming an auxiliary Gaussian channel model
    monteCarloGMI            -- Monte Carlo based generalized mutual information (GMI) estimation
    monteCarloMI             -- Monte Carlo based mutual information (MI) estimation
-   Qfunc                    -- Calculate function Q(x)
+   calcMI                   -- Mutual information (MI) calculation for AWGN channels
+   Qfunc                    -- Calculate function :math:`Q(x)`
    calcEVM                  -- Calculate error vector magnitude (EVM) metrics
-   theoryBER                -- Theoretical (approx.) bit error probability for PAM/QAM/PSK in AWGN channel
+   theoryBER                -- Theoretical bit error probability for PAM/QAM/PSK in AWGN channel
    theoryMI                 -- Calculate mutual information for the DCMC AWGN channel
+   theoryGMI                -- Calculate generalized mutual information for the DCMC AWGN channel
    calcLinOSNR              -- Calculate the OSNR evolution in a multi-span fiber transmission system
-   calcOSNRfromPSD          -- Calculate the Optical Signal-to-Noise Ratio (OSNR) from the Power Spectral Density (PSD) data
+   calcOSNRfromPSD          -- Calculate the OSNR from power spectral density (PSD) data
+   calcTDECQ                -- Calculate the TDECQ (transmitter and dispersion eye closure quaternary) of a 4-PAM signal
 """
-
 
 """Metrics for signal and performance characterization."""
 import logging as logg
+import math
+from collections import defaultdict
 
 import numpy as np
-from numba import njit, prange
-from scipy.special import erf, erfcinv
-from scipy.integrate import dblquad
 import scipy.constants as const
+from numba import njit, prange
+from scipy import signal
+from scipy.integrate import dblquad, quad
+from scipy.linalg import toeplitz
+from scipy.special import erfc, erfcinv
 
-from optic.utils import dB2lin, lin2dB
-from optic.dsp.core import pnorm, signal_power
-from optic.comm.modulation import grayMapping, demodulateGray, minEuclid
+from optic.comm.modulation import demodulateGray, grayMapping, minEuclid, pamConst
+from optic.dsp.core import (
+    finddelay,
+    firFilter,
+    lowPassFIR,
+    pnorm,
+    signalPower,
+)
+from optic.utils import dB2lin, dec2bitarray, lin2dB, llr2bitProb, parameters
 
 
 def bert(Irx, bitsTx=None, seed=123):
-    """
+    r"""
     Calculate Bit Error Rate (BER) and Q-factor for optical communication using On-Off Keying (OOK).
 
     Parameters
     ----------
-    Irx : numpy.np.array
+    Irx : np.array
         Received signal intensity values.
 
-    bitsTx : numpy.np.array, optional
+    bitsTx : np.array, optional
         Transmitted bit sequence. If not provided, a random bit sequence is generated.
 
     seed : int, optional
@@ -64,15 +77,37 @@ def bert(Irx, bitsTx=None, seed=123):
     a random bit sequence is generated using the specified `seed`.
 
     The following statistics are calculated for the received signal:
-    - `I1`: The average value of the signal when the transmitted bit is 1.
-    - `I0`: The average value of the signal when the transmitted bit is 0.
-    - `std1`: The standard deviation of the signal when the transmitted bit is 1.
-    - `std0`: The standard deviation of the signal when the transmitted bit is 0.
+    - :math:`I_1`: The average value of the signal when the transmitted bit is 1.
+    - :math:`I_0`: The average value of the signal when the transmitted bit is 0.
+    - :math:`\sigma_1`: The standard deviation of the signal when the transmitted bit is 1.
+    - :math:`\sigma_0`: The standard deviation of the signal when the transmitted bit is 0.
 
     The optimal decision threshold `Id` and the Q-factor are calculated based on the signal statistics.
 
     The function then applies the optimal decision rule to estimate the received bit sequence `bitsRx`. The Bit Error Rate (BER) is calculated
     by comparing `bitsRx` to `bitsTx`.
+
+    Assuming that the received signal, conditioned on each transmitted bit, is
+    Gaussian distributed with mean :math:`I_b` and standard deviation
+    :math:`\sigma_b`, :math:`b \in \{0, 1\}`, the decision threshold that minimizes
+    the bit error rate is well approximated by
+
+    .. math::
+        I_D = \frac{\sigma_0 I_1 + \sigma_1 I_0}{\sigma_0 + \sigma_1}, \tag{1}
+
+    for which the error probabilities of the two symbols are equal. The quality of
+    the signal is summarized by the Q-factor,
+
+    .. math::
+        Q = \frac{I_1 - I_0}{\sigma_1 + \sigma_0}, \tag{2}
+
+    which is related to the bit error probability by
+
+    .. math::
+        P_b = \frac{1}{2}\,\mathrm{erfc}\left(\frac{Q}{\sqrt{2}}\right)
+        \approx \frac{e^{-Q^2/2}}{Q\sqrt{2\pi}}. \tag{3}
+
+    For example, :math:`Q = 6` corresponds to :math:`P_b \approx 10^{-9}`.
 
     References
     ----------
@@ -107,34 +142,9 @@ def bert(Irx, bitsTx=None, seed=123):
 
     return BER, Q
 
-def ber2Qfactor(BER):
-    """
-    Convert Bit Error Rate (BER) to Q-factor.
-
-    Parameters
-    ----------
-    BER : float
-        Bit Error Rate, a measure of the number of erroneous bits relative to the total bits.
-
-    Returns
-    -------
-    Q : float
-        Q-factor, a measure of signal quality in the communication system.
-
-    Notes
-    -----
-    This function converts the Bit Error Rate (BER) to the Q-factor, a measure of signal quality in the communication system.
-    The Q-factor is calculated using the formula: Q = sqrt(2) * erfcinv(2 * BER).
-
-    References
-    ----------
-    [1] Agrawal, Govind P. Fiber-optic communication systems. John Wiley & Sons, 2012.
-
-    """
-    return 20*np.log10(np.sqrt(2) * erfcinv(2 * BER))
 
 def fastBERcalc(rx, tx, M, constType, px=None):
-    """
+    r"""
     Monte Carlo BER/SER/SNR calculation.
 
     Parameters
@@ -159,13 +169,34 @@ def fastBERcalc(rx, tx, M, constType, px=None):
     SNR : np.array
         Estimated SNR from the received constellation.
 
+    Notes
+    -----
+    Before the error counting, the received symbols :math:`y[k]` are aligned with the
+    transmitted ones :math:`x[k]`: for QAM and PSK, a constant complex gain
+    :math:`\hat{h} = \frac{1}{N}\sum_k x[k]/y[k]` compensates a residual amplitude
+    scaling and phase rotation, and both sequences are normalized to unit power. The
+    signal-to-noise ratio is then estimated as
+
+    .. math::
+        \widehat{\mathrm{SNR}} = \frac{\sum_k |x[k]|^2}{\sum_k |y[k] - x[k]|^2}. \tag{1}
+
+    The received symbols are demodulated by minimum Euclidean distance hard decisions
+    and Gray demapping, and the error rates are estimated by counting,
+
+    .. math::
+        \mathrm{BER} = \frac{N_{b,err}}{N\log_2 M}, \qquad
+        \mathrm{SER} = \frac{N_{s,err}}{N}, \tag{2}
+
+    where :math:`N_{b,err}` is the number of wrong bits and :math:`N_{s,err}` is the
+    number of symbols with at least one wrong bit.
+
     References
     ----------
     [1] Proakis, J. G., & Salehi, M. Digital Communications (5th Edition). McGraw-Hill Education, 2008.
 
     """
     if M != 2 and constType == "ook":
-        logg.warn("OOK has only 2 symbols, but M != 2. Changing M to 2.")
+        logg.warning("OOK has only 2 symbols, but M != 2. Changing M to 2.")
         M = 2
 
     # constellation parameters
@@ -177,7 +208,11 @@ def fastBERcalc(rx, tx, M, constType, px=None):
     # constellation parameters
     constSymb = grayMapping(M, constType)
     Es = np.sum(np.abs(constSymb) ** 2 * px)
-    
+
+    # make copies of inputs
+    tx = tx.copy()
+    rx = rx.copy()
+
     # We want all the signal sequences to be disposed in columns:
     try:
         if rx.shape[1] > rx.shape[0]:
@@ -205,9 +240,7 @@ def fastBERcalc(rx, tx, M, constType, px=None):
         tx[:, k] = pnorm(tx[:, k])
 
         # estimate SNR of the received constellation
-        SNR[k] = 10 * np.log10(
-            signal_power(tx[:, k]) / signal_power(rx[:, k] - tx[:, k])
-        )
+        SNR[k] = 10 * np.log10(signalPower(tx[:, k]) / signalPower(rx[:, k] - tx[:, k]))
     for k in range(nModes):
         brx = demodulateGray(np.sqrt(Es) * rx[:, k], M, constType)
         btx = demodulateGray(np.sqrt(Es) * tx[:, k], M, constType)
@@ -218,10 +251,10 @@ def fastBERcalc(rx, tx, M, constType, px=None):
     return BER, SER, SNR
 
 
-@njit(parallel=True)
-def calcLLR(rxSymb, σ2, constSymb, bitMap, px):
-    """
-    LLR calculation (circular AGWN channel).
+@njit(parallel=True, cache=True)
+def calcLLR(rxSymb, σ2, constSymb, bitMap, px, maxLog=False):
+    r"""
+    LLR calculation assuming a circular AGWN channel model.
 
     Parameters
     ----------
@@ -231,15 +264,42 @@ def calcLLR(rxSymb, σ2, constSymb, bitMap, px):
         Noise variance.
     constSymb : (M, 1) np.array
         Constellation symbols.
+    bitMap : (M, log2(M)) np.array
+            Bit-to-symbol mapping.
     px : (M, 1) np.array
         Prior symbol probabilities.
-    bitMap : (M, log2(M)) np.array
-        Bit-to-symbol mapping.
+    maxLog : bool, optional
+        If True, use the Max-Log approximation for LLR calculation.
 
     Returns
     -------
     LLRs : np.array
         sequence of calculated LLRs.
+
+    Notes
+    -----
+    For a transmitted symbol :math:`x` drawn from the constellation
+    :math:`\mathcal{X}` with probability :math:`p(x)`, and an additive circular
+    Gaussian noise with variance :math:`\sigma^2`, the log-likelihood ratio (LLR) of
+    the :math:`i`-th bit of the symbol, given the received sample :math:`y`, is
+
+    .. math::
+        \Lambda_i(y) = \ln\frac{P(b_i = 0 \mid y)}{P(b_i = 1 \mid y)}
+        = \ln\frac{\sum_{x \in \mathcal{X}_i^0} p(x)\,
+        \exp\left(-|y-x|^2/\sigma^2\right)}
+        {\sum_{x \in \mathcal{X}_i^1} p(x)\,\exp\left(-|y-x|^2/\sigma^2\right)}, \tag{1}
+
+    where :math:`\mathcal{X}_i^b` is the subset of constellation points whose
+    :math:`i`-th bit is :math:`b`. The max-log approximation replaces each sum by its
+    largest term,
+
+    .. math::
+        \Lambda_i(y) \approx
+        \max_{x \in \mathcal{X}_i^0}\left[-\frac{|y-x|^2}{\sigma^2} + \ln p(x)\right]
+        - \max_{x \in \mathcal{X}_i^1}\left[-\frac{|y-x|^2}{\sigma^2} + \ln p(x)\right], \tag{2}
+
+    which avoids the evaluation of exponentials and logarithms at the cost of a small
+    loss of accuracy at low SNR. Positive LLRs favor the bit value 0.
 
     References
     ----------
@@ -251,19 +311,124 @@ def calcLLR(rxSymb, σ2, constSymb, bitMap, px):
 
     LLRs = np.zeros(len(rxSymb) * b)
 
-    for i in prange(len(rxSymb)):
-        prob = np.exp((-np.abs(rxSymb[i] - constSymb) ** 2) / σ2) * px
+    if maxLog:
+        # Pre-compute log-priors (adding a small epsilon to avoid log(0) if any px is 0)
+        logPx = np.log(px + 1e-12)
 
-        for indBit in range(b):
-            p0 = np.sum(prob[bitMap[:, indBit] == 0])
-            p1 = np.sum(prob[bitMap[:, indBit] == 1])
+        for i in prange(len(rxSymb)):
+            # Calculate the log-domain metric for all M symbols
+            # metric = -|y - s|^2 / sigma^2 + ln(P(x))
+            metric = -(np.abs(rxSymb[i] - constSymb) ** 2) / σ2 + logPx
 
-            LLRs[i * b + indBit] = np.log(p0) - np.log(p1)
+            for indBit in range(b):
+                # Find the maximum metric for bits 0 and 1 (Max-Log approximation)
+                max0 = np.max(metric[bitMap[:, indBit] == 0])
+                max1 = np.max(metric[bitMap[:, indBit] == 1])
+
+                # LLR = max(metric_0) - max(metric_1)
+                LLRs[i * b + indBit] = max0 - max1
+    else:
+        for i in prange(len(rxSymb)):
+            # Calculate the probability of each symbol
+            prob = np.exp((-np.abs(rxSymb[i] - constSymb) ** 2) / σ2) * px
+
+            for indBit in range(b):
+                p0 = np.sum(prob[bitMap[:, indBit] == 0])
+                p1 = np.sum(prob[bitMap[:, indBit] == 1])
+
+                LLRs[i * b + indBit] = np.log(p0) - np.log(p1)
     return LLRs
 
 
-def monteCarloGMI(rx, tx, M, constType, px=None):
+@njit(parallel=True, cache=True)
+def calcExtrLLR(bitLLR, x, xMu, xNu, M, constSymb, bitMap, px=None, prec=np.float32):
     """
+    Calculate the extrinsic LLRs assuming an auxiliary Gaussian channel model.
+
+    Parameters
+    -----------
+    bitLLR : np.array of shape (q*numSymb,)
+        received bit LLRs
+    x : np.array of shape (numSymb,)
+        received symbols
+    xMu : np.array of shape (numSymb,)
+        mean of the received symbols
+    xNu : np.array of shape (numSymb,)
+        variance of the received symbols
+    M : int
+        modulation order
+    constSymb : np.array of shape (M,)
+        constellation symbols
+    bitMap : np.array of shape (M, q)
+        bit mapping of the constellation symbols
+    px : np.array of shape (M,), optional
+        prior probabilities of the constellation symbols, if None, uniform distribution is used
+
+    Returns
+    -------
+    LLRe : np.array of shape (q*numSymb,)
+        extrinsic LLRs for each bit
+    """
+    numFloor = 1e-3  # minimum variance to avoid division by zero
+    probFloor = 1e-4  # minimum probability to avoid log(0)
+
+    q = int(np.log2(M))
+    numSymb = len(x)
+
+    if px is None:
+        px = np.ones(M, dtype=prec) / M
+
+    LLRe = np.zeros((numSymb, q), dtype=prec)
+    constBits1 = bitMap.astype(prec)
+    constBits0 = 1.0 - constBits1
+
+    Pb1 = llr2bitProb(bitLLR.reshape((numSymb, q))).astype(prec)
+    Pb1 = np.clip(Pb1, probFloor, 1 - probFloor)
+    Pb0 = 1.0 - Pb1
+
+    for indSymb in prange(numSymb):
+        mu = xMu[indSymb]
+        var = max(xNu[indSymb], numFloor)
+
+        # Gaussian likelihood
+        psi_gsi = np.empty(M, dtype=prec)
+        for m in range(M):
+            diff_real = x[indSymb].real - (mu * constSymb[m]).real
+            diff_imag = x[indSymb].imag - (mu * constSymb[m]).imag
+            diff_abs2 = diff_real**2 + diff_imag**2
+            psi_gsi[m] = (1.0 / (np.pi * var)) * np.exp(-diff_abs2 / var) * px[m]
+
+        # Compute symbol prior from bit probabilities
+        priorProbSymb = np.ones(M, dtype=prec)
+        probProd = np.empty((M, q), dtype=prec)
+        for m in range(M):
+            for b in range(q):
+                probProd[m, b] = (
+                    Pb1[indSymb, b] * constBits1[m, b]
+                    + Pb0[indSymb, b] * constBits0[m, b]
+                )
+                priorProbSymb[m] *= probProd[m, b]
+
+        # Compute extrinsic LLRs
+        for b in range(q):
+            Pe1 = 0.0
+            Pe0 = 0.0
+            for m in range(M):
+                extrPrior = priorProbSymb[m] / probProd[m, b]
+                if bitMap[m, b] == 1:
+                    Pe1 += psi_gsi[m] * extrPrior
+                else:
+                    Pe0 += psi_gsi[m] * extrPrior
+
+            Pe1 = min(max(Pe1, probFloor), 1 - probFloor)
+            Pe0 = min(max(Pe0, probFloor), 1 - probFloor)
+            LLRe[indSymb, b] = np.log(Pe0 / Pe1)
+
+    return LLRe.flatten()
+
+
+def monteCarloGMI(rx, tx, M, constType, px=None, bitMap=None):
+    r"""
     Monte Carlo based generalized mutual information (GMI) estimation.
 
     Parameters
@@ -278,6 +443,8 @@ def monteCarloGMI(rx, tx, M, constType, px=None):
         Modulation type: 'qam' or 'psk'
     px : (M, 1) np.array
         Prior symbol probabilities. The default is [].
+    bitMap : (M, b) np.array
+        Bit mapping matrix. The default is None.
 
     Returns
     -------
@@ -285,7 +452,32 @@ def monteCarloGMI(rx, tx, M, constType, px=None):
         Generalized mutual information values.
     NGMI : np.array
         Normalized mutual information.
-    
+
+    Notes
+    -----
+    The generalized mutual information (GMI) is an achievable rate, in bits per
+    symbol, for systems with bit-wise decoding, where a binary FEC decoder processes
+    the bit LLRs independently. For a constellation with :math:`m = \log_2 M` bits per
+    symbol, it is estimated from :math:`N` transmitted symbols as
+
+    .. math::
+        \mathrm{GMI} \approx H(X) - \sum_{i=1}^{m}\frac{1}{N}\sum_{k=1}^{N}
+        \log_2\left(1 + e^{(2b_{k,i} - 1)\Lambda_{k,i}}\right), \tag{1}
+
+    where :math:`H(X) = -\sum_x p(x)\log_2 p(x)` is the entropy of the transmitted
+    symbols, :math:`b_{k,i}` is the :math:`i`-th bit of the :math:`k`-th symbol and
+    :math:`\Lambda_{k,i}` is its LLR (see :func:`calcLLR`), computed assuming an
+    AWGN channel whose noise variance is estimated from the data. Each term of the
+    inner sum is equal to :math:`-\log_2 P(b_{k,i} \mid y_k)`, the information that
+    is still missing about the transmitted bit after the observation of
+    :math:`y_k`. The normalized GMI,
+
+    .. math::
+        \mathrm{NGMI} = \frac{\mathrm{GMI}}{H(X)}, \tag{2}
+
+    is the fraction of the transmitted information that is recovered, and is
+    commonly used as a threshold for soft-decision FEC decoders.
+
     References
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
@@ -295,11 +487,12 @@ def monteCarloGMI(rx, tx, M, constType, px=None):
         px = []
     # constellation parameters
     constSymb = grayMapping(M, constType)
-
-    # get bit mapping
     b = int(np.log2(M))
-    bitMap = demodulateGray(constSymb, M, constType)
-    bitMap = bitMap.reshape(-1, b)
+
+    # if bitMap is not provided, consider Gray mapping
+    if bitMap is None:
+        bitMap = dec2bitarray(np.arange(len(constSymb)), b)
+        bitMap = bitMap.reshape(-1, b)
 
     # We want all the signal sequences to be disposed in columns:
     try:
@@ -318,6 +511,7 @@ def monteCarloGMI(rx, tx, M, constType, px=None):
 
     if len(px) == 0:  # if px is not defined, assume uniform distribution
         px = 1 / M * np.ones(constSymb.shape)
+
     # Normalize constellation
     Es = np.sum(np.abs(constSymb) ** 2 * px)
     constSymb = constSymb / np.sqrt(Es)
@@ -336,21 +530,22 @@ def monteCarloGMI(rx, tx, M, constType, px=None):
         tx[:, k] = pnorm(tx[:, k])
     for k in range(nModes):
         # set the noise variance
-        σ2 = np.var(rx[:, k] - tx[:, k], axis=0)
+        noiseVar = np.var(rx[:, k] - tx[:, k], axis=0)
+
+        if constType in ["pam", "ook"]:
+            noiseVar *= 2
 
         # demodulate transmitted symbol sequence
         btx = demodulateGray(np.sqrt(Es) * tx[:, k], M, constType)
 
         # soft demodulation of the received symbols
-        LLRs = calcLLR(rx[:, k], σ2, constSymb, bitMap, px)
+        LLRs = calcLLR(rx[:, k], noiseVar, constSymb, bitMap, px)
 
         # LLR clipping
         LLRs[LLRs == np.inf] = 500
         LLRs[LLRs == -np.inf] = -500
 
         # Compute bitwise MIs and their sum
-        b = int(np.log2(M))
-
         MIperBitPosition = np.zeros(b)
 
         for n in range(b):
@@ -363,7 +558,7 @@ def monteCarloGMI(rx, tx, M, constType, px=None):
 
 
 def monteCarloMI(rx, tx, M, constType, px=None):
-    """
+    r"""
     Monte Carlo based mutual information (MI) estimation.
 
     Parameters
@@ -376,13 +571,23 @@ def monteCarloMI(rx, tx, M, constType, px=None):
         Modulation order.
     constType : string
         Modulation type: 'qam' or 'psk'
-    pX : (M, 1) np.array
+    px : (M, 1) np.array
         p.m.f. of the constellation symbols. The default is [].
 
     Returns
     -------
     MI : np.array
         Estimated MI values.
+
+    Notes
+    -----
+    The mutual information :math:`I(X;Y)` between the transmitted and the received
+    symbols is the maximum achievable rate, in bits per symbol, for a given input
+    distribution :math:`p(x)` with symbol-wise decoding. After aligning and
+    normalizing the received symbols with respect to the transmitted ones, the noise
+    variance :math:`\sigma^2` is estimated from the data, and :math:`I(X;Y)` is
+    estimated by assuming an AWGN channel with this noise variance (see
+    :func:`calcMI`).
 
     References
     ----------
@@ -420,19 +625,20 @@ def monteCarloMI(rx, tx, M, constType, px=None):
         # symbol normalization
         rx[:, k] = pnorm(rx[:, k])
         tx[:, k] = pnorm(tx[:, k])
+
     # Estimate noise variance from the data
     noiseVar = np.var(rx - tx, axis=0)
 
     for k in range(nModes):
         σ2 = noiseVar[k]
-        MI[k] = calcMI(rx[:, k], tx[:, k], σ2, constSymb, px)[0]
+        MI[k] = calcMI(rx[:, k], tx[:, k], σ2, constSymb, px)
     return MI
 
 
-@njit
+@njit(cache=True)
 def calcMI(rx, tx, σ2, constSymb, pX):
-    """
-    Mutual information (MI) calculation (circular AGWN channel).
+    r"""
+    Mutual information (MI) calculation for AWGN channels.
 
     Parameters
     ----------
@@ -442,49 +648,72 @@ def calcMI(rx, tx, σ2, constSymb, pX):
         Transmitted symbol sequence.
     σ2 : scalar
         Noise variance.
-    constSymb : (M, 1) np.array
+    constSymb : (M,) np.array
         Constellation symbols.
-    pX : (M, 1) np.array
-        prob. mass function (p.m.f.) of the constellation symbols.
+    pX : (M,) np.array
+        Prob. mass function (p.m.f.) of the constellation symbols.
 
     Returns
     -------
     scalar
         Estimated mutual information.
 
-    References
-    ----------
-    [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
+    Notes
+    -----
+    The mutual information is computed as
 
+    .. math::
+        I(X;Y) = H(X) - H(X \mid Y), \qquad
+        H(X) = -\sum_{x \in \mathcal{X}} p(x)\log_2 p(x), \tag{1}
+
+    where the conditional entropy is estimated by Monte Carlo averaging over the
+    :math:`N` pairs of transmitted and received symbols :math:`(x_k, y_k)`,
+
+    .. math::
+        H(X \mid Y) \approx -\frac{1}{N}\sum_{k=1}^{N}
+        \log_2\frac{p(y_k \mid x_k)\,p(x_k)}
+        {\sum_{x \in \mathcal{X}} p(y_k \mid x)\,p(x)}. \tag{2}
+
+    The channel transition probability is that of the AWGN channel with noise
+    variance :math:`\sigma^2`, i.e.
+    :math:`p(y \mid x) \propto \exp\left(-|y-x|^2/\sigma^2\right)` for complex
+    symbols and :math:`p(y \mid x) \propto \exp\left[-(y-x)^2/(2\sigma^2)\right]` for
+    real symbols (the normalization constants cancel out in Eq. (2)). When the
+    actual channel is not AWGN, the result is a lower bound on the mutual information
+    of the channel, achievable by a receiver designed for the AWGN channel.
     """
     N = len(rx)
-    H_XgY = np.zeros(1, dtype=np.float64)
-    H_X = np.sum(-pX * np.log2(pX))
+    H_XgY = 0.0
+
+    # Unconditional Entropy H(X)
+    H_X = np.sum(-pX * np.log2(np.maximum(pX, 1e-50)))
+
+    # Dimensionality Toggle: Adjust variance scale based on data type
+    is_real = not (np.iscomplexobj(rx) or np.iscomplexobj(constSymb))
+    var_scale = 2.0 * σ2 if is_real else σ2
 
     for k in range(N):
+        # Index of the actually transmitted symbol
         indSymb = np.argmin(np.abs(tx[k] - constSymb))
 
-        log2_pYgX = (
-            -(1 / σ2) * np.abs(rx[k] - tx[k]) ** 2 * np.log2(np.exp(1))
-        )  # log2 p(Y|X)
-        # print('pYgX:', pYgX)
-        pXY = (
-            np.exp(-(1 / σ2) * np.abs(rx[k] - constSymb) ** 2) * pX
-        )  # p(Y,X) = p(Y|X)*p(X)
-        # print('pXY:', pXY)
-        # p(X|Y) = p(Y|X)*p(X)/p(Y), where p(Y) = sum(q(Y|X)*p(X)) in X
+        # log2 p(Y|X) for the transmitted symbol
+        log2_pYgX = -(1.0 / var_scale) * np.abs(rx[k] - tx[k]) ** 2 * np.log2(np.exp(1))
 
+        # p(Y) = sum_x( p(Y|X=x)*p(X=x) ) over all constellation points
+        pXY = np.exp(-(1.0 / var_scale) * np.abs(rx[k] - constSymb) ** 2) * pX
         pY = np.sum(pXY)
 
-        # print('pY:', pY)
-        H_XgY -= log2_pYgX + np.log2(pX[indSymb]) - np.log2(pY)
+        # H(X|Y) Accumulation: -( log2(p(Y|X)) + log2(p(X)) - log2(p(Y)) )
+        # Using max() to prevent log2(0) underflow at very high SNRs
+        H_XgY -= log2_pYgX + np.log2(pX[indSymb]) - np.log2(max(pY, 1e-300))
+
     H_XgY = H_XgY / N
 
     return H_X - H_XgY
 
 
 def Qfunc(x):
-    """
+    r"""
     Calculate function Q(x).
 
     Parameters
@@ -496,17 +725,30 @@ def Qfunc(x):
     -------
     scalar
         value of Q(x).
-    
+
+    Notes
+    -----
+    The Gaussian Q-function is the tail probability of the standard normal
+    distribution,
+
+    .. math::
+        Q(x) = \frac{1}{\sqrt{2\pi}}\int_{x}^{\infty} e^{-u^2/2}\,du
+        = \frac{1}{2}\,\mathrm{erfc}\left(\frac{x}{\sqrt{2}}\right). \tag{1}
+
+    It gives the probability that a zero-mean Gaussian random variable with unit
+    variance exceeds :math:`x`, and appears in most error probability expressions for
+    AWGN channels.
+
     References
     ----------
     [1] Proakis, J. G., & Salehi, M. Digital Communications (5th Edition). McGraw-Hill Education, 2008.
 
     """
-    return 0.5 - 0.5 * erf(x / np.sqrt(2))
+    return 0.5 * erfc(x / np.sqrt(2))
 
 
 def calcEVM(symb, M, constType, symbTx=None):
-    """
+    r"""
     Calculate error vector magnitude (EVM) metrics.
 
     Parameters
@@ -523,7 +765,26 @@ def calcEVM(symb, M, constType, symbTx=None):
     Returns
     -------
     EVM : np.array
-        Error vector magnitude (EVM) per signal dimension.
+        Squared error vector magnitude per signal dimension, i.e. the ratio
+        between the power of the error vector and the power of the reference
+        symbols (linear scale). The rms EVM in percent is ``100*np.sqrt(EVM)``,
+        and ``10*np.log10(EVM)`` gives the EVM in dB.
+
+    Notes
+    -----
+    The error vector magnitude (EVM) measures the deviation of the received symbols
+    :math:`y[k]` from their references :math:`x[k]`. Both are normalized to unit
+    average power, and the value returned for each signal dimension is the ratio of
+    the power of the error vector to the power of the reference symbols,
+
+    .. math::
+        \mathrm{EVM}^2 = \frac{\sum_k |y[k] - x[k]|^2}{\sum_k |x[k]|^2}. \tag{1}
+
+    If the transmitted symbols are provided, they are used as references (after a
+    constant complex gain alignment for QAM and PSK); otherwise, the references are
+    the closest constellation points (data-aided or decision-directed EVM). The rms
+    EVM in percent is :math:`100\sqrt{\mathrm{EVM}^2}`, and, for an AWGN channel with
+    data-aided references, :math:`\mathrm{EVM}^2 \approx 1/\mathrm{SNR}`.
 
     References
     ----------
@@ -574,58 +835,303 @@ def calcEVM(symb, M, constType, symbTx=None):
 
 
 def theoryBER(M, EbN0, constType):
-    """
-    Theoretical (approx.) bit error probability for PAM/QAM/PSK in AWGN channel.
+    r"""
+    Theoretical bit error probability for PAM/QAM/PSK in AWGN channel.
 
     Parameters
     ----------
     M : int
         Modulation order.
-    EbN0 : scalar
+    EbN0 : scalar or np.array
         Signal-to-noise ratio (SNR) per bit in dB.
     constType : string
         Modulation type: 'pam', 'qam' or 'psk'
 
     Returns
     -------
-    Pb : scalar
-        Theoretical probability of bit error.
+    Pb : scalar or np.array
+        Theoretical probability of bit error, with the same shape as `EbN0`.
 
     Notes
     -----
-    The values of error probability obtained with this function are good approximations for moderate to high SNR regime (see [1]).
-    All cases assume Gray mapped constellations. For low SNR values and high constellation cardinalities (Pb>1e-1), the results 
-    should underestimate the real error probability.
+    All expressions are exact for every SNR and assume constellations labeled with
+    the binary reflected Gray code, as generated by :func:`optic.comm.modulation.grayMapping`.
+    QAM constellations must be square.
+
+    For an average energy per bit to noise power spectral density ratio
+    :math:`E_b/N_0` and :math:`k = \log_2 M` bits per symbol, the expressions
+    used are:
+
+    - Square M-QAM, with :math:`L = \sqrt{M}` and
+      :math:`x = \sqrt{\frac{3k}{M-1}\frac{E_b}{N_0}}` (exact expressions [2]):
+
+      .. math::
+          P_s = 1 - \left[1 - 2\left(1 - \frac{1}{L}\right)Q(x)\right]^2, \tag{1a}
+
+      .. math::
+          P_b = \frac{2}{L\log_2 L}\sum_{b=1}^{\log_2 L}
+          \sum_{i=0}^{(1-2^{-b})L-1} (-1)^{\left\lfloor \frac{i2^{b-1}}{L}\right\rfloor}
+          \left(2^{b-1} - \left\lfloor \frac{i2^{b-1}}{L} + \frac{1}{2}\right\rfloor\right)
+          Q\big((2i+1)\,x\big). \tag{1b}
+
+    - M-PSK, with :math:`E_s/N_0 = kE_b/N_0` and the probability that the phase
+      error :math:`\phi` exceeds :math:`\psi \in [0, \pi]` [3]
+
+      .. math::
+          F(\psi) = P(\psi < \phi < \pi) = \frac{1}{2\pi}\int_0^{\pi-\psi}
+          \exp\left(-\frac{E_s}{N_0}\frac{\sin^2\psi}{\sin^2\theta}\right)d\theta, \tag{2a}
+
+      the symbol error probability is
+
+      .. math::
+          P_s = 2F\left(\frac{\pi}{M}\right) = \frac{1}{\pi}\int_0^{\frac{(M-1)\pi}{M}}
+          \exp\left(-\frac{kE_b}{N_0}\frac{\sin^2(\pi/M)}{\sin^2\theta}\right)d\theta. \tag{2b}
+
+      The probability of detecting the symbol :math:`m` positions away from the
+      transmitted one is :math:`P_m = F\left(\frac{(2m-1)\pi}{M}\right) -
+      F\left(\frac{(2m+1)\pi}{M}\right)` for :math:`1 \le m < M/2`,
+      :math:`P_{M/2} = 2F\left(\frac{(M-1)\pi}{M}\right)` and :math:`P_{M-m} = P_m`.
+      The bit error probability is then
+
+      .. math::
+          P_b = \frac{1}{k}\sum_{m=1}^{M-1}\bar{d}_m P_m, \qquad
+          \bar{d}_m = \frac{1}{M}\sum_{i=0}^{M-1} w_H\left(g_i \oplus g_{(i+m)\bmod M}\right), \tag{2c}
+
+      where :math:`g_i` is the Gray label of the :math:`i`-th point and :math:`w_H(\cdot)`
+      is the Hamming weight.
+
+    - M-PAM, with :math:`x = \sqrt{\frac{6k}{M^2-1}\frac{E_b}{N_0}}` [2]:
+
+      .. math::
+          P_s = 2\left(1 - \frac{1}{M}\right)Q(x), \tag{3a}
+
+      .. math::
+          P_b = \frac{2}{M\log_2 M}\sum_{b=1}^{\log_2 M}
+          \sum_{i=0}^{(1-2^{-b})M-1} (-1)^{\left\lfloor \frac{i2^{b-1}}{M}\right\rfloor}
+          \left(2^{b-1} - \left\lfloor \frac{i2^{b-1}}{M} + \frac{1}{2}\right\rfloor\right)
+          Q\big((2i+1)\,x\big). \tag{3b}
+
+    Here :math:`Q(\cdot)` is the Gaussian Q-function (see :func:`Qfunc`). Square
+    M-QAM is the product of two independent :math:`\sqrt{M}`-PAM signals, so (1b) is
+    (3b) evaluated for :math:`\sqrt{M}`-PAM.
 
     References
     ----------
     [1] Proakis, J. G., & Salehi, M. Digital Communications (5th Edition). McGraw-Hill Education, 2008.
-   
+
+    [2] Cho, K., & Yoon, D. On the general BER expression of one- and two-dimensional amplitude modulations. IEEE Transactions on Communications, 50(7), 1074-1080, 2002.
+
+    [3] Pawula, R. F., Rice, S. O., & Roberts, J. H. Distribution of the phase angle between two vectors perturbed by Gaussian noise. IEEE Transactions on Communications, 30(8), 1828-1841, 1982.
+
     """
-    EbN0lin = 10 ** (EbN0 / 10)
+    M = int(M)
     k = np.log2(M)
+    EbN0lin = 10 ** (np.asarray(EbN0, dtype=np.float64) / 10)
+    snr = EbN0lin.ravel()
+
+    Ps = np.zeros(snr.size)
+    Pb = np.zeros(snr.size)
 
     if constType == "qam":
-        L = np.sqrt(M)
-        Pb = (
-            2
-            * (1 - 1 / L)
-            / np.log2(L)
-            * Qfunc(np.sqrt(3 * np.log2(L) / (L**2 - 1) * (2 * EbN0lin)))
-        )
+        L = int(np.round(np.sqrt(M)))
+        for ind in range(snr.size):
+            x = np.sqrt(3 * k * snr[ind] / (M - 1))
+            PsPAM, Pb[ind] = grayPAMErrProb(L, x)
+            Ps[ind] = 1 - (1 - PsPAM) ** 2
     elif constType == "psk":
-        Ps = 2 * Qfunc(np.sqrt(2 * k * EbN0lin) * np.sin(np.pi / M))
-        Pb = Ps / k
+        nodes, weights = np.polynomial.legendre.leggauss(256)
+        dH = grayHammingProfile(M)
+        for ind in range(snr.size):
+            Ps[ind], Pb[ind] = grayPSKErrProb(M, k * snr[ind], dH, nodes, weights)
     elif constType == "pam":
-        Ps = (2 * (M - 1) / M) * Qfunc(np.sqrt(6 * np.log2(M) / (M**2 - 1) * EbN0lin))
-        Pb = Ps / k
-    return Pb
+        for ind in range(snr.size):
+            x = np.sqrt(6 * k * snr[ind] / (M**2 - 1))
+            Ps[ind], Pb[ind] = grayPAMErrProb(M, x)
+    else:
+        raise ValueError("constType must be 'qam', 'psk', or 'pam'.")
+
+    return Pb.reshape(EbN0lin.shape)[()]
 
 
-@njit
+@njit(cache=True)
+def QfuncScalar(x):
+    r"""
+    Calculate the Gaussian Q-function for a scalar input (numba compatible).
+
+    Parameters
+    ----------
+    x : float
+        function input.
+
+    Returns
+    -------
+    float
+        value of :math:`Q(x) = \frac{1}{2}\mathrm{erfc}(x/\sqrt{2})`.
+    """
+    return 0.5 * math.erfc(x / math.sqrt(2.0))
+
+
+@njit(cache=True)
+def grayPAMErrProb(L, x):
+    r"""
+    Exact symbol and bit error probabilities of Gray-mapped L-PAM in AWGN.
+
+    Parameters
+    ----------
+    L : int
+        Number of PAM levels (power of 2).
+    x : float
+        Ratio between half the minimum distance and the noise standard deviation,
+        :math:`x = d_{min}/(2\sigma)`.
+
+    Returns
+    -------
+    Ps : float
+        Symbol error probability.
+    Pb : float
+        Bit error probability.
+
+    Notes
+    -----
+    Implements eqs. (3a) and (3b) of :func:`theoryBER`, following [1].
+
+    References
+    ----------
+    [1] Cho, K., & Yoon, D. On the general BER expression of one- and two-dimensional amplitude modulations. IEEE Transactions on Communications, 50(7), 1074-1080, 2002.
+    """
+    m = int(np.log2(L))
+    Ps = 2 * (1 - 1 / L) * QfuncScalar(x)
+
+    Pb = 0.0
+    for b in range(1, m + 1):
+        p = 2 ** (b - 1)
+        for i in range(int((1 - 2.0 ** (-b)) * L)):
+            sign = 1.0 - 2.0 * (((i * p) // L) % 2)
+            w = sign * (p - math.floor(i * p / L + 0.5))
+            Pb += 2 * w * QfuncScalar((2 * i + 1) * x)
+
+    return Ps, Pb / (L * m)
+
+
+@njit(cache=True)
+def grayHammingProfile(M):
+    r"""
+    Average Hamming distance between Gray labels of M-PSK symbols m positions apart.
+
+    Parameters
+    ----------
+    M : int
+        Modulation order.
+
+    Returns
+    -------
+    dH : np.array
+        Array of length :math:`M` with :math:`\bar{d}_m`, :math:`m = 0, \ldots, M-1`
+        (eq. (2c) of :func:`theoryBER`), for the binary reflected Gray code
+        :math:`g_i = i \oplus \lfloor i/2 \rfloor`.
+    """
+    dH = np.zeros(M)
+    for m in range(1, M):
+        total = 0
+        for i in range(M):
+            j = (i + m) % M
+            v = (i ^ (i >> 1)) ^ (j ^ (j >> 1))
+            while v:
+                total += v & 1
+                v >>= 1
+        dH[m] = total / M
+    return dH
+
+
+@njit(cache=True)
+def pskPhaseTail(ψ, EsN0, nodes, weights):
+    r"""
+    Probability that the M-PSK phase error falls in :math:`(\psi, \pi)`.
+
+    Parameters
+    ----------
+    ψ : float
+        Phase threshold in :math:`[0, \pi]`.
+    EsN0 : float
+        Signal-to-noise ratio per symbol (linear).
+    nodes, weights : np.array
+        Gauss-Legendre quadrature nodes and weights on :math:`[-1, 1]`.
+
+    Returns
+    -------
+    float
+        :math:`F(\psi)` from eq. (2a) of :func:`theoryBER` [1].
+
+    References
+    ----------
+    [1] Pawula, R. F., Rice, S. O., & Roberts, J. H. Distribution of the phase angle between two vectors perturbed by Gaussian noise. IEEE Transactions on Communications, 30(8), 1828-1841, 1982.
+    """
+    b = np.pi - ψ
+    if b <= 0:
+        return 0.0
+
+    a = EsN0 * math.sin(ψ) ** 2
+    acc = 0.0
+    for n in range(nodes.size):
+        θ = 0.5 * b * (nodes[n] + 1)
+        acc += weights[n] * math.exp(-a / math.sin(θ) ** 2)
+
+    return 0.5 * b * acc / (2 * np.pi)
+
+
+@njit(cache=True)
+def grayPSKErrProb(M, EsN0, dH, nodes, weights):
+    r"""
+    Exact symbol and bit error probabilities of Gray-mapped M-PSK in AWGN.
+
+    Parameters
+    ----------
+    M : int
+        Modulation order.
+    EsN0 : float
+        Signal-to-noise ratio per symbol (linear).
+    dH : np.array
+        Average Hamming distances from :func:`grayHammingProfile`.
+    nodes, weights : np.array
+        Gauss-Legendre quadrature nodes and weights on :math:`[-1, 1]`.
+
+    Returns
+    -------
+    Ps : float
+        Symbol error probability.
+    Pb : float
+        Bit error probability.
+
+    Notes
+    -----
+    Implements eqs. (2b) and (2c) of :func:`theoryBER`.
+    """
+    Δ = np.pi / M
+    half = max(M // 2, 1)
+
+    # F((2j+1)π/M) at the decision boundaries, j = 0, ..., M/2 - 1
+    tail = np.zeros(half)
+    for j in range(half):
+        tail[j] = pskPhaseTail((2 * j + 1) * Δ, EsN0, nodes, weights)
+
+    Ps = 2 * tail[0]
+
+    Pb = 0.0
+    for m in range(1, M):
+        mf = min(m, M - m)
+        if 2 * mf == M:
+            Pm = 2 * tail[mf - 1]
+        else:
+            Pm = tail[mf - 1] - tail[mf]
+        Pb += dH[m] * Pm
+
+    return Ps, Pb / np.log2(M)
+
+
+@njit(cache=True, fastmath=True)
 def condEntropy(yI, yQ, const, pX, ind, σ):
     """
-    Calculate conditional entropy H(X|Y=y)
+    Calculate conditional entropy :math:`H(X|Y=y)` for the DCMC AWGN channel.
 
     Parameters
     ----------
@@ -643,7 +1149,7 @@ def condEntropy(yI, yQ, const, pX, ind, σ):
     Returns
     -------
     float
-        conditional entropy H(X|Y=y).
+        conditional entropy :math:`H(X|Y=y)` for the DCMC AWGN channel.
 
     References
     ----------
@@ -672,7 +1178,7 @@ def condEntropy(yI, yQ, const, pX, ind, σ):
         1 / (2 * π * σ**2) * np.exp(-((yI - xI) ** 2 + (yQ - xQ) ** 2) / (2 * σ**2))
     )
 
-    int1 = expTerm * np.log2(max([expTerm, 1e-50]))  # p(Y|X)*log2(p(Y|X))
+    int1 = expTerm * np.log2(max(expTerm, 1e-50))  # p(Y|X)*log2(p(Y|X))
 
     int2 = expTerm * np.log2(pX[ind])  # p(Y|X)*log2(p(X))
 
@@ -683,7 +1189,7 @@ def condEntropy(yI, yQ, const, pX, ind, σ):
     )  # integral of p(Y,X)*log2(p(Y|X)p(X)/p(Y)) = H(X|Y)
 
 
-@njit
+@njit(cache=True)
 def minR(R, x):
     """
     Find the index of the minimum absolute difference between an array R and a value x.
@@ -703,8 +1209,8 @@ def minR(R, x):
     return np.argmin(np.abs(R - np.abs(x)))
 
 
-def theoryMI(M, constType, SNR, pX=None, symetry=True, lim=np.inf, tol=1e-3):
-    """
+def theoryMI(M, constType, SNR, pX=None, symmetry=True, lim=np.inf, tol=1e-3):
+    r"""
     Calculate mutual information for discrete input continuous output the memoryless AWGN channel (DCMC).
 
     Parameters
@@ -717,7 +1223,7 @@ def theoryMI(M, constType, SNR, pX=None, symetry=True, lim=np.inf, tol=1e-3):
         Signal-to-noise ratio in dB.
     pX : array_like, optional
         Probability of each transmitted symbol (default is None).
-    symetry : bool, optional
+    symmetry : bool, optional
         Flag to exploit rotational symmetry of the constellation (default is True).
     lim : int, optional
         Limit for numerical integration (default is np.inf).
@@ -728,46 +1234,73 @@ def theoryMI(M, constType, SNR, pX=None, symetry=True, lim=np.inf, tol=1e-3):
     -------
     float
         Mutual information for the given parameters.
-    
+
+    Notes
+    -----
+    For a discrete-input continuous-output memoryless channel (DCMC) with additive
+    white Gaussian noise, the mutual information is
+
+    .. math::
+        I(X;Y) = H(X) - \sum_{x \in \mathcal{X}} p(x)\int p(y \mid x)
+        \log_2\frac{p(y)}{p(y \mid x)\,p(x)}\,dy, \tag{1}
+
+    with :math:`p(y) = \sum_{x} p(y \mid x)\,p(x)` and, for complex constellations
+    normalized to unit average energy,
+
+    .. math::
+        p(y \mid x) = \frac{1}{2\pi\sigma^2}
+        \exp\left(-\frac{|y-x|^2}{2\sigma^2}\right), \qquad
+        \sigma^2 = \frac{1}{2\,\mathrm{SNR}}, \tag{2}
+
+    where :math:`\sigma^2` is the noise variance per real dimension (for PAM, a
+    real-valued Gaussian with :math:`\sigma^2 = 1/\mathrm{SNR}` is used). The integral
+    in Eq. (1) is evaluated numerically. Since the integrand of constellation points
+    with the same magnitude is identical for rotationally symmetric constellations,
+    the integral may be computed once for each group of such points
+    (``symmetry=True``).
+
     References
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
-    constSymb = grayMapping(M, constType)  # get constellation
-    Es = signal_power(constSymb)  # calculate average symbol energy
-    constSymb = constSymb / np.sqrt(Es)  # normalize average symbol energy
-
-    σ = np.sqrt((1 / 2) * 1 / dB2lin(SNR))  # noise variance per dimension
-
     if pX is None:
         pX = 1 / M * np.ones(M)
 
+    constSymb = grayMapping(M, constType)  # get constellation
+    Es = np.sum(np.abs(constSymb) ** 2 * pX)  # calculate average symbol energy
+    constSymb = constSymb / np.sqrt(Es)  # normalize average symbol energy
+
+    if constType in ["pam", "ook"]:
+        σ = np.sqrt(1 / dB2lin(SNR))  # noise std per dimension
+    else:
+        σ = np.sqrt((1 / 2) * 1 / dB2lin(SNR))  # noise std per dimension
+
     MI = -np.sum(pX * np.log2(pX))
 
-    if symetry:
+    if symmetry:
         # Exploit rotational symmetry of the constellation to speed up calculations
-        constR = np.abs(constSymb)
-        R = np.unique(constR)
-        MI_R = np.zeros(R.shape)
-        symbCount = np.zeros(R.shape)
+        groups = defaultdict(list)
+        for i, x in enumerate(constSymb):
+            key = round(abs(x) / 1e-14) * 1e-14
+            groups[key].append(i)
 
-        for ind in range(len(R)):
-            symbCount[ind] = np.sum(constR == R[ind])
-
-        for ind in range(len(constSymb)):
-            indR = minR(R, constSymb[ind])
-
-            if MI_R[indR] == 0:
-                MI_R[indR] = dblquad(
+        for key, indices in groups.items():
+            # Choose a representative index for the group
+            rep_index = indices[0]
+            # Number of elements sharing the same |constSymb|
+            count = len(indices)
+            MI -= (
+                dblquad(
                     condEntropy,
                     -lim,
                     lim,
                     -lim,
                     lim,
-                    args=(constSymb, pX, ind, σ),
+                    args=(constSymb, pX, rep_index, σ),
                     epsabs=tol,
                 )[0]
-        MI -= np.sum(MI_R * symbCount)
+                * count
+            )
 
     else:
         for ind in range(len(constSymb)):
@@ -784,30 +1317,364 @@ def theoryMI(M, constType, SNR, pX=None, symetry=True, lim=np.inf, tol=1e-3):
     return MI
 
 
+def theoryGMI(M, constType, SNR, bitMap=None, pX=None, lim=None, tol=1e-3):
+    r"""
+    Calculate generalized mutual information (GMI) for discrete input continuous output the memoryless AWGN channel (DCMC).
+
+    Parameters
+    ----------
+    M : int
+        Number of symbols in the constellation.
+    constType : str
+        Type of constellation ('qam', 'psk').
+    SNR : float
+        Signal-to-noise ratio in dB.
+    bitMap : array_like
+        Bit mapping of the constellation symbols (shape: M x log2(M)).
+    pX : array_like, optional
+        Probability of each transmitted symbol (default is None).
+    lim : float, optional
+        Limit for numerical integration (default is np.inf).
+    tol : float, optional
+        Tolerance for numerical integration error (default is 1e-3).
+
+    Returns
+    -------
+    float
+        Theoretical GMI for the given parameters.
+
+    Notes
+    -----
+    The generalized mutual information of a bit-interleaved coded modulation (BICM)
+    system with :math:`m = \log_2 M` bits per symbol is the sum of the mutual
+    informations between each bit :math:`B_i` of the symbol and the channel output,
+
+    .. math::
+        \mathrm{GMI} = \sum_{i=1}^{m} I(B_i; Y)
+        = \sum_{i=1}^{m}\left[H(B_i) - H(B_i \mid Y)\right], \tag{1}
+
+    where the channel law of each bit is the mixture of the AWGN transition
+    probabilities of the constellation points that carry it,
+
+    .. math::
+        p(y \mid B_i = b) = \frac{1}{P(B_i = b)}
+        \sum_{x \in \mathcal{X}_i^b} p(x)\,p(y \mid x). \tag{2}
+
+    The conditional entropies :math:`H(B_i \mid Y)` are evaluated by numerical
+    integration. The GMI depends on the bit mapping and is upper bounded by the
+    mutual information of the constellation (see :func:`theoryMI`), being close to it
+    for Gray mapping.
+
+    References
+    ----------
+    [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
+    """
+    # if pX is not provided, assume uniform distribution
+    if pX is None:
+        pX = np.ones(M) / M
+
+    constSymb = grayMapping(M, constType)
+    b = int(np.log2(M))
+
+    # if bitMap is not provided, consider Gray mapping
+    if bitMap is None:
+        bitMap = dec2bitarray(np.arange(len(constSymb)), b)
+        bitMap = bitMap.reshape(-1, b)
+
+    Es = np.sum(np.abs(constSymb) ** 2 * pX)
+    constSymb = constSymb / np.sqrt(Es)
+
+    if constType in ["pam", "ook"]:
+        σ = np.sqrt(1 / dB2lin(SNR))
+    else:
+        σ = np.sqrt((1 / 2) * 1 / dB2lin(SNR))
+
+    if lim is None:
+        lim = np.max(np.abs(constSymb)) + 6 * σ
+
+    GMI = 0.0
+
+    if constType in ["pam", "ook"]:
+        is1D = True
+    else:
+        is1D = False
+
+    # Iterate over each parallel bit channel
+    for i in range(b):
+        #  Marginal bit probabilities P(B_i = 0) and P(B_i = 1)
+        pB0 = np.sum(pX[bitMap[:, i] == 0])
+        pB1 = np.sum(pX[bitMap[:, i] == 1])
+
+        # Bit entropy H(B_i)
+        Hb = 0.0
+        if pB0 > 0:
+            Hb -= pB0 * np.log2(max(pB0, 1e-50))
+        if pB1 > 0:
+            Hb -= pB1 * np.log2(max(pB1, 1e-50))
+
+        if is1D:
+            # Conditional entropy H(B_i | Y) via numerical integration (1D case)
+            H_b_y = quad(
+                condEntropyBit1D,
+                -lim,
+                lim,
+                args=(constSymb.real, bitMap, pX, i, σ),
+                epsabs=tol,
+            )[0]
+        else:
+            # Conditional entropy H(B_i | Y) via numerical integration
+            H_b_y = dblquad(
+                condEntropyBit2D,
+                -lim,
+                lim,
+                -lim,
+                lim,
+                args=(constSymb, bitMap, pX, i, σ),
+                epsabs=tol,
+            )[0]
+
+        # Accumulate I(B_i; Y)
+        GMI += Hb - H_b_y
+
+    return GMI
+
+
+@njit(cache=True)
+def condEntropyBit2D(yI, yQ, const, bitMap, pX, i, σ):
+    """
+    Calculate conditional bit entropy :math:`H(B_i|Y=y)` for the DCMC AWGN channel
+
+    Parameters
+    ----------
+    yI, yQ : float
+        Real and imaginary parts of the received signal Y.
+    const : array_like
+        Constellation of complex-valued transmitted symbols.
+    bitMap : array_like
+        Bit mapping matrix of shape (M, q).
+    pX : array_like
+        Probability of each transmitted symbol.
+    i : int
+        Index of the bit channel being evaluated.
+    σ : float
+        Standard deviation of the Gaussian noise.
+
+    Returns
+    -------
+    float
+        conditional bit entropy :math:`H(B_i|Y=y)` for the given bit channel.
+    """
+    π = np.pi
+    M = len(const)
+
+    # Accumulate joint probabilities for B_i = 0 and B_i = 1
+    p_y_b0 = 0.0
+    p_y_b1 = 0.0
+    pB0 = 0.0
+    pB1 = 0.0
+
+    for ii in prange(M):
+        xI = const[ii].real
+        xQ = const[ii].imag
+
+        # Joint probability p(y, x) = p(y|x) * p(x)
+        p_y_x = (
+            1
+            / (2 * π * σ**2)
+            * np.exp(-((yI - xI) ** 2 + (yQ - xQ) ** 2) / (2 * σ**2))
+            * pX[ii]
+        )
+
+        if bitMap[ii, i] == 0:
+            p_y_b0 += p_y_x
+            pB0 += pX[ii]
+        else:
+            p_y_b1 += p_y_x
+            pB1 += pX[ii]
+
+    # Total probability p(y)
+    p_y = p_y_b0 + p_y_b1
+    log2pY = np.log2(max([p_y, 1e-50]))
+
+    entropy = 0.0
+
+    # Compute integrand for B_i = 0
+    if pB0 > 0:
+        expTermB0 = p_y_b0 / pB0  # p(Y | B_i=0)
+
+        int1_b0 = expTermB0 * np.log2(
+            max([expTermB0, 1e-50])
+        )  # p(Y|B_0)*log2(p(Y|B_0))
+        int2_b0 = expTermB0 * np.log2(pB0)  # p(Y|B_0)*log2(p(B_0))
+        int3_b0 = expTermB0 * log2pY  # p(Y|B_0)*log2(p(Y))
+
+        entropy += -(int1_b0 + int2_b0 - int3_b0) * pB0
+
+    # Compute integrand for B_i = 1
+    if pB1 > 0:
+        expTermB1 = p_y_b1 / pB1  # p(Y | B_i=1)
+
+        int1_b1 = expTermB1 * np.log2(
+            max([expTermB1, 1e-50])
+        )  # p(Y|B_1)*log2(p(Y|B_1))
+        int2_b1 = expTermB1 * np.log2(pB1)  # p(Y|B_1)*log2(p(B_1))
+        int3_b1 = expTermB1 * log2pY  # p(Y|B_1)*log2(p(Y))
+
+        entropy += -(int1_b1 + int2_b1 - int3_b1) * pB1
+
+    return entropy  # sum over bits of p(Y, B_i) * log2(p(Y|B_i)p(B_i)/p(Y))
+
+
+@njit(cache=True)
+def condEntropyBit1D(y, const, bitMap, pX, i, σ):
+    """
+    Calculate conditional bit entropy :math:`H(B_i|Y=y)` for the DCMC AWGN channel (1D case).
+
+    Parameters
+    ----------
+    y : float
+        Received signal Y (real).
+    const : array_like
+        Constellation of transmitted symbols.
+    bitMap : array_like
+        Bit mapping matrix of shape (M, q).
+    pX : array_like
+        Probability of each transmitted symbol.
+    i : int
+        Index of the bit channel being evaluated.
+    σ : float
+        Standard deviation of the Gaussian noise.
+
+    Returns
+    -------
+    float
+        conditional bit entropy :math:`H(B_i|Y=y)` for the given bit channel (1D case).
+    """
+    π = np.pi
+    M = len(const)
+
+    p_y_b0 = 0.0
+    p_y_b1 = 0.0
+    pB0 = 0.0
+    pB1 = 0.0
+
+    # Normalization factor for the Gaussian PDF
+    normFactor = 1.0 / np.sqrt(2 * π * σ**2)
+
+    for ii in prange(M):
+        x = const[ii]
+
+        # PDF Gaussiana 1D
+        p_y_x = normFactor * np.exp(-((y - x) ** 2) / (2 * σ**2)) * pX[ii]
+
+        if bitMap[ii, i] == 0:
+            p_y_b0 += p_y_x
+            pB0 += pX[ii]
+        else:
+            p_y_b1 += p_y_x
+            pB1 += pX[ii]
+
+    p_y = p_y_b0 + p_y_b1
+    log2pY = np.log2(max(p_y, 1e-50))
+    entropy = 0.0
+
+    if pB0 > 0:
+        expTermB0 = p_y_b0 / pB0
+        int1_b0 = expTermB0 * np.log2(max(expTermB0, 1e-50))
+        int2_b0 = expTermB0 * np.log2(pB0)
+        int3_b0 = expTermB0 * log2pY
+        entropy += -(int1_b0 + int2_b0 - int3_b0) * pB0
+
+    if pB1 > 0:
+        expTermB1 = p_y_b1 / pB1
+        int1_b1 = expTermB1 * np.log2(max(expTermB1, 1e-50))
+        int2_b1 = expTermB1 * np.log2(pB1)
+        int3_b1 = expTermB1 * log2pY
+        entropy += -(int1_b1 + int2_b1 - int3_b1) * pB1
+
+    return entropy
+
+
 def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
+    """
+    Calculate the NLIN variance of a Nyquist WDM link with the GN model.
+
+    Parameters
+    ----------
+    Bch : scalar
+        Bandwidth of each channel [Hz] (equal to the symbol rate for Nyquist pulses).
+    Nch : int
+        Number of WDM channels.
+    Δf : scalar
+        Channel spacing [Hz].
+    α : scalar
+        Fiber attenuation coefficient [dB/km].
+    γ : scalar
+        Fiber nonlinear coefficient [1/W/km].
+    Ls : scalar
+        Span length [km].
+    Ns : int
+        Number of spans.
+    Ptx_dBm : scalar
+        Launch power per channel [dBm].
+    D : scalar
+        Fiber dispersion parameter [ps/nm/km].
+    Bref : scalar
+        Reference noise bandwidth [Hz].
+    Fc : scalar
+        Central optical frequency [Hz].
+
+    Returns
+    -------
+    var_NLI : scalar
+        Power of the nonlinear interference noise [W] in the bandwidth Bref,
+        accumulated over Ns spans.
+
+    References
+    ----------
+    [1] P. Poggiolini, "The GN Model of Non-Linear Propagation in Uncompensated
+    Coherent Optical Systems," J. Lightwave Technol., vol. 30, no. 24,
+    pp. 3857-3879, 2012.
+    """
     # Reference: [1] P. Poggiolini, "The GN Model of Non-Linear Propagation in
     # Uncompensated Coherent Optical Systems," in Journal of Lightwave
     # Technology, vol. 30, no. 24, pp. 3857-3879, Dec.15, 2012,
     # doi: 10.1109/JLT.2012.2217729.
 
     # Channel parameters:
-    λ = const.c / Fc * 1e-3  # wavelength km    
+    λ = const.c / Fc * 1e-3  # wavelength km
+    # λ = λ * 1e-3  # wavelength km
     c = const.c / 1.5 * 1e-3  # speed of light km/s
     α = α / (10 * np.log10(np.exp(1)))  # fiber attenuation coefficient
     Leff = (1 - np.exp(-2 * α * Ls)) / (2 * α)  # fiber effective length
     Leffa = 1 / (2 * α)  # the asymptotic effective length [km]
     Ptx = 10 ** (Ptx_dBm / 10) * 1e-3  # input power per channel dBm to W
-    β2 = D * λ**2 / (2 * np.pi * c)
+    β2 = -D * λ**2 / (2 * np.pi * c)
 
     # Calculate NLIN variance using the GN-Model (see reference):
     # [1], Eq.(15)
-    var_NLI =  ((8 / 27) * (γ**2) * Leff**2 * (Ptx / Bch) ** 3 
-            * (np.arcsinh((np.pi**2) / 2 * β2 * Leffa * Bch**2 * Nch ** (2 * Bch / Δf) ))
-            / (np.pi * β2 * Leffa)
-            * Bref)    
+    var_NLI = (
+        (8 / 27)
+        * (γ**2)
+        * Leff**2
+        * (Ptx / Bch) ** 3
+        * (
+            np.arcsinh(
+                (np.pi**2) / 2 * np.abs(β2) * Leffa * Nch ** (2 * Bch / Δf) * Bch**2
+            )
+        )
+        / (np.pi * np.abs(β2) * Leffa)
+        * Bref
+    )
 
     epsilon = (3 / 10) * np.log(
-        1 + 6 / Ls * Leffa / np.arcsinh((np.pi**2 / 2) * β2 * Leffa *Bch**2 * (Nch**2) ** (Bch / Δf) )
+        1
+        + 6
+        / Ls
+        * Leffa
+        / np.arcsinh(
+            (np.pi**2 / 2) * np.abs(β2) * Leffa * (Nch**2) ** (Bch / Δf) * Bch**2
+        )
     )
     # epsilon = 0.1
     # epsilon = 0;
@@ -819,8 +1686,41 @@ def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
 
 
 def ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
+    """
+    Calculate the accumulated ASE noise power in a multi-span EDFA link.
+
+    Parameters
+    ----------
+    α : scalar
+        Fiber attenuation coefficient [dB/km].
+    Ls : scalar
+        Span length [km].
+    Ns : int
+        Number of spans.
+    NF : scalar
+        Amplifier noise figure [dB].
+    Bref : scalar
+        Reference noise bandwidth [Hz].
+    Fc : scalar
+        Central optical frequency [Hz].
+    lossIn : scalar, optional
+        Extra loss before the EDFA [dB]. The default is 0.
+    lossOut : scalar, optional
+        Extra loss after the EDFA [dB]. The default is 0.
+
+    Returns
+    -------
+    N_ase : scalar
+        ASE noise power [W] in the bandwidth Bref, in two polarizations,
+        accumulated over Ns spans.
+
+    References
+    ----------
+    [1] R.-J. Essiambre et al., "Capacity Limits of Optical Fiber Networks,"
+    J. Lightwave Technol., vol. 28, no. 4, pp. 662-701, 2010, Eq. (54).
+    """
     # ASE noise power calculation:
-    G = α * Ls + lossIn + lossOut # amplifier gain (dB)
+    G = α * Ls + lossIn + lossOut  # amplifier gain (dB)
 
     NF_lin = 10 ** (NF / 10)  # amplifier noise figure (linear)
     G_lin = 10 ** (G / 10)  # amplifier gain (linear)
@@ -834,7 +1734,58 @@ def ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
     return 2 * N_ase * Bref
 
 
-def GNmodel_OSNR(Bch, Nch, Δf, Ptx, paramCh=None, Bref=12.5e9, OSNRstart=40, lossIn=0, lossOut=0):
+def GNmodel_OSNR(
+    Bch,
+    Nch,
+    Δf,
+    Ptx,
+    paramCh=None,
+    Bref=12.5e9,
+    OSNRstart=np.inf,
+    lossIn=0,
+    lossOut=0,
+):
+    """
+    Calculate the OSNR of a Nyquist WDM link as a function of launch power.
+
+    Parameters
+    ----------
+    Bch : scalar
+        Bandwidth of each channel [Hz] (equal to the symbol rate for Nyquist pulses).
+    Nch : int
+        Number of WDM channels.
+    Δf : scalar
+        Channel spacing [Hz].
+    Ptx : np.array
+        Launch powers per channel [dBm].
+    paramCh : core.parameters, optional
+        Channel parameters:
+
+        - paramCh.Ltotal: total link length [km]. The default is 800.
+        - paramCh.Lspan: span length [km]. The default is 50.
+        - paramCh.alpha: fiber attenuation [dB/km]. The default is 0.2.
+        - paramCh.D: dispersion parameter [ps/nm/km]. The default is 16.
+        - paramCh.gamma: nonlinear coefficient [1/W/km]. The default is 1.3.
+        - paramCh.Fc: central optical frequency [Hz]. The default is 193.1e12.
+        - paramCh.NF: amplifier noise figure [dB]. The default is 4.5.
+    Bref : scalar, optional
+        Reference noise bandwidth [Hz]. The default is 12.5e9.
+    OSNRstart : scalar, optional
+        OSNR at the input of the link [dB]. The default is np.inf (noiseless input).
+    lossIn : scalar, optional
+        Extra loss before each EDFA [dB]. The default is 0.
+    lossOut : scalar, optional
+        Extra loss after each EDFA [dB]. The default is 0.
+
+    Returns
+    -------
+    OSNR : np.array
+        Linear OSNR for each launch power in Ptx.
+    P_nli : np.array
+        Nonlinear interference noise power [W] for each launch power.
+    P_ase : np.array
+        ASE noise power [W] for each launch power.
+    """
     if paramCh is None:
         paramCh = []
     # check input parameters
@@ -850,18 +1801,32 @@ def GNmodel_OSNR(Bch, Nch, Δf, Ptx, paramCh=None, Bref=12.5e9, OSNRstart=40, lo
 
     OSNR = np.zeros(len(Ptx))
     P_nli = np.zeros(len(Ptx))
-    P_ase = np.zeros(len(Ptx))    
+    P_ase = np.zeros(len(Ptx))
 
     for k, Ptx_dBm in enumerate(Ptx):
-        P_ase_0 = 10**( (Ptx_dBm - OSNRstart + lossOut) /10 )*1e-3
+        # signal and input noise powers at the output of the EDFAs
+        P_sig = 10 ** ((Ptx_dBm + lossOut) / 10) * 1e-3
+        P_ase_0 = 10 ** ((Ptx_dBm - OSNRstart + lossOut) / 10) * 1e-3
+
         P_nli[k] = GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc)
         P_ase[k] = ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn, lossOut)
-        OSNR[k] = 10 ** ( (Ptx_dBm + lossOut) / 10) * 1e-3 / (P_nli[k] + P_ase[k] + P_ase_0)
+        OSNR[k] = P_sig / (P_nli[k] + P_ase[k] + P_ase_0)
     return OSNR, P_nli, P_ase
 
 
-def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, lossIn=0, lossOut=0, Fc=193.1e12, Bref=12.5e9):
-    """
+def calcLinOSNR(
+    Ns,
+    Pin,
+    α,
+    Ls,
+    OSNRin,
+    NF=4.5,
+    Fc=193.1e12,
+    Bref=12.5e9,
+    lossIn=0,
+    lossOut=0,
+):
+    r"""
     Calculate the OSNR evolution in a multi-span fiber transmission system.
 
     Parameters
@@ -874,10 +1839,6 @@ def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, lossIn=0, lossOut=0, Fc=193.1e1
         Fiber attenuation coefficient in dB/km.
     Ls : scalar
         Length of fiber spans in km.
-    lossIn: scalar
-            Loss before the EDFA in dB.
-    lossOut: scalar
-            Loss after the EDFA in dB.
     OSNRin : scalar
         OSNR at the input of the first span.
     NF : scalar, optional
@@ -886,11 +1847,51 @@ def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, lossIn=0, lossOut=0, Fc=193.1e1
         Optical central frequency. The default is 193.1e12.
     Bref : scalar, optional
         Reference bandwidth for OSNR measurement. The default is 12.5e9.
+    lossIn : scalar, optional
+        Extra loss before each EDFA in dB. The default is 0.
+    lossOut : scalar, optional
+        Extra loss after each EDFA in dB. The default is 0.
 
     Returns
     -------
     OSNR : np.array
         OSNR values in dB at the output of each fiber span.
+
+    Notes
+    -----
+    In a chain of :math:`N_s` fiber spans of length :math:`L_s`, each one followed by
+    an EDFA whose gain :math:`G = \alpha L_s` (in dB) compensates the span loss, the
+    signal power at the output of each amplifier is equal to the launch power
+    :math:`P_{in}`, whereas the ASE noise accumulates. Each amplifier adds the ASE
+    noise power
+
+    .. math::
+        P_{ASE} = 2N_{ASE}B_{ref}, \qquad N_{ASE} = (G-1)\,n_{sp}\,h\nu, \tag{1}
+
+    in both polarizations, within the reference bandwidth :math:`B_{ref}` (usually
+    12.5 GHz, i.e. 0.1 nm at 1550 nm), where :math:`n_{sp} = (G\cdot NF -
+    1)/[2(G-1)]` is obtained from the noise figure :math:`NF` (see
+    :func:`optic.models.devices.edfa`). Since the gain of each amplifier compensates
+    exactly the loss of the preceding span, the noise power at the output of the
+    :math:`k`-th amplifier is
+
+    .. math::
+        P_{n,k} = G\,\frac{P_{n,k-1}}{G} + P_{ASE} = P_{n,k-1} + P_{ASE},
+        \qquad P_{n,0} = \frac{P_{in}}{\mathrm{OSNR}_{in}}, \tag{2}
+
+    where :math:`P_{n,0}` is the noise at the input of the link, given by the input
+    OSNR. Hence, :math:`P_{n,k} = P_{n,0} + kP_{ASE}` and the OSNR after the
+    :math:`k`-th span is
+
+    .. math::
+        \mathrm{OSNR}_k = \frac{P_{in}}{P_{n,0} + kP_{ASE}}. \tag{3}
+
+    Extra losses before (:math:`L_{in}`) and after (:math:`L_{out}`) each amplifier
+    are compensated by the amplifiers, i.e. :math:`G = \alpha L_s + L_{in} + L_{out}`
+    (in dB), so that (3) holds with :math:`P_{ASE}` attenuated by :math:`L_{out}`.
+
+    For a negligible input noise, the OSNR decreases by 3 dB each time the number of
+    spans doubles.
 
     References
     ----------
@@ -918,22 +1919,22 @@ def calcLinOSNR(Ns, Pin, α, Ls, OSNRin, NF=4.5, lossIn=0, lossOut=0, Fc=193.1e1
     Pn_in_edfa = (Pin - OSNRin) - α * Ls - lossIn  # ASE power sent to the 1st EDFA
     OSNR = np.zeros(Ns + 1)
     OSNR[0] = OSNRin
-    Psig_out_edfa = Pin - α * Ls - lossIn + G
 
     # Calculate OSNR at the output of each span
     for spanN in range(1, Ns + 1):
         Pn_out_edfa = 10 * np.log10(
             10 ** ((Pn_in_edfa + G) / 10) + 10 ** (P_ase_dBm / 10)
         )  # Total ASE power at the output of the spanN-th EDFA
-        Pn_out_span = Pn_out_edfa - lossOut
+        Pn_out_span = Pn_out_edfa - lossOut  # ASE power after the output loss
         OSNR[spanN] = Pin - Pn_out_span  # current OSNR
         Pn_in_edfa = Pn_out_span - α * Ls - lossIn  # ASE power sent to the next EDFA
 
     return OSNR
 
-def calcLinOSNR_v2(Ns, Pin, α, Ls, OSNRin, NF=4.5, lossIn=0, lossOut=0, Fc=193.1e12, Bref=12.5e9):
+
+def calcLinOSNR_v2(Ns, Pin, α, Ls, OSNRin, NF=4.5, Fc=193.1e12, Bref=12.5e9, lossIn=0, lossOut=0):
     """
-    Calculate the OSNR evolution in a multi-span fiber transmission system.
+    Calculate the OSNR at the end of a multi-span fiber transmission system.
 
     Parameters
     ----------
@@ -960,8 +1961,8 @@ def calcLinOSNR_v2(Ns, Pin, α, Ls, OSNRin, NF=4.5, lossIn=0, lossOut=0, Fc=193.
 
     Returns
     -------
-    OSNR : np.array
-        OSNR values in dB at the output of each fiber span.
+    OSNR : scalar
+        OSNR value in dB at the output of the last span.
 
     References
     ----------
@@ -989,6 +1990,7 @@ def calcLinOSNR_v2(Ns, Pin, α, Ls, OSNRin, NF=4.5, lossIn=0, lossOut=0, Fc=193.
     OSNR  = Pin + lossOut - P_ase_dBm
 
     return OSNR
+
 
 def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM):
     """
@@ -1038,3 +2040,499 @@ def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM):
     OSNR = lin2dB((Psig-Pnoise_inband) / (N0*Bref))
     
     return OSNR
+
+
+def _tdecqMMSEtaps(symbRx, symbTx, nTaps, σ):
+    r"""
+    Symbol-spaced MMSE equalizer used by the TDECQ reference receiver.
+
+    Parameters
+    ----------
+    symbRx : np.array
+        Received symbols (one sample per symbol), unit power and zero mean.
+    symbTx : np.array
+        Transmitted symbols aligned with `symbRx`, unit power and zero mean.
+    nTaps : int
+        Number of equalizer taps.
+    σ : float
+        Standard deviation of the noise assumed at the equalizer input. It regularizes
+        the solution, :math:`\mathbf{R} + \sigma^2\mathbf{I}`.
+
+    Returns
+    -------
+    np.array
+        Equalizer taps, normalized so that their sum is equal to one.
+    """
+    N = len(symbRx)
+
+    # unbiased autocorrelation of the input
+    r = np.array([np.dot(symbRx[: N - k], symbRx[k:]) / (N - k) for k in range(nTaps)])
+    R = toeplitz(r) + σ**2 * np.eye(nTaps)
+
+    # cross-correlation with the (delayed) reference: the main tap stays in the middle
+    d = np.roll(symbTx, nTaps // 2)
+    p = np.array(
+        [np.dot(symbRx[nTaps - k : N - k], d[nTaps:N]) / (N - nTaps) for k in range(nTaps)]
+    )
+
+    heq = np.linalg.solve(R, p)
+
+    return heq / np.sum(heq)
+
+
+def _tdecqNoiseEnhancement(heq, Rs, hRx=None, Fs=None, nPoints=4096):
+    r"""
+    Noise enhancement coefficient :math:`C_{eq}` of the TDECQ reference equalizer.
+
+    Parameters
+    ----------
+    heq : np.array
+        Symbol-spaced equalizer taps (sum of the taps equal to one).
+    Rs : float
+        Symbol rate in baud.
+    hRx : np.array, optional
+        Coefficients of the reference receiver filter (Bessel-Thomson), sampled at `Fs`.
+        If None, the noise is assumed white within the Nyquist band.
+    Fs : float, optional
+        Sampling frequency of `hRx`.
+    nPoints : int, optional
+        Number of frequency points in :math:`[0, R_s/2)`.
+
+    Returns
+    -------
+    float
+        :math:`C_{eq}` (linear).
+    """
+    f = np.arange(nPoints) * (Rs / 2) / nPoints
+    _, Heq = signal.freqz(heq, 1, worN=f, fs=Rs)
+
+    if hRx is None:
+        Hbt2 = np.ones(nPoints)
+    else:
+        _, Hbt = signal.freqz(hRx, 1, worN=f, fs=Fs)
+        Hbt2 = np.abs(Hbt / np.sum(hRx)) ** 2
+
+    return np.sqrt(np.mean(Hbt2) * np.mean(np.abs(Heq) ** 2))
+
+
+@njit(cache=True)
+def _tdecqSER(yi, prob, L, σ):
+    r"""
+    Average SER of a 4-PAM eye from the histograms of its levels plus Gaussian noise.
+
+    Parameters
+    ----------
+    yi : np.array
+        Centers of the histogram bins, shape (4, bins).
+    prob : np.array
+        Probabilities of the histogram bins, shape (4, bins).
+    L : np.array
+        Decision thresholds [L0, L1, L2].
+    σ : float
+        Standard deviation of the Gaussian noise.
+
+    Returns
+    -------
+    float
+        Average symbol error rate.
+    """
+    ser = 0.0
+    for b in range(yi.shape[1]):
+        ser += prob[0, b] * QfuncScalar((L[0] - yi[0, b]) / σ)
+        ser += prob[1, b] * (QfuncScalar((yi[1, b] - L[0]) / σ) + QfuncScalar((L[1] - yi[1, b]) / σ))
+        ser += prob[2, b] * (QfuncScalar((yi[2, b] - L[1]) / σ) + QfuncScalar((L[2] - yi[2, b]) / σ))
+        ser += prob[3, b] * QfuncScalar((yi[3, b] - L[2]) / σ)
+    return ser / 4
+
+
+@njit(cache=True)
+def _tdecqEyeClosure(eye, labels, Ceq, Qt, targetSER, bins, histRange, σmin, σmax):
+    r"""
+    TDECQ of a 4-PAM eye from the vertical histograms of one sampling window.
+
+    Parameters
+    ----------
+    eye : np.array
+        Samples of the equalized signal, shape (nSymbols, nSamples): row k holds the
+        samples of symbol k within the histogram window.
+    labels : np.array
+        Index (0 to 3) of the transmitted 4-PAM level of each symbol.
+    Ceq : float
+        Noise enhancement coefficient of the equalizer (linear).
+    Qt : float
+        Q-factor associated with the target SER.
+    targetSER : float
+        Target SER.
+    bins : int
+        Number of histogram bins per level.
+    histRange : float
+        Each histogram covers :math:`m_k \pm \mathrm{OMA}/\mathrm{histRange}`.
+    σmin, σmax : float
+        Search interval of :math:`\sigma_G`.
+
+    Returns
+    -------
+    float
+        TDECQ in dB.
+    """
+    nSymb, nSamp = eye.shape
+
+    # mean of each level, outer OMA and decision thresholds
+    m = np.zeros(4)
+    count = np.zeros(4)
+    for k in range(nSymb):
+        for n in range(nSamp):
+            m[labels[k]] += eye[k, n]
+        count[labels[k]] += nSamp
+    m = m / count
+    OMA = m[3] - m[0]
+    L = (m[1:] + m[:-1]) / 2
+
+    # histograms over m_k -/+ OMA/histRange (right edge included, as in np.histogram)
+    Δ = OMA / histRange
+    width = 2 * Δ / bins
+    prob = np.zeros((4, bins))
+    for k in range(nSymb):
+        lvl = labels[k]
+        for n in range(nSamp):
+            pos = (eye[k, n] - m[lvl] + Δ) / width
+            if 0 <= pos <= bins:
+                prob[lvl, min(int(pos), bins - 1)] += 1
+    yi = np.zeros((4, bins))
+    for lvl in range(4):
+        prob[lvl] = prob[lvl] / max(np.sum(prob[lvl]), 1.0)
+        yi[lvl] = m[lvl] - Δ + (np.arange(bins) + 0.5) * width
+
+    # σG such that the noise Ceq*σG at the decision gives the target SER:
+    # bisection on log(σ) (the SER increases monotonically with σ)
+    logTarget = np.log(targetSER)
+    lo, hi = np.log(σmin), np.log(σmax)
+    if np.log(_tdecqSER(yi, prob, L, Ceq * σmin) + 1e-300) >= logTarget:
+        σG = σmin
+    elif np.log(_tdecqSER(yi, prob, L, Ceq * σmax) + 1e-300) <= logTarget:
+        σG = σmax
+    else:
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            if np.log(_tdecqSER(yi, prob, L, Ceq * np.exp(mid)) + 1e-300) < logTarget:
+                lo = mid
+            else:
+                hi = mid
+        σG = np.exp((lo + hi) / 2)
+
+    return 10 * np.log10(OMA / (6 * Qt * σG))
+
+
+@njit(cache=True, parallel=True)
+def _tdecqEqualize(X, heq):
+    r"""
+    Apply a T-spaced equalizer to every sampling phase of a signal.
+
+    Parameters
+    ----------
+    X : np.array
+        Signal arranged by symbol, shape (nSymbols, nPhases): X[k, j] is the sample of
+        symbol k at phase j/nPhases UI.
+    heq : np.array
+        Equalizer taps, with the main tap in the middle.
+
+    Returns
+    -------
+    np.array
+        Equalized signal, :math:`Y[k, j] = \sum_i h_i X[k + \lfloor N/2 \rfloor - i, j]`
+        (cyclic in k), with the same shape of X.
+    """
+    nSymb, nPhases = X.shape
+    center = len(heq) // 2
+    Y = np.zeros_like(X)
+    for k in prange(nSymb):
+        for i in range(len(heq)):
+            row = (k + center - i) % nSymb
+            for j in range(nPhases):
+                Y[k, j] += heq[i] * X[row, j]
+    return Y
+
+
+def _tdecqEyeSamples(X, phases):
+    r"""
+    Samples of each symbol at extended phases spanning three UIs.
+
+    Parameters
+    ----------
+    X : np.array
+        Signal arranged by symbol, shape (nSymbols, nPhases).
+    phases : array_like of int
+        Extended phases u in [0, 3 nPhases), in units of 1/nPhases UI: u is phase
+        u mod nPhases of symbol k + u // nPhases - 1 (one UI before to one UI after
+        the symbol).
+
+    Returns
+    -------
+    np.array
+        Samples, shape (nSymbols, len(phases)).
+    """
+    nPhases = X.shape[1]
+    return np.stack(
+        [np.roll(X[:, u % nPhases], 1 - u // nPhases) for u in np.atleast_1d(phases)], axis=1
+    )
+
+
+def _tdecqTimeCenter(X, symbTx, labels):
+    r"""
+    Extended phase of the time center of the eye.
+
+    Parameters
+    ----------
+    X : np.array
+        Signal arranged by symbol, shape (nSymbols, nPhases), aligned with `symbTx`.
+    symbTx : np.array
+        Transmitted symbols.
+    labels : np.array
+        Index (0 to 3) of the transmitted 4-PAM level of each symbol.
+
+    Returns
+    -------
+    float
+        Extended phase (see `_tdecqEyeSamples`) of the time center of the eye, located
+        half a UI before the mean crossing time of the averaged 0-to-3 and 3-to-0
+        transitions. The crossings are searched around the end of the UI given by the
+        maximum correlation with the NRZ transmitted signal.
+    """
+    nSymb, nPhases = X.shape
+
+    # coarse center: middle of the one-UI window of maximum correlation with the NRZ
+    # Tx signal (sum_k a_k X[k + s, j] = sum_k a_{k - s} X[k, j], s = -1, 0, 1)
+    corr = np.concatenate([np.roll(symbTx, s) @ X for s in (-1, 0, 1)])
+    coarse = np.argmax(np.convolve(corr, np.ones(nPhases), mode="valid")) + nPhases // 2
+
+    # fine center: crossings of the averaged outer transitions (symbol k -> k + 1)
+    crossings = []
+    for start, stop in [(0, 3), (3, 0)]:
+        k = np.flatnonzero((labels == start) & (np.roll(labels, -1) == stop))
+        # averaged transition at extended phases 0 to 4*nPhases (symbols k - 1 to k + 2)
+        edge = np.concatenate([X[(k + s) % nSymb].mean(axis=0) for s in (-1, 0, 1, 2)])
+        # crossing at the midpoint between the levels of symbols k and k + 1
+        level = (edge[coarse] + edge[coarse + nPhases]) / 2
+        above = (edge - level) * np.sign(stop - start) > 0
+        n = np.flatnonzero(~above[:-1] & above[1:])
+        n = n[np.argmin(np.abs(n - coarse - nPhases / 2))]  # closest to the end of the UI
+        crossings.append(n + (level - edge[n]) / (edge[n + 1] - edge[n]))  # linear interpolation
+
+    return np.mean(crossings) - nPhases / 2
+
+
+def calcTDECQ(sigRx, sigTx, param=None):
+    r"""
+    Calculate the transmitter and dispersion eye closure quaternary (TDECQ) of a 4-PAM signal.
+
+    Parameters
+    ----------
+    sigRx : np.array
+        Received 4-PAM signal with `param.SpS` samples per symbol. By default it is
+        the optical field (the signal is detected as :math:`|E(t)|^2` by the reference
+        receiver). Set `param.opticalInput = False` to provide the photodetected
+        (electrical) signal instead.
+    sigTx : np.array
+        Reference transmitted 4-PAM signal. It can be either a waveform with the same
+        length of `sigRx` (`param.SpS` samples per symbol) or the sequence of transmitted
+        symbols (one sample per symbol), which is converted to an NRZ waveform. The
+        received signal is assumed to be a (cyclic) repetition of the test pattern, so
+        `sigTx` and `sigRx` may be misaligned in time.
+    param : optic.utils.parameters object, optional
+        Parameters of the TDECQ calculation.
+
+        - param.SpS : samples per symbol of `sigRx` [default: 8].
+        - param.Rs : symbol rate in baud [default: 53.125e9].
+        - param.opticalInput : if True, `sigRx` is the optical field [default: True].
+        - param.applyBessel : apply the 4th-order Bessel-Thomson reference receiver filter [default: True].
+        - param.fcBessel : 3 dB bandwidth of the Bessel-Thomson filter normalized to `Rs` [default: 0.5].
+        - param.nTaps : number of taps of the reference T-spaced equalizer [default: 5].
+        - param.targetSER : target symbol error rate [default: 4.8e-4].
+        - param.SpSeye : samples per symbol used to analyze the eye diagram. It sets the
+          resolution (1/SpSeye UI) of the eye analysis [default: 100].
+        - param.histWindow : width (in UI) of the window of each vertical histogram. If 0,
+          a single sampling instant is used [default: 0].
+        - param.bins : number of histogram bins per 4-PAM level [default: 25].
+        - param.histRange : histograms span :math:`m_k \pm \mathrm{OMA}/\mathrm{histRange}` [default: 3.2].
+        - param.minSigmaG : lower bound in the search of :math:`\sigma_G` [default: 1e-4].
+        - param.maxSigmaG : upper bound in the search of :math:`\sigma_G` [default: 0.5].
+        - param.maxIter : maximum number of equalizer regularization trials [default: 20].
+        - param.sigmaStep : step of the regularization noise between trials [default: 0.05].
+        - param.discard : number of symbols discarded at each end of the sequence [default: 1000].
+        - param.printResults : print the results of each trial [default: False].
+
+    Returns
+    -------
+    TDECQ : float
+        TDECQ in dB.
+    heq : np.array
+        Taps of the reference equalizer that minimizes the TDECQ (sum equal to one).
+    Ceq : float
+        Noise enhancement coefficient of `heq` in dB.
+    sigRxEQ : np.array
+        Received signal after the reference receiver (Bessel-Thomson filter and `heq`),
+        normalized to zero mean and unit standard deviation, with `param.SpS` samples per
+        symbol and aligned in time with `sigTx` (the time center of the eye of symbol k
+        lies on the sample of `sigTx` used as reference for that symbol).
+
+    Notes
+    -----
+    The signal is processed by the reference receiver: photodetection (for optical
+    inputs), the 4th-order Bessel-Thomson filter with 3 dB bandwidth
+    :math:`f_c R_s` and a T-spaced feed-forward equalizer with :math:`N_{taps}` taps,
+    optimized in the MMSE sense. Since the equalizer is T-spaced, the filtered signal is
+    interpolated only once (band-limited FFT interpolation) to `SpSeye` phases per
+    symbol, and each equalizer setting is applied directly to every phase of the eye.
+    The time center of the eye is placed half a UI before the mean crossing time of the
+    averaged 0-to-3 and 3-to-0 transitions, and the vertical histograms are taken at
+    -/+ 0.05 UI around it. The time center is varied by -/+ 0.05 UI (in steps of
+    1/`SpSeye` UI) to find the position that minimizes the TDECQ. For each instant, the
+    histograms of the four levels are used to find the standard deviation
+    :math:`\sigma_G` of the Gaussian noise that, added at the input of the receiver,
+    yields the target SER (found by bisection on :math:`\log\sigma_G`),
+
+    .. math::
+        \mathrm{SER}_t = \frac{1}{4}\sum_{k=0}^{3}\sum_{i} p_k(y_i)
+        \left[Q\left(\frac{y_i - L_{k-1}}{C_{eq}\sigma_G}\right)
+        + Q\left(\frac{L_k - y_i}{C_{eq}\sigma_G}\right)\right], \tag{1}
+
+    where :math:`p_k(y_i)` is the histogram of level :math:`k`, :math:`L_k` are the
+    decision thresholds (the outer terms are absent for the outer levels) and
+    :math:`C_{eq}` is the noise enhancement coefficient of the equalizer. The TDECQ is
+    then
+
+    .. math::
+        \mathrm{TDECQ} = 10\log_{10}\left(\frac{\mathrm{OMA}_{outer}}{6\,Q_t\,\sigma_G}\right), \tag{2}
+
+    with :math:`Q_t = Q^{-1}(2\,\mathrm{SER}_t/3)` (3.414 for
+    :math:`\mathrm{SER}_t = 4.8\times10^{-4}`). The final value is the worst case
+    between the sampling instants at the best time center. The equalizer is
+    recalculated with increasing regularization (noise of standard deviation
+    `sigmaStep` per trial), and the setting with the lowest TDECQ is kept.
+
+    Typical settings defined by the IEEE 802.3 standards are:
+
+    - 100G/lane (:math:`R_s` = 53.125 GBd): `targetSER` = 4.8e-4, `fcBessel` = 0.5
+      (3 dB bandwidth of 26.5625 GHz), `nTaps` = 5.
+    - 200G/lane (:math:`R_s` = 106.25 GBd): `targetSER` = 9.6e-3, `fcBessel` = 0.534
+      (3 dB bandwidth of 56.72 GHz), `nTaps` = 15.
+
+    `fcBessel` is the actual 3 dB bandwidth of the filter (magnitude normalization),
+    not the cutoff of the phase-normalized Bessel prototype.
+
+    References
+    ----------
+    [1] IEEE Standard for Ethernet, IEEE Std 802.3-2022, Clause 121.8.5 (TDECQ).
+
+    [2] IEEE P802.3dj, Clause 180.9.5 (TDECQ for 200 Gb/s per lane).
+    """
+    if param is None:
+        param = parameters()
+
+    SpS = int(getattr(param, "SpS", 8))
+    Rs = getattr(param, "Rs", 53.125e9)
+    opticalInput = getattr(param, "opticalInput", True)
+    applyBessel = getattr(param, "applyBessel", True)
+    fcBessel = getattr(param, "fcBessel", 0.5)
+    nTaps = int(getattr(param, "nTaps", 5))
+    targetSER = getattr(param, "targetSER", 4.8e-4)
+    SpSeye = int(getattr(param, "SpSeye", 100))
+    histWindow = getattr(param, "histWindow", 0.0)
+    bins = int(getattr(param, "bins", 25))
+    histRange = getattr(param, "histRange", 3.2)
+    σmin = getattr(param, "minSigmaG", 1e-4)
+    σmax = getattr(param, "maxSigmaG", 0.5)
+    maxIter = int(getattr(param, "maxIter", 20))
+    sigmaStep = getattr(param, "sigmaStep", 0.05)
+    discard = int(getattr(param, "discard", 1000))
+    printResults = getattr(param, "printResults", False)
+
+    sigRx = np.asarray(sigRx).flatten()
+    sigTx = np.asarray(sigTx).real.astype(float).flatten()
+
+    # photodetection (reference receiver)
+    sigIn = np.abs(sigRx) ** 2 if opticalInput else sigRx.real.astype(float)
+    nSymb = len(sigIn) // SpS
+    sigIn = sigIn[: nSymb * SpS] - np.mean(sigIn[: nSymb * SpS])
+
+    # transmitted symbols (the reference waveform is sampled at its maximum variance phase)
+    if len(sigTx) == nSymb:
+        symbTx = sigTx
+        txPhase = (SpS - 1) / 2  # center of the UI of the NRZ waveform np.repeat(symbTx, SpS)
+    elif len(sigTx) >= nSymb * SpS:
+        sigTx = sigTx[: nSymb * SpS]
+        txPhase = np.argmax(np.var(sigTx.reshape(-1, SpS), axis=0))
+        symbTx = sigTx[txPhase::SpS]
+    else:
+        raise ValueError(
+            "sigTx must be a waveform with the length of sigRx or a sequence of len(sigRx)//SpS symbols."
+        )
+    symbTx = pnorm(symbTx - np.mean(symbTx))
+    labels = np.digitize(symbTx, pnorm(pamConst(4))[:-1] + 1 / np.sqrt(5))
+
+    # 4th-order Bessel-Thomson reference receiver filter (group delay compensated)
+    hBT = None
+    if applyBessel:
+        hBT = lowPassFIR(fcBessel * Rs, SpS * Rs, 16 * SpS + 1, typeF="bessel", order=4)
+        sigIn = firFilter(hBT, sigIn)
+
+    # band-limited (FFT) interpolation to SpSeye phases per symbol: X[k, j] is the
+    # sample of symbol k at j/SpSeye UI, aligned with the transmitted symbols
+    X = signal.resample(sigIn, nSymb * SpSeye).reshape(nSymb, SpSeye)
+    phases = np.arange(0, SpSeye, max(SpSeye // 8, 1))
+    lag = finddelay(X[:, phases[np.argmax(np.var(X[:, phases], axis=0))]], symbTx)
+    X = np.roll(X, -lag, axis=0)
+
+    # symbol-spaced sequence used to design the equalizer (phase of maximum correlation)
+    valid = slice(discard, nSymb - discard)
+    phaseEq = int(round(_tdecqTimeCenter(X, symbTx, labels)))
+    symbRx = _tdecqEyeSamples(X, phaseEq)[:, 0]
+    symbRx = pnorm(symbRx - np.mean(symbRx))
+
+    Qt = np.sqrt(2) * erfcinv(2 * (2 / 3) * targetSER)
+    shifts = np.arange(-round(0.05 * SpSeye), round(0.05 * SpSeye) + 1)  # time centers
+    halfSpacing = round(0.05 * SpSeye)  # histograms at center -/+ 0.05 UI
+    window = np.arange(-int(round(histWindow * SpSeye) // 2), int(round(histWindow * SpSeye) // 2) + 1)
+
+    TDECQbest = np.inf
+    for nTrial in range(maxIter):
+        # reference equalizer (regularized MMSE)
+        heq = _tdecqMMSEtaps(symbRx[valid], symbTx[valid], nTaps, nTrial * sigmaStep)
+        Ceq = _tdecqNoiseEnhancement(heq, Rs, hBT, SpS * Rs)
+
+        # equalized eye, normalized to zero mean and unit standard deviation
+        Y = _tdecqEqualize(X, heq)
+        Y = (Y - np.mean(Y)) / np.std(Y)
+        center = int(round(_tdecqTimeCenter(Y, symbTx, labels)))
+
+        # best time center (within -/+ 0.05 UI), worst of the two histogram positions
+        TDECQ = np.zeros((len(shifts), 2))
+        for indShift, shift in enumerate(shifts):
+            for indSide, side in enumerate([-halfSpacing, halfSpacing]):
+                eye = _tdecqEyeSamples(Y, center + shift + side + window)[valid]
+                TDECQ[indShift, indSide] = _tdecqEyeClosure(
+                    eye, labels[valid], Ceq, Qt, targetSER, bins, histRange, σmin, σmax
+                )
+        TDECQtrial = np.min(np.max(TDECQ, axis=1))
+
+        if printResults:
+            print(f"iter {nTrial}: Ceq = {10*np.log10(Ceq):.3f} dB, TDECQ = {TDECQtrial:.3f} dB")
+
+        if TDECQtrial < TDECQbest:
+            TDECQbest, heqBest, CeqBest, centerBest = TDECQtrial, heq, 10 * np.log10(Ceq), center
+        elif TDECQtrial - TDECQbest > 0.25:
+            break
+
+    if printResults:
+        print(f"TDECQ = {TDECQbest:.2f} dB, Ceq = {CeqBest:.2f} dB")
+
+    # equalized waveform (SpS samples per symbol), aligned with the Tx reference:
+    # the center of the UI of symbol k is moved to sample txPhase + k*SpS
+    sigRxEQ = sum(
+        h * np.roll(sigIn, -(nTaps // 2 - i) * SpS) for i, h in enumerate(heqBest)
+    )
+    delay = (lag + centerBest / SpSeye - 1) * SpS - txPhase
+    sigRxEQ = np.roll(sigRxEQ, -int(round(delay)))
+    sigRxEQ = (sigRxEQ - np.mean(sigRxEQ)) / np.std(sigRxEQ)
+
+    return TDECQbest, heqBest, CeqBest, sigRxEQ

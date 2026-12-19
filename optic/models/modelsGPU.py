@@ -6,9 +6,12 @@ Functions adapted to run with GPU (CuPy) processing (:mod:`optic.models.modelsGP
 .. autosummary::
    :toctree: generated/
 
-   ssfm                 -- Nonlinear fiber optic channel model based on the NLSE equation [GPU].
-   manakovSSF           -- Nonlinear fiber optic channel model based on the Manakov equation [GPU].  
-   edfa                 -- Simple EDFA model (gain + AWGN noise)[GPU].
+   ssfm           -- Nonlinear fiber optic channel model based on the NLSE equation [GPU].
+   manakovSSF     -- Nonlinear fiber optic channel model based on the Manakov equation [GPU].
+   manakovSSFwRaman -- Manakov model with distributed Raman + EDFA amplification [GPU].
+   manakovDBP     -- Manakov SSF digital backpropagation [GPU].
+   edfa           -- Simple EDFA model (gain + AWGN noise)[GPU].
+   ramanASEnoise  -- Add Raman ASE noise to the signal [GPU].
 """
 
 """Functions from models.py adapted to run with GPU (CuPy) processing."""
@@ -17,19 +20,19 @@ import logging as logg
 import cupy as cp
 import numpy as np
 import scipy.constants as const
+from cupy.fft import fft, fftfreq, ifft
 from cupy.linalg import norm
 from cupy.random import normal
-from cupyx.scipy.fft import fft, fftfreq, ifft
-from tqdm.notebook import tqdm
+from tqdm.auto import tqdm
 
-from optic.utils import parameters
-from optic.dsp.core import signal_power
+from optic.dsp.core import signalPower
 from optic.models.raman import (
-    ramanPowerProfile,
     calcRamanPumpPower,
     calcStepAttenuation,
     calcStepNoise,
+    ramanPowerProfile,
 )
+from optic.utils import parameters
 
 
 def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
@@ -59,26 +62,35 @@ def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
 
 
 def edfa(Ei, param):
-    """
+    r"""
     Implement simple EDFA model.
 
     Parameters
     ----------
     Ei : np.array
         Input signal field.
-    param : parameter object (struct), optional
-        Parameters of the edfa.
+    param : optic.utils.parameters object, optional
+        Parameters of the EDFA model.
 
-        - param.G : amplifier gain in dB. The default is 20.
-        - param.NF : EDFA noise figure in dB. The default is 4.5.
-        - param.Fc : central optical frequency. The default is 193.1e12.
-        - param.Fs : sampling frequency in samples/second.
-        - param.seed : seed for the random number generator. The default is None.
+        - param.G : amplifier gain in dB [default: 20 dB].
+        - param.NF : EDFA noise figure in dB [default: 4.5 dB].
+        - param.Fc : central optical frequency [default: 193.1e12 Hz].
+        - param.Fs : sampling frequency in samples/second [default: None].
+        - param.prec : numerical precision [default: cp.complex128].
+        - param.seed : seed for the random number generator [default: None].
 
     Returns
     -------
     Eo : np.array
         Amplified noisy optical signal.
+
+    Notes
+    -----
+    This is the GPU (CuPy) implementation of the EDFA model,
+    :math:`E_{out}(t) = \sqrt{G}\,E_{in}(t) + n(t)`, where :math:`n(t)` is the
+    amplified spontaneous emission noise. See :func:`optic.models.devices.edfa` for
+    the expressions of the noise power as a function of the gain and the noise
+    figure.
 
     References
     ----------
@@ -119,50 +131,51 @@ def edfa(Ei, param):
 
 
 def ssfm(Ei, param):
-    """
+    r"""
     Split-step Fourier method (symmetric, single-pol.).
 
     Parameters
     ----------
     Ei : np.array
         Input optical signal field.
-    param : parameter object  (struct)
-        Object with physical/simulation parameters of the optical channel.
+    param : optic.utils.parameters object
+        Physical/simulation parameters of the optical channel.
 
-        - param.Ltotal: total fiber length [km][default: 400 km]
-
-        - param.Lspan: span length [km][default: 80 km]
-
-        - param.hz: step-size for the split-step Fourier method [km][default: 0.5 km]
-
-        - param.alpha: fiber attenuation parameter [dB/km][default: 0.2 dB/km]
-
-        - param.D: chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
-
-        - param.gamma: fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
-
-        - param.Fc: carrier frequency [Hz] [default: 193.1e12 Hz]
-
-        - param.Fs: simulation sampling frequency [samples/second][default: None]
-
-        - param.prec: numerical precision [default: cp.complex128]
-
-        - param.amp: 'edfa', 'ideal', or 'None. [default:'edfa']
-
-        - param.NF: edfa noise figure [dB] [default: 4.5 dB]
-
-        - param.seed: seed for the random number generator [default: None].
-
-        - param.prgsBar: display progress bar? bolean variable [default:True]
-
-        - param.returnParameters: bool, return channel parameters [default: False]
+        - param.Ltotal : total fiber length [km][default: 400 km]
+        - param.Lspan : span length [km][default: 80 km]
+        - param.hz : step-size for the split-step Fourier method [km][default: 0.5 km]
+        - param.alpha : fiber attenuation parameter [dB/km][default: 0.2 dB/km]
+        - param.D : chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
+        - param.gamma : fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
+        - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
+        - param.Fs : simulation sampling frequency [samples/second][default: None]
+        - param.prec : numerical precision [default: cp.complex128]
+        - param.amp : 'edfa', 'ideal', or 'None. [default:'edfa']
+        - param.NF : edfa noise figure [dB] [default: 4.5 dB]
+        - param.seed : seed for the random number generator [default: None].
+        - param.prgsBar : display progress bar? bolean variable [default:True]
+        - param.saveSpanN : specify the span indexes to be outputted [default: [last span]]
+        - param.returnParameters : bool, return channel parameters [default: False]
 
     Returns
     -------
     Ech : np.array
         Optical signal after nonlinear propagation.
-    param : parameter object  (struct)
+    param : optic.utils.parameters object
         Object with physical/simulation parameters used in the split-step alg.
+
+    Notes
+    -----
+    This is the GPU (CuPy) implementation of the split-step Fourier solution of the
+    nonlinear Schrödinger equation,
+
+    .. math::
+        \frac{\partial A}{\partial z} = -\frac{\alpha}{2}A
+        - j\frac{\beta_2}{2}\frac{\partial^2 A}{\partial t^2}
+        + j\gamma|A|^2A. \tag{1}
+
+    See :func:`optic.models.channels.ssfm` for the description of the model and of
+    the numerical method.
 
     References
     ----------
@@ -272,6 +285,8 @@ def ssfm(Ei, param):
         # amplification step
         Ech = ifft(Ech)
         if amp == "edfa":
+            if seed is not None:
+                paramAmp.seed = seed + spanN
             Ech = edfa(Ech, paramAmp)
         elif amp == "ideal":
             Ech = Ech * cp.exp(α / 2 * Nsteps * hz)
@@ -293,7 +308,7 @@ def ssfm(Ei, param):
 
 
 def manakovSSF(Ei, param):
-    """
+    r"""
     Run the Manakov split-step Fourier model (symmetric, dual-pol.).
 
     Parameters
@@ -301,53 +316,51 @@ def manakovSSF(Ei, param):
     Ei : np.array
         Input optical signal field.
 
-    param : parameter object  (struct)
-        Object with physical/simulation parameters of the optical channel.
+    param : optic.utils.parameters object
+         Physical/simulation parameters of the optical channel.
 
-        - param.Ltotal: total fiber length [km][default: 400 km]
-
-        - param.Lspan: span length [km][default: 80 km]
-
-        - param.hz: step-size for the split-step Fourier method [km][default: 0.5 km]
-
-        - param.alpha: fiber attenuation parameter [dB/km][default: 0.2 dB/km]
-
-        - param.D: chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
-
-        - param.gamma: fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
-
-        - param.Fc: carrier frequency [Hz] [default: 193.1e12 Hz]
-
-        - param.Fs: simulation sampling frequency [samples/second][default: None]
-
-        - param.prec: numerical precision [default: cp.complex128]
-
-        - param.amp: 'edfa', 'ideal', or 'None. [default:'edfa']
-
-        - param.NF: edfa noise figure [dB] [default: 4.5 dB]
-
-        - param.maxIter: max number of iter. in the trap. integration [default: 10]
-
-        - param.tol: convergence tol. of the trap. integration.[default: 1e-5]
-
-        - param.nlprMethod: adap step-size based on nonl. phase rot. [default: True]
-
-        - param.maxNlinPhaseRot: max nonl. phase rot. tolerance [rad][default: 2e-2]
-
-        - param.seed: seed for the random number generator [default: None]
-
-        - param.prgsBar: display progress bar? bolean variable [default:True]
-
-        - param.saveSpanN: specify the span indexes to be outputted [default:[]]
-
-        - param.returnParameters: bool, return channel parameters [default: False]
+        - param.Ltotal : total fiber length [km][default: 400 km]
+        - param.Lspan : span length [km][default: 80 km]
+        - param.hz : step-size for the split-step Fourier method [km][default: 0.5 km]
+        - param.alpha : fiber attenuation parameter [dB/km][default: 0.2 dB/km]
+        - param.D : chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
+        - param.gamma : fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
+        - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
+        - param.Fs : simulation sampling frequency [samples/second][default: None]
+        - param.prec : numerical precision [default: cp.complex128]
+        - param.amp : 'edfa', 'ideal', or 'None. [default:'edfa']
+        - param.gain : edfa gain [dB] [default: None, i.e. alpha*Lspan + extraLoss]
+        - param.NF : edfa noise figure [dB] [default: 4.5 dB]
+        - param.extraLoss : extra loss per span, half before and half after the edfa (only if amp='edfa') [dB] [default: 0 dB]
+        - param.maxIter : max number of iter. in the trap. integration [default: 10]
+        - param.tol : convergence tol. of the trap. integration.[default: 1e-5]
+        - param.nlprMethod : adap step-size based on nonl. phase rot. [default: True]
+        - param.maxNlinPhaseRot : max nonl. phase rot. tolerance [rad][default: 2e-2]
+        - param.seed : seed for the random number generator [default: None]
+        - param.prgsBar : display progress bar? bolean variable [default:True]
+        - param.saveSpanN : specify the span indexes to be outputted [default:[]]
+        - param.returnParameters : bool, return channel parameters [default: False]
 
     Returns
     -------
     Ech : np.array
         Optical signal after nonlinear propagation.
-    param : parameter object  (struct)
+    param : optic.utils.parameters object
         Object with physical/simulation parameters used in the split-step alg.
+
+    Notes
+    -----
+    This is the GPU (CuPy) implementation of the split-step Fourier solution of the
+    Manakov equations,
+
+    .. math::
+        \frac{\partial A_{x,y}}{\partial z} = -\frac{\alpha}{2}A_{x,y}
+        - j\frac{\beta_2}{2}\frac{\partial^2 A_{x,y}}{\partial t^2}
+        + j\frac{8}{9}\gamma\left(|A_x|^2 + |A_y|^2\right)A_{x,y}. \tag{1}
+
+    See :func:`optic.models.channels.manakovSSF` for the description of the model and
+    of the numerical method, including the adaptive step size and the iterative
+    trapezoidal integration of the nonlinear phase.
 
     References
     ----------
@@ -373,7 +386,7 @@ def manakovSSF(Ei, param):
     param.Fc = getattr(param, "Fc", 193.1e12)
     param.prec = getattr(param, "prec", cp.complex128)
     param.amp = getattr(param, "amp", "edfa")
-    param.gain = getattr(param, "gain", 0)
+    param.gain = getattr(param, "gain", None)
     param.NF = getattr(param, "NF", 4.5)
     param.extraLoss = getattr(param, "extraLoss", 0)
     param.maxIter = getattr(param, "maxIter", 10)
@@ -417,12 +430,13 @@ def manakovSSF(Ei, param):
     γ = gamma
 
     # edfa parameters
-    paramEDFA = parameters()
-    paramEDFA.G = gain
-    paramEDFA.NF = NF
-    paramEDFA.Fc = Fc
-    paramEDFA.Fs = Fs
-    paramEDFA.prec = prec
+    paramAmp = parameters()
+    paramAmp.G = alpha * Lspan + extraLoss if gain is None else gain
+    paramAmp.NF = NF
+    paramAmp.Fc = Fc
+    paramAmp.Fs = Fs
+    paramAmp.prec = prec
+    paramAmp.seed = seed
 
     c_kms = cp.asarray(c_kms, dtype=prec)  # speed of light (vacuum) in km/s
     λ = cp.asarray(λ, dtype=prec)
@@ -519,11 +533,12 @@ def manakovSSF(Ei, param):
 
         # amplification step
         if amp == "edfa":
-            paramEDFA.seed = seed + spanN if seed is not None else None
+            if seed is not None:
+                paramAmp.seed = seed + spanN  # change seed for each span
             Ech_x = Ech_x * cp.exp(-α_extra / 4)
             Ech_y = Ech_y * cp.exp(-α_extra / 4)
-            Ech_x = edfa(Ech_x, paramEDFA)
-            Ech_y = edfa(Ech_y, paramEDFA)
+            Ech_x = edfa(Ech_x, paramAmp)
+            Ech_y = edfa(Ech_y, paramAmp)
             Ech_x = Ech_x * cp.exp(-α_extra / 4)
             Ech_y = Ech_y * cp.exp(-α_extra / 4)
         elif amp == "ideal":
@@ -601,57 +616,56 @@ def convergenceCondition(Ex_fd, Ey_fd, Ex_conv, Ey_conv):
 
 
 def manakovDBP(Ei, param):
-    """
+    r"""
     Run the Manakov SSF digital backpropagation (symmetric, dual-pol.).
 
     Parameters
     ----------
     Ei : np.array
         Input optical signal field.
-    param : parameter object  (struct)
+    param : optic.utils.parameters object
         Object with physical/simulation parameters of the optical channel.
 
-        - param.Ltotal: total fiber length [km][default: 400 km]
-
-        - param.Lspan: span length [km][default: 80 km]
-
-        - param.hz: step-size for the split-step Fourier method [km][default: 0.5 km]
-
-        - param.alpha: fiber attenuation parameter [dB/km][default: 0.2 dB/km]
-
-        - param.D: chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
-
-        - param.gamma: fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
-
-        - param.Fc: carrier frequency [Hz] [default: 193.1e12 Hz]
-
-        - param.Fs: simulation sampling frequency [samples/second][default: None]
-
-        - param.prec: numerical precision [default: cp.complex128]
-
-        - param.amp: 'edfa', 'ideal', or 'None. [default:'edfa']
-
-        - param.maxIter: max number of iter. in the trap. integration [default: 10]
-
-        - param.tol: convergence tol. of the trap. integration.[default: 1e-5]
-
-        - param.nlprMethod: adap step-size based on nonl. phase rot. [default: True]
-
-        - param.maxNlinPhaseRot: max nonl. phase rot. tolerance [rad][default: 2e-2]
-
-        - param.prgsBar: display progress bar? bolean variable [default:True]
-
-        - param.saveSpanN: specify the span indexes to be outputted [default:[]]
-
-        - param.returnParameters: bool, return channel parameters [default: False]
+        - param.Ltotal : total fiber length [km][default: 400 km]
+        - param.Lspan : span length [km][default: 80 km]
+        - param.hz : step-size for the split-step Fourier method [km][default: 0.5 km]
+        - param.alpha : fiber attenuation parameter [dB/km][default: 0.2 dB/km]
+        - param.D : chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
+        - param.gamma : fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
+        - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
+        - param.Fs : simulation sampling frequency [samples/second][default: None]
+        - param.prec : numerical precision [default: cp.complex128]
+        - param.amp : 'edfa', 'ideal', or 'None. [default:'edfa']
+        - param.maxIter : max number of iter. in the trap. integration [default: 10]
+        - param.tol : convergence tol. of the trap. integration.[default: 1e-5]
+        - param.nlprMethod : adap step-size based on nonl. phase rot. [default: True]
+        - param.maxNlinPhaseRot : max nonl. phase rot. tolerance [rad][default: 2e-2]
+        - param.prgsBar : display progress bar? bolean variable [default:True]
+        - param.saveSpanN : specify the span indexes to be outputted [default:[]]
+        - param.returnParameters : bool, return channel parameters [default: False]
 
 
     Returns
     -------
     Ech : np.array
         Optical signal after nonlinear backward propagation.
-    param : parameter object  (struct)
+    param : optic.utils.parameters object
         Object with physical/simulation parameters used in the split-step alg.
+
+    Notes
+    -----
+    Digital backpropagation (DBP) compensates the deterministic linear and nonlinear
+    impairments of the fiber by numerically solving the Manakov equations (see
+    :func:`manakovSSF`) in the reverse direction, i.e. with the signs of the
+    attenuation, dispersion and nonlinear parameters inverted,
+
+    .. math::
+        \frac{\partial A_{x,y}}{\partial z} = +\frac{\alpha}{2}A_{x,y}
+        + j\frac{\beta_2}{2}\frac{\partial^2 A_{x,y}}{\partial t^2}
+        - j\frac{8}{9}\gamma\left(|A_x|^2 + |A_y|^2\right)A_{x,y}, \tag{1}
+
+    starting from the received field and propagating it back to the transmitter
+    over the same spans. This is the GPU (CuPy) implementation.
 
     References
     ----------
@@ -828,17 +842,33 @@ def manakovDBP(Ei, param):
 
 
 def setPowerforParSSFM(sig, powers):
+    """
+    Set the power of each mode of a signal to be propagated in parallel by the SSFM.
+
+    Parameters
+    ----------
+    sig : np.array
+        Signal with columns ordered as (X, Y) polarization pairs of each channel.
+    powers : np.array
+        Total power of each channel (both polarizations) [dBm].
+
+    Returns
+    -------
+    sig : np.array
+        The same array, with each polarization scaled to half the power of its
+        channel.
+    """
     powers_lin = 10 ** (powers / 10) * 1e-3
     powers_lin = powers_lin.repeat(2) / 2
 
     for i in np.arange(0, sig.shape[1], 2):
         for k in range(2):
             sig[:, i + k] = (
-                np.sqrt(powers_lin[i] / signal_power(sig[:, i + k])) * sig[:, i + k]
+                np.sqrt(powers_lin[i] / signalPower(sig[:, i + k])) * sig[:, i + k]
             )
             print(
                 "power mode %d: %.2f dBm"
-                % (i + k, 10 * np.log10(signal_power(sig[:, i + k]) / 1e-3))
+                % (i + k, 10 * np.log10(signalPower(sig[:, i + k]) / 1e-3))
             )
     return sig
 
@@ -852,66 +882,41 @@ def manakovSSFwRaman(Ei, param):
     Ei : np.array
         Input optical signal field.
 
-    param : parameter object  (struct)
+    param : optic.utils.parameters object
         Object with physical/simulation parameters of the optical channel.
 
-        - param.Ltotal: total fiber length [km][default: 400 km]
-
-        - param.Lspan: span length [km][default: 80 km]
-
-        - param.hz: step-size for the split-step Fourier method [km][default: 0.5 km]
-
-        - param.alpha: fiber attenuation parameter [dB/km][default: 0.2 dB/km]
-
-        - param.D: chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
-
-        - param.gamma: fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
-
-        - param.Fc: carrier frequency [Hz] [default: 193.1e12 Hz]
-
-        - param.Fs: simulation sampling frequency [samples/second][default: None]
-
-        - param.prec: numerical precision [default: cp.complex128]
-
-        - param.amp: 'edfa', 'ideal', or 'None. [default:'edfa']
-
-        - param.NF: edfa noise figure [dB] [default: 4.5 dB]
-
-        - param.alphaPump: Raman pump attenuation coefficient [dB/km][default: 0.3 dB/km]
-
-        - param.ramanGain: Raman gain coefficient [1/W/km][default: 10 1/W/km]
-
-        - param.ramanConfig: Raman configuration ['backward', 'forward'][default: 'backward']
-
-        - param.ramanRatio: Raman pump power ratio [default: 0.5]
-
-        - param.ramanGr: Raman gain efficiency [default: 0.6]
-
-        - param.ramanStep: Raman pump step-size [km][default: 0.5 km]
-
-        - param.extraLoss: extra loss [dB] [default: 0 dB]
-
-        - param.maxIter: max number of iter. in the trap. integration [default: 10]
-
-        - param.tol: convergence tol. of the trap. integration.[default: 1e-5]
-
-        - param.nlprMethod: adap step-size based on nonl. phase rot. [default: True]
-
-        - param.maxNlinPhaseRot: max nonl. phase rot. tolerance [rad][default: 2e-2]
-
-        - param.seed: seed for the random number generator [default: None]
-
-        - param.prgsBar: display progress bar? bolean variable [default:True]
-
-        - param.saveSpanN: specify the span indexes to be outputted [default:[]]
-
-        - param.returnParameters: bool, return channel parameters [default: False]
+        - param.Ltotal : total fiber length [km][default: 400 km]
+        - param.Lspan : span length [km][default: 80 km]
+        - param.hz : step-size for the split-step Fourier method [km][default: 0.5 km]
+        - param.alpha : fiber attenuation parameter [dB/km][default: 0.2 dB/km]
+        - param.D : chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
+        - param.gamma : fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
+        - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
+        - param.Fs : simulation sampling frequency [samples/second][default: None]
+        - param.prec : numerical precision [default: cp.complex128]
+        - param.amp : 'edfa', 'ideal', or 'None. [default:'edfa']
+        - param.NF : edfa noise figure [dB] [default: 4.5 dB]
+        - param.alphaPump : Raman pump attenuation coefficient [dB/km][default: 0.3 dB/km]
+        - param.ramanGain : Raman gain coefficient [1/W/km][default: 10 1/W/km]
+        - param.ramanConfig : Raman configuration ['backward', 'forward'][default: 'backward']
+        - param.ramanRatio : Raman pump power ratio [default: 0.5]
+        - param.ramanGr : Raman gain efficiency [default: 0.6]
+        - param.ramanStep : Raman pump step-size [km][default: 0.5 km]
+        - param.extraLoss : extra loss [dB] [default: 0 dB]
+        - param.maxIter : max number of iter. in the trap. integration [default: 10]
+        - param.tol : convergence tol. of the trap. integration.[default: 1e-5]
+        - param.nlprMethod : adap step-size based on nonl. phase rot. [default: True]
+        - param.maxNlinPhaseRot : max nonl. phase rot. tolerance [rad][default: 2e-2]
+        - param.seed : seed for the random number generator [default: None]
+        - param.prgsBar : display progress bar? bolean variable [default:True]
+        - param.saveSpanN : specify the span indexes to be outputted [default:[]]
+        - param.returnParameters : bool, return channel parameters [default: False]
 
     Returns
     -------
     Ech : np.array
         Optical signal after nonlinear propagation.
-    param : parameter object  (struct)
+    param : optic.utils.parameters object
         Object with physical/simulation parameters used in the split-step alg.
 
     References

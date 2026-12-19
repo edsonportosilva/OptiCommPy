@@ -6,20 +6,32 @@ Advanced models for optical transmitters (:mod:`optic.models.tx`)
 .. autosummary::
    :toctree: generated/
 
-   simpleWDMTx          -- Implement a simple WDM transmitter.
+   simpleWDMTx          -- Implements a simple optical WDM transmitter.
+   pamTransmitter       -- Implements an optical PAM signal transmitter.
 """
 
 import numpy as np
-from tqdm.notebook import tqdm
+from tqdm.auto import tqdm
 
-from optic.dsp.core import pnorm, pulseShape, signal_power, upsample, phaseNoise
-from optic.models.devices import iqm, mzm
-from optic.comm.modulation import grayMapping, modulateGray
+from optic.comm.modulation import grayMapping
 from optic.comm.sources import symbolSource
-from optic.utils import parameters, dBm2W
+from optic.dsp.core import (
+    lowPassFIR,
+    phaseNoise,
+    pnorm,
+    pulseShape,
+    upsample,
+)
+from optic.models.devices import iqm, mzm
+from optic.utils import dBm2W, parameters
 
 try:
-    from optic.dsp.coreGPU import firFilter
+    from optic.dsp.coreGPU import checkGPU
+
+    if checkGPU():
+        from optic.dsp.coreGPU import firFilter
+    else:
+        from optic.dsp.core import firFilter
 except ImportError:
     from optic.dsp.core import firFilter
 
@@ -27,7 +39,7 @@ import logging as logg
 
 
 def simpleWDMTx(param):
-    """
+    r"""
     Implement a simple WDM transmitter.
 
     Generates a complex baseband waveform representing a WDM signal with
@@ -35,44 +47,28 @@ def simpleWDMTx(param):
 
     Parameters
     ----------
-    param : system parameters of the WDM transmitter.
-        optic.core.parameter object.
+    param : optic.core.parameter object
+         Parameters of the WDM transmitter.
 
-        - param.M: modulation order [default: 16].
-
-        - param.constType: 'qam' or 'psk' [default: 'qam'].
-
-        - param.Rs: carrier baud rate [baud][default: 32e9].
-
-        - param.SpS: samples per symbol [default: 16].
-
-        - param.probabilityDistribution: probability distribution of the symbols [default: 'uniform'].
-
-        - param.shapingFactor: shaping factor of the symbols [default: 0].
-
-        - param.seed: seed for the random number generator [default: None].
-
-        - param.nBits: total number of bits per carrier [default: 60000].
-
-        - param.pulse: pulse shape ['nrz', 'rrc'][default: 'rrc'].
-
-        - param.nPulseTaps: number of coefficients of the rrc filter [default: 4096].
-
-        - param.pulseRollOff: rolloff do rrc filter [default: 0.01].
-
-        - param.mzmScale: MZM modulation scale factor Vrf/Vpi [default: 0.25].
-
-        - param.powerPerChannel: launched power per WDM channel [dBm][default:-3 dBm].
-
-        - param.nChannels: number of WDM channels [default: 5].
-
-        - param.Fc: central frequency of the WDM spectrum [Hz][default: 193.1e12 Hz].
-
-        - param.laserLinewidth: laser linewidth [Hz][default: 100 kHz].
-
-        - param.wdmGridSpacing: frequency spacing of the WDM grid [Hz][default: 40e9 Hz].
-
-        - param.nPolModes: number of polarization modes [default: 1].
+        - param.M : modulation order [default: 16].
+        - param.constType : 'qam' or 'psk' [default: 'qam'].
+        - param.Rs : carrier baud rate [baud][default: 32e9].
+        - param.SpS : samples per symbol [default: 16].
+        - param.probDist : pmf type of the symbol source, either 'uniform' or 'maxwell-boltzmann' [default: 'uniform'].
+        - param.shapingFactor : shaping factor of the symbols [default: 0].
+        - param.seed : seed for the random number generator [default: None].
+        - param.nBits : total number of bits per carrier [default: 60000].
+        - param.pulseType : pulse shape ['nrz', 'rrc'][default: 'rrc'].
+        - param.nFilterTaps : number of coefficients of the rrc filter [default: 1024].
+        - param.pulseRollOff : rolloff do rrc filter [default: 0.01].
+        - param.mzmScale : MZM modulation scale factor Vrf/Vpi [default: 0.5].
+        - param.powerPerChannel : launched power per WDM channel [dBm][default:-3 dBm].
+        - param.nChannels : number of WDM channels [default: 5].
+        - param.Fc : central frequency of the WDM spectrum [Hz][default: 193.1e12 Hz].
+        - param.laserLinewidth : laser linewidth [Hz][default: 0 Hz].
+        - param.wdmGridSpacing : frequency spacing of the WDM grid [Hz][default: 50e9 Hz].
+        - param.nPolModes : number of polarization modes [default: 1].
+        - param.prgsBar : display progress bar? [default: True].
 
     Returns
     -------
@@ -83,18 +79,36 @@ def simpleWDMTx(param):
     param : optic.core.parameter object
         System parameters for the WDM transmitter.
 
+    Notes
+    -----
+    The WDM signal is the sum of :math:`N_{ch}` independently modulated channels,
+    each one centered at a frequency :math:`f_k` of the WDM grid with spacing
+    :math:`\Delta f`, relative to the central frequency :math:`F_c`,
+
+    .. math::
+        E_{WDM}(t) = \sum_{k=1}^{N_{ch}} \sqrt{P_k}\;s_k(t)\,e^{j2\pi f_k t}, \qquad
+        f_k = \left(k - \frac{N_{ch}+1}{2}\right)\Delta f, \tag{1}
+
+    where :math:`P_k` is the launch power of the :math:`k`-th channel and
+    :math:`s_k(t)` is its normalized (unit power) optical field. Each channel is
+    generated as follows: random symbols, uniformly or Maxwell-Boltzmann distributed,
+    are upsampled and pulse shaped, and the resulting baseband signal drives an IQ
+    modulator (see :func:`optic.models.devices.iqm`) that modulates the field of a
+    laser with phase noise of linewidth :math:`\Delta\nu` (see
+    :func:`optic.dsp.core.phaseNoise`). With :math:`N_{pol}` polarization modes, each
+    mode carries independent symbols and the power :math:`P_k/N_{pol}`.
     """
     # check input parameters
     param.M = getattr(param, "M", 16)
     param.constType = getattr(param, "constType", "qam")
     param.Rs = getattr(param, "Rs", 32e9)
     param.SpS = getattr(param, "SpS", 16)
-    param.probabilityDistribution = getattr(param, "probabilityDistribution", "uniform")
+    param.probDist = getattr(param, "probDist", "uniform")
     param.shapingFactor = getattr(param, "shapingFactor", 0)
     param.seed = getattr(param, "seed", None)
     param.nBits = getattr(param, "nBits", 60000)
-    param.pulse = getattr(param, "pulse", "rrc")
-    param.nPulseTaps = getattr(param, "nPulseTaps", 4096)
+    param.pulseType = getattr(param, "pulseType", "rrc")
+    param.nFilterTaps = getattr(param, "nFilterTaps", 1024)
     param.pulseRollOff = getattr(param, "pulseRollOff", 0.01)
     param.mzmScale = getattr(param, "mzmScale", 0.5)
     param.powerPerChannel = getattr(param, "powerPerChannel", -3)
@@ -112,9 +126,9 @@ def simpleWDMTx(param):
 
     # get constellation pmf
     constSymb = grayMapping(param.M, param.constType)
-    if param.probabilityDistribution == "uniform":
+    if param.probDist == "uniform":
         px = np.ones(param.M) / param.M
-    elif param.probabilityDistribution == "maxwell-boltzmann":
+    elif param.probDist == "maxwell-boltzmann":
         px = np.exp(-param.shapingFactor * np.abs(constSymb) ** 2)
         px = px / np.sum(px)
     else:
@@ -126,8 +140,18 @@ def simpleWDMTx(param):
     paramSymb.nSymbols = param.nBits // int(np.log2(param.M))
     paramSymb.M = param.M
     paramSymb.constType = param.constType
-    paramSymb.dist = param.probabilityDistribution
+    paramSymb.dist = param.probDist
     paramSymb.shapingFactor = param.shapingFactor
+
+    # Pulse shaping filter parameters
+    paramPulse = parameters()
+    paramPulse.pulseType = param.pulseType
+    paramPulse.nFilterTaps = param.nFilterTaps
+    paramPulse.rollOff = param.pulseRollOff
+    paramPulse.SpS = param.SpS
+
+    # pulse shaping filter
+    pulse = pulseShape(paramPulse)
 
     # central frequencies of the WDM channels
     freqGrid = (
@@ -161,16 +185,6 @@ def simpleWDMTx(param):
 
     Psig = 0
 
-    # pulse shaping filter
-    if param.pulse == "nrz":
-        pulse = pulseShape("nrz", param.SpS)
-    elif param.pulse == "rrc":
-        pulse = pulseShape(
-            "rrc", param.SpS, N=param.nPulseTaps, alpha=param.pulseRollOff, Ts=Ts
-        )
-
-    pulse = pulse / np.max(np.abs(pulse))
-
     if param.seed is not None:
         seed = param.seed
     else:
@@ -181,11 +195,18 @@ def simpleWDMTx(param):
             "channel %d\t fc : %3.4f THz" % (indCh, (param.Fc + freqGrid[indCh]) / 1e12)
         )
 
+        # generate LO field with phase noise, already shifted to the channel
+        # frequency (the IQM is linear in the LO field, so the frequency shift
+        # is computed once per channel instead of once per mode)
+        ϕ_pn_lo = phaseNoise(param.laserLinewidth, len(t), 1 / Fs, seed=param.seed)
+        sigLO = np.exp(1j * (ϕ_pn_lo + 2 * π * freqGrid[indCh] * (t * (1 / Fs))))
+
+        PchMode = Pch[indCh] / param.nPolModes  # optical signal power per mode
+
         Pmode = 0
         for indMode in range(param.nPolModes):
             logg.info(
-                "  mode #%d\t power: %.2f dBm"
-                % (indMode, 10 * np.log10((Pch[indCh] / param.nPolModes) / 1e-3))
+                "  mode #%d\t power: %.2f dBm" % (indMode, 10 * np.log10(PchMode / 1e-3))
             )
 
             # Generate sequence of constellation symbols
@@ -202,23 +223,15 @@ def simpleWDMTx(param):
 
             # pulse shaping
             sigTx = firFilter(pulse, symbolsUp)
-            sigTx = sigTx / np.max(np.abs(sigTx)) # normalize signal to amplitude 1
 
-            # optical modulation
-            if indMode == 0:  # generate LO field with phase noise
-                ϕ_pn_lo = phaseNoise(
-                    param.laserLinewidth, len(sigTx), 1 / Fs, seed=param.seed
-                )
-                sigLO = np.exp(1j * ϕ_pn_lo)
+            # optical modulation (driving signal normalized to amplitude mzmScale)
+            sigTxCh = iqm(sigLO, (param.mzmScale / np.max(np.abs(sigTx))) * sigTx)
 
-            sigTxCh = iqm(sigLO, param.mzmScale * sigTx)
-            sigTxCh = np.sqrt(Pch[indCh] / param.nPolModes) * pnorm(sigTxCh)
+            # set the optical signal power of the mode
+            PsigTxCh = np.vdot(sigTxCh, sigTxCh).real / len(sigTxCh)
+            sigTxWDM[:, indMode] += np.sqrt(PchMode / PsigTxCh) * sigTxCh
 
-            sigTxWDM[:, indMode] += sigTxCh * np.exp(
-                1j * 2 * π * (freqGrid[indCh] / Fs) * t
-            )
-
-            Pmode += signal_power(sigTxCh)
+            Pmode += PchMode
 
         Psig += Pmode
 
@@ -234,37 +247,35 @@ def simpleWDMTx(param):
 
 
 def pamTransmitter(param):
-    """
+    r"""
     Generate a optical PAM signal.
 
     Parameters
     ----------
-    param : system parameters of the PAM transmitter.
-        optic.core.parameter object.
+    param :  optic.core.parameter object
+         Parameters of the PAM transmitter.
 
-        - param.M: modulation order [default: 4].
-
-        - param.Rs: symbol rate [baud][default: 32e9].
-
-        - param.SpS: samples per symbol [default: 16].
-
-        - param.probabilityDistribution: probability distribution of the symbols [default: 'uniform'].
-
-        - param.shapingFactor: shaping factor of the symbols [default: 0].
-
-        - param.seed: seed for the random number generator [default: None].
-
-        - param.nBits: total number of bits [default: 40000].
-
-        - param.pulse: pulse shape ['nrz', 'rrc'][default: 'rrc'].
-
-        - param.nPulseTaps: number of coefficients of the rrc filter [default: 4096].
-
-        - param.pulseRollOff: rolloff do rrc filter [default: 0.01].
-
-        - param.power: optical output power [dBm][default:-3 dBm].
-
-        - param.nPolModes: number of polarization modes [default: 1].
+        - param.M : modulation order [default: 4].
+        - param.Rs : symbol rate [baud][default: 32e9].
+        - param.SpS : samples per symbol [default: 16].
+        - param.probDist : pmf type of the symbol source, either 'uniform' or 'maxwell-boltzmann' [default: 'uniform'].
+        - param.shapingFactor : shaping factor of the symbols [default: 0].
+        - param.seed : seed for the random number generator [default: None].
+        - param.nBits : total number of bits [default: 40000].
+        - param.pulseType : pulse shape ['nrz', 'rrc'][default: 'rrc'].
+        - param.nFilterTaps : number of coefficients of the rrc filter [default: 4096].
+        - param.pulseRollOff : rolloff do rrc filter [default: 0.01].
+        - param.mzmVpi : MZM Vpi [V][default: 3 V].
+        - param.mzmVb : MZM bias voltage [V][default: -1.5 V].
+        - param.mzmScale : MZM modulation scale factor Vrf/Vpi [default: 0.25].
+        - param.mzmER : MZM extinction ratio [dB][default: 80 dB].
+        - param.power : optical output power [dBm][default:-3 dBm].
+        - param.nPolModes : number of polarization modes [default: 1].
+        - param.txBW : 3 dB bandwidth of the driver and modulator [Hz]. If None, no bandwidth limitation is applied [default: None].
+        - param.txFilterType : type of the driver and modulator frequency response, as in :func:`optic.dsp.core.lowPassFIR` ('bessel', 'gauss' or 'rect') [default: 'bessel'].
+        - param.txFilterOrder : order of the Bessel response [default: 4].
+        - param.txFilterTaps : number of coefficients of the driver and modulator filter [default: 16*SpS + 1].
+        - param.returnParam : whether to return the parameter object [default: False].
 
     Returns
     -------
@@ -275,23 +286,52 @@ def pamTransmitter(param):
     param : optic.core.parameter object
         System parameters for the PAM transmitter.
 
+    Notes
+    -----
+    The optical PAM signal is generated by intensity modulation of a continuous-wave
+    laser with a Mach-Zehnder modulator (see :func:`optic.models.devices.mzm`). The
+    PAM symbols are upsampled and pulse shaped, and the resulting signal
+    :math:`s(t)`, normalized to unit peak amplitude, drives the MZM as
+    :math:`u(t) = m V_\pi s(t)`, where :math:`m` is the modulation index
+    (``mzmScale``). For an ideal MZM biased at :math:`V_b`, the output field is
+
+    .. math::
+        E(t) \propto \cos\left[\frac{\pi}{2}\,\frac{u(t) + V_b}{V_\pi}\right], \tag{1}
+
+    (the finite extinction ratio of the modulator is also taken into account), and it
+    is finally scaled to the average optical power :math:`P`. At the quadrature bias,
+    :math:`V_b = -V_\pi/2` (the default), the optical power :math:`|E(t)|^2` varies
+    approximately linearly with small driving signals.
+
+    If ``txBW`` is given, the limited bandwidth of the driver and modulator is modeled by
+    filtering :math:`s(t)` with a low-pass filter of 3 dB bandwidth ``txBW`` (by default
+    a 4th-order Bessel response, see :func:`optic.dsp.core.lowPassFIR`) before the MZM,
+    i.e., :math:`u(t) = m V_\pi\,[s * h_{tx}](t)`. Together with the nonlinear transfer
+    function of the MZM (level compression for large ``mzmScale``), this reproduces the
+    main impairments that degrade the eye of a 4-PAM transmitter, as quantified by the
+    TDECQ (see :func:`optic.comm.metrics.calcTDECQ`).
     """
     # check input parameters
     param.M = getattr(param, "M", 4)
     param.Rs = getattr(param, "Rs", 32e9)
     param.SpS = getattr(param, "SpS", 16)
-    param.probabilityDistribution = getattr(param, "probabilityDistribution", "uniform")
+    param.probDist = getattr(param, "probDist", "uniform")
     param.shapingFactor = getattr(param, "shapingFactor", 0)
     param.seed = getattr(param, "seed", None)
     param.nBits = getattr(param, "nBits", 40000)
-    param.pulse = getattr(param, "pulse", "rrc")
-    param.nPulseTaps = getattr(param, "nPulseTaps", 4096)
+    param.pulseType = getattr(param, "pulseType", "nrz")
+    param.nFilterTaps = getattr(param, "nFilterTaps", 256)
     param.pulseRollOff = getattr(param, "pulseRollOff", 0.01)
     param.mzmVpi = getattr(param, "mzmVpi", 3)
-    param.mzmVb = getattr(param, "mzmVb", -1.5)
+    param.mzmVb = getattr(param, "mzmVb", 1.5)
+    param.mzmER = getattr(param, "mzmER", 80)
     param.mzmScale = getattr(param, "mzmScale", 0.25)
     param.nPolModes = getattr(param, "nPolModes", 1)
     param.power = getattr(param, "power", -3)
+    param.txBW = getattr(param, "txBW", None)
+    param.txFilterType = getattr(param, "txFilterType", "bessel")
+    param.txFilterOrder = getattr(param, "txFilterOrder", 4)
+    param.txFilterTaps = getattr(param, "txFilterTaps", 16 * param.SpS + 1)
     param.returnParam = getattr(param, "returnParam", False)
 
     # Symbol source parameters
@@ -299,18 +339,26 @@ def pamTransmitter(param):
     paramSymb.nSymbols = param.nBits // int(np.log2(param.M))
     paramSymb.M = param.M
     paramSymb.constType = "pam"
-    paramSymb.dist = param.probabilityDistribution
+    paramSymb.dist = param.probDist
     paramSymb.shapingFactor = param.shapingFactor
+
+    # Pulse shaping filter parameters
+    paramPulse = parameters()
+    paramPulse.pulseType = param.pulseType
+    paramPulse.nFilterTaps = param.nFilterTaps
+    paramPulse.rollOff = param.pulseRollOff
+    paramPulse.SpS = param.SpS
 
     # MZM parameters
     paramMZM = parameters()
     paramMZM.Vpi = param.mzmVpi
     paramMZM.Vb = -param.mzmVb
+    paramMZM.ER = param.mzmER
 
     # allocate array
     sigTxo = np.zeros(
         ((param.nBits * param.SpS) // int(np.log2(param.M)), param.nPolModes),
-        dtype=np.float64,
+        dtype=np.complex128,
     )
     symbTx = np.zeros(
         ((param.nBits) // int(np.log2(param.M)), param.nPolModes), dtype=np.float64
@@ -330,18 +378,34 @@ def pamTransmitter(param):
         symbolsUp = upsample(symbTx_, param.SpS)
 
         # pulse shaping filter
-        pulse = pulseShape(param.pulse, param.SpS)
+        pulse = pulseShape(paramPulse)
 
         # pulse shaping
         sigTx = firFilter(pulse, symbolsUp)
         sigTx = param.mzmVpi * sigTx / np.max(np.abs(sigTx))
 
+        # driver and modulator frequency response (optional)
+        if param.txBW is not None:
+            hTx = lowPassFIR(
+                param.txBW,
+                param.SpS * param.Rs,
+                param.txFilterTaps,
+                typeF=param.txFilterType,
+                order=param.txFilterOrder,
+            )
+            sigTx = firFilter(hTx, sigTx)
+
         # optical modulation
         sigTxo_ = mzm(1, param.mzmScale * sigTx, paramMZM)
 
         # adjust output power
-        sigTxo[:, indMode] = dBm2W(param.power) * pnorm(sigTxo_)
+        sigTxo[:, indMode] = np.sqrt(dBm2W(param.power)) * pnorm(sigTxo_)
         symbTx[:, indMode] = symbTx_
+
+    if param.nPolModes == 1:
+        sigTxo = sigTxo.reshape(
+            sigTxo.size,
+        )
 
     if param.returnParam:
         return sigTxo, symbTx, param

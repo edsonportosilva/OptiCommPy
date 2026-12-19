@@ -4,8 +4,8 @@
 *.png
 *.pdf
 
-/doc/_build
-/doc/generated
+/docs/build
+/docs/source/generated
 /build
 /dist
 /OptiCommPy.egg-info
@@ -14,3 +14,7 @@ optic/.vscode/settings.json
 /.ipynb_checkpoints
 /examples/.ipynb_checkpoints
 /examples/.pylint.d
+/optic/dsp/__pycache__
+/optic/comm/__pycache__
+__pycache__/
+.pytest_cache/

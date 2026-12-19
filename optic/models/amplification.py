@@ -12,38 +12,30 @@ Models for optical amplifiers (:mod:`optic.models.amplification`)
    gilesSpatial         -- Routine used to solve the EDFA rate and propagation equations, considering the spatial Giles algorithm.
    getN2Pop             -- Determines the number of carriers at the metastable level, considering the spectral and spatial Giles algorithm.
    getOverlapInt        -- Determines the overlap integral between the field envelope and the doping profile.
-   get_mode_radius      -- 
-   edfParams            --
-   edfaArgs             --
-   edfaSM               --
+   get_mode_radius      -- Determines the mode radius of the fiber.
+   edfParams            -- Returns the EDFA parameters.
+   edfaArgs             -- Returns the EDFA arguments.
+   edfaSM               -- Returns the EDFA state matrix.
 """
 
+import copy
+import logging as logg
 import os
 
-import numpy as np
-import numpy.matlib as npmat
-import matplotlib.pyplot as plt
 import matplotlib.mlab as mlab
-
-from scipy import interpolate
-from numpy.fft import fft, ifft, fftfreq
-from scipy.integrate import solve_ivp
+import matplotlib.pyplot as plt
+import numpy as np
+from numpy.fft import fft, fftfreq, ifft
+from scipy import interpolate, signal
+from scipy.constants import Planck, c
+from scipy.integrate import solve_ivp, trapezoid
 
 # import pandas as pd
-from scipy.signal import find_peaks
-from scipy.constants import lambda2nu
-from scipy import signal
-from scipy.constants import c, Planck
-
-from scipy.constants import c, Planck
 from scipy.special import jv, kv
-
 from simple_pid import PID
-import logging as logg
-import copy
 
+from optic.dsp.core import signalPower as power_meter
 from optic.utils import parameters
-from optic.dsp.core import signal_power as power_meter
 
 # def power_meter(x):
 #     """
@@ -61,6 +53,7 @@ from optic.dsp.core import signal_power as power_meter
 
 #     """
 #     return np.sum(np.mean(x * np.conj(x), axis=0).real)
+
 
 def OSA(x, Fs, Fc=193.1e12):
     """
@@ -80,25 +73,28 @@ def OSA(x, Fs, Fc=193.1e12):
     plot
 
     """
-    freqs, ZX = get_spectrum(x[:,0], Fs, Fc)
+    freqs, ZX = get_spectrum(x[:, 0], Fs, Fc)
     yMin = -70
     yMax = ZX.max() + 10
-    _,ax = plt.subplots(1)
-    ax.plot( 1e9*freqs, ZX, label="X Pol.")
-    if (np.shape(x)[1] == 2):
-        freqs, ZY = get_spectrum(x[:,1], Fs, Fc)
-        ax.plot( 1e9*freqs, ZY, label="Y Pol.", alpha=0.5)
+    _, ax = plt.subplots(1)
+    ax.plot(1e9 * freqs, ZX, label="X Pol.")
+    if np.shape(x)[1] == 2:
+        freqs, ZY = get_spectrum(x[:, 1], Fs, Fc)
+        ax.plot(1e9 * freqs, ZY, label="Y Pol.", alpha=0.5)
         yMax = np.array([ZX.max(), ZY.max()]).max() + 10
         ax.legend()
-    ax.set_ylim([yMin, yMax])   
+    ax.set_ylim([yMin, yMax])
     ax.set_xlabel("Wavelength [nm]")
     ax.set_ylabel("Magnitude [dBm]")
     ax.minorticks_on()
     ax.grid(True)
-    
+
     return ax
 
-def get_spectrum(x, Fs, Fc, xunits = 'm', yunits = 'dBm', window=mlab.window_none, sides="twosided"):
+
+def get_spectrum(
+    x, Fs, Fc, xunits="m", yunits="dBm", window=mlab.window_none, sides="twosided"
+):
     """
     Calculates the optical spectrum of the signal.
 
@@ -110,6 +106,17 @@ def get_spectrum(x, Fs, Fc, xunits = 'm', yunits = 'dBm', window=mlab.window_non
         Sampling frequency in Hz.
     Fc : scalar, optional
         Central optical frequency. The default is 193.1e12.
+    xunits : str, optional
+        Units for the frequency axis: 'm' for wavelength in meters or 'Hz' for
+        frequency in Hz. The default is 'm'.
+    yunits : str, optional
+        Units for the power spectral density: 'dBm' or linear. The default is 'dBm'.
+    window : callable, optional
+        Windowing function applied before computing the spectrum.
+        The default is mlab.window_none.
+    sides : str, optional
+        Specifies which sides of the spectrum to return: 'twosided' or
+        'onesided'. The default is 'twosided'.
 
     Returns
     -------
@@ -119,15 +126,14 @@ def get_spectrum(x, Fs, Fc, xunits = 'm', yunits = 'dBm', window=mlab.window_non
         Frequency array @ Fc.
 
     """
-    spectrum, frequency = mlab.magnitude_spectrum(
-        x, Fs=Fs, window=window, sides=sides
-    )
-    frequency = c/(frequency + Fc) if (xunits=='m') else frequency + Fc
-    spectrum = spectrum*np.conj(spectrum)
-    if (yunits=='dBm'):
-        spectrum = 10*np.log10(1e3*spectrum)
+    spectrum, frequency = mlab.magnitude_spectrum(x, Fs=Fs, window=window, sides=sides)
+    frequency = c / (frequency + Fc) if (xunits == "m") else frequency + Fc
+    spectrum = spectrum * np.conj(spectrum)
+    if yunits == "dBm":
+        spectrum = 10 * np.log10(1e3 * spectrum)
 
     return frequency, spectrum
+
 
 def gilesSpectrum(z, P, properties):
     """
@@ -148,9 +154,10 @@ def gilesSpectrum(z, P, properties):
 
     """
     n2_norm = getN2Pop(P, properties)
-    xi_k   = n2_norm * properties.const3 - properties.const4
+    xi_k = n2_norm * properties.const3 - properties.const4
     tauASE = n2_norm * properties.const5
     return properties.uk * (P * xi_k + properties.ASE * tauASE)
+
 
 def gilesSpatial(z, P, properties, param_edf):
     """
@@ -173,9 +180,18 @@ def gilesSpatial(z, P, properties, param_edf):
     """
     n2_norm = getN2Pop(P, properties)
     intOL = getOverlapInt(n2_norm, properties, param_edf)
-    xi_k = intOL * (properties.absCoef + properties.gainCoef) / properties.gamma - (properties.absCoef + properties.lossS)
-    tauASE = intOL * (properties.gainCoef / properties.gamma) * Planck * properties.freq * properties.noiseBand
+    xi_k = intOL * (properties.absCoef + properties.gainCoef) / properties.gamma - (
+        properties.absCoef + properties.lossS
+    )
+    tauASE = (
+        intOL
+        * (properties.gainCoef / properties.gamma)
+        * Planck
+        * properties.freq
+        * properties.noiseBand
+    )
     return properties.uk * (P * xi_k + properties.ASE * tauASE)
+
 
 def getN2Pop(P, properties):
     """
@@ -193,13 +209,21 @@ def getN2Pop(P, properties):
         Number of carriers at the metastable level.
 
     """
-    if (properties.algo == "Giles_spectrum"):
+    if properties.algo == "Giles_spectrum":
         n2_normT1 = np.dot(P, properties.const1)
         n2_normT2 = np.dot(P, properties.const2) + 1
-    elif (properties.algo == "Giles_spatial"):
-        n2_normT1 = (properties.tal / Planck) * (properties.i_k @ np.transpose(P * properties.absCross / properties.freq))
-        n2_normT2 = (properties.tal / Planck) * (properties.i_k @ np.transpose(P * (properties.absCross + properties.emiCross) / properties.freq)) + 1
+    elif properties.algo == "Giles_spatial":
+        n2_normT1 = (properties.tal / Planck) * (
+            properties.i_k @ np.transpose(P * properties.absCross / properties.freq)
+        )
+        n2_normT2 = (properties.tal / Planck) * (
+            properties.i_k
+            @ np.transpose(
+                P * (properties.absCross + properties.emiCross) / properties.freq
+            )
+        ) + 1
     return n2_normT1 / n2_normT2
+
 
 def getOverlapInt(n2_norm, properties, param_edf):
     """
@@ -209,9 +233,9 @@ def getOverlapInt(n2_norm, properties, param_edf):
     ----------
     n2_norm : np.array
         Number of carriers at the metastable level.
-    properties : object 
+    properties : object
         With constants and edfa parameters.
-    param_edf  : object 
+    param_edf  : object
         With edf parameters.
 
     Returns
@@ -219,29 +243,75 @@ def getOverlapInt(n2_norm, properties, param_edf):
     overlapIntegral : np.array
         Overlap integral between the field envelope and the doping profile.
 
-    """     
-    dopPrf = npmat.repmat(2 * np.pi * param_edf.r * n2_norm, np.shape(properties.i_k)[1], 1) * param_edf.dr
-    return np.trapz(np.transpose(properties.i_k) * dopPrf)
+    """
+    dopPrf = (
+        np.tile(2 * np.pi * param_edf.r * n2_norm, (np.shape(properties.i_k)[1], 1))
+        * param_edf.dr
+    )
+    return trapezoid(np.transpose(properties.i_k) * dopPrf)
+
 
 def get_mode_radius(model, radius, V, v, u):
+    """
+    Determine the mode radius of the fiber for a given mode-field model.
+
+    Parameters
+    ----------
+    model : str
+        Mode-field model: 'Bessel', 'Marcuse', 'Whitley', 'Desurvire' or
+        'Myslinski'.
+    radius : scalar
+        Fiber core radius [m].
+    V : np.array
+        Normalized frequency.
+    v : np.array
+        Normalized transverse attenuation constant of the cladding.
+    u : np.array
+        Normalized transverse propagation constant of the core.
+
+    Returns
+    -------
+    w_gauss : np.array
+        Mode radius of the Gaussian-approximated field [m].
+
+    Raises
+    ------
+    TypeError
+        If model is not one of the supported models.
+    """
     if model == "Bessel":
         w_gauss = radius * V / u * kv(1, v) / kv(0, v) * jv(0, u)
     elif model == "Marcuse":
-        w_gauss = radius * (0.650 + 1.619 / V ** 1.5 + 2.879 / V ** 6)
+        w_gauss = radius * (0.650 + 1.619 / V**1.5 + 2.879 / V**6)
     elif model == "Whitley":
-        w_gauss = radius * (0.616 + 1.660 / V ** 1.5 + 0.987 / V ** 6)
+        w_gauss = radius * (0.616 + 1.660 / V**1.5 + 0.987 / V**6)
     elif model == "Desurvire":
-        w_gauss = radius * (0.759 + 1.289 / V ** 1.5 + 1.041 / V ** 6)
+        w_gauss = radius * (0.759 + 1.289 / V**1.5 + 1.041 / V**6)
     elif model == "Myslinski":
-        w_gauss = radius * (0.761 + 1.237 / V ** 1.5 + 1.429 / V ** 6)
+        w_gauss = radius * (0.761 + 1.237 / V**1.5 + 1.429 / V**6)
     else:
         raise TypeError(
-        "model invalid argument - [LP01 - Marcuse - Whitley - Desurvire - Myslinski - Bessel]."
+            "model invalid argument - [LP01 - Marcuse - Whitley - Desurvire - Myslinski - Bessel]."
         )
     return w_gauss
 
+
 def updtCnst(param):
-    xi = np.pi * param.b ** 2 * param.rho / param.tal
+    """
+    Update the constants used by the EDFA rate and propagation equations.
+
+    Parameters
+    ----------
+    param : core.parameters
+        EDFA parameters, including the fields b, rho, tal, absCoef, gainCoef,
+        freq, lossS and noiseBand.
+
+    Returns
+    -------
+    param : core.parameters
+        The same object with the fields const1 to const5 updated.
+    """
+    xi = np.pi * param.b**2 * param.rho / param.tal
     param.const1 = (1 / (Planck * xi)) * (param.absCoef / param.freq)
     param.const2 = (1 / (Planck * xi)) * (param.absCoef + param.gainCoef) / param.freq
     param.const3 = param.absCoef + param.gainCoef
@@ -249,36 +319,63 @@ def updtCnst(param):
     param.const5 = param.gainCoef * Planck * param.freq * param.noiseBand
     return param
 
+
 # Calculates gamma, field profile (ik), absorption and emission cross-section (or
 # absorption and gain coeficients)
 def edfParams(param_edfa):
+    """
+    Calculate the EDF mode profile and the absorption and gain parameters.
+
+    Parameters
+    ----------
+    param_edfa : core.parameters
+        EDFA parameters, including the Giles parameter file (file, fileunit),
+        fiber geometry (a, b, na, rho, longSteps), mode model (gmtc) and
+        algorithm (algo).
+
+    Returns
+    -------
+    param_edf : core.parameters
+        EDF parameters: wavelengths (lbFl), radial grid (dr, r), overlap factor
+        (gamma), field profile (i_k, for 'Giles_spatial'), absorption and
+        emission cross-sections (absCross, emiCross) and absorption and gain
+        coefficients (absCoef, gainCoef).
+
+    Raises
+    ------
+    TypeError
+        If param_edfa.fileunit is not 'nm', 'm', 'Hz' or 'THz'.
+    """
     # Create EDF struct
     param_edf = parameters()
     # Load Gile's file
     fileT = np.loadtxt(param_edfa.file)
     # Verify file frequency unit
     if param_edfa.fileunit == "nm":
-        param_edf.lbFl = fileT[:,0] * 1e-9
+        param_edf.lbFl = fileT[:, 0] * 1e-9
     elif param_edfa.fileunit == "m":
-        param_edf.lbFl = fileT[:,0]
+        param_edf.lbFl = fileT[:, 0]
     elif param_edfa.fileunit == "Hz'":
-        param_edf.lbFl = c/fileT[:,0]
+        param_edf.lbFl = c / fileT[:, 0]
     elif param_edfa.fileunit == "THz":
-        param_edf.lbFl = c/fileT[:,0] * 1e-12
+        param_edf.lbFl = c / fileT[:, 0] * 1e-12
     else:
-        raise TypeError('edfaSM.fileunit invalid argument - [nm - m - Hz - THz].')
+        raise TypeError("edfaSM.fileunit invalid argument - [nm - m - Hz - THz].")
     # Logitudinal step
     param_edf.dr = param_edfa.a / param_edfa.longSteps
-    param_edf.r  = np.arange(0,param_edfa.a, param_edf.dr)
+    param_edf.r = np.arange(0, param_edfa.a, param_edf.dr)
     # Define field profile
     V = (2 * np.pi / param_edf.lbFl) * param_edfa.a * param_edfa.na
     # u and v calculation for LP01 and Bessel profiles
-    u = ((1 + np.sqrt(2)) * V) / (1 + (4 + V ** 4) ** 0.25)
-    v = np.sqrt(V ** 2 - u ** 2)
+    u = ((1 + np.sqrt(2)) * V) / (1 + (4 + V**4) ** 0.25)
+    v = np.sqrt(V**2 - u**2)
     # Gamma and field profile calculation
-    if (param_edfa.gmtc == 'LP01'):
-        gamma = (((v * param_edfa.b) / (param_edfa.a * V * jv(1, u))) ** 2) * (jv(0, u * param_edfa.b / param_edfa.a) ** 2 + jv(1, u * param_edfa.b / param_edfa.a) ** 2)
-        if (param_edfa.algo == "Giles_spatial"):
+    if param_edfa.gmtc == "LP01":
+        gamma = (((v * param_edfa.b) / (param_edfa.a * V * jv(1, u))) ** 2) * (
+            jv(0, u * param_edfa.b / param_edfa.a) ** 2
+            + jv(1, u * param_edfa.b / param_edfa.a) ** 2
+        )
+        if param_edfa.algo == "Giles_spatial":
             param_edf.gamma = gamma
             ik = (
                 lambda r: 1
@@ -297,14 +394,16 @@ def edfParams(param_edfa):
         gamma = 1 - np.exp(-2 * (param_edfa.b / w_gauss) ** 2)
         if param_edfa.algo == "Giles_spatial":
             param_edf.gamma = gamma
-            i_k = lambda r: 2 / (np.pi * w_gauss ** 2) * np.exp(-2 * (r / w_gauss) ** 2)
+            i_k = lambda r: 2 / (np.pi * w_gauss**2) * np.exp(-2 * (r / w_gauss) ** 2)
             param_edf.i_k = [i_k(x) for x in param_edf.r]
     # absorption and emission cross-section (or
     # absorption and gain coeficients) calculation
-    if (np.sum(fileT[:,1]) > 1):
-        logg.info("\nEDF absorption and gain coeficients. Calculating absorption and emission cross-section ...")
-        param_edf.absCoef  = 0.1 * np.log(10) * fileT[:,1]
-        param_edf.gainCoef = 0.1 * np.log(10) * fileT[:,2]
+    if np.sum(fileT[:, 1]) > 1:
+        logg.info(
+            "\nEDF absorption and gain coeficients. Calculating absorption and emission cross-section ..."
+        )
+        param_edf.absCoef = 0.1 * np.log(10) * fileT[:, 1]
+        param_edf.gainCoef = 0.1 * np.log(10) * fileT[:, 2]
         # Doping profile is uniform with density RHO.
         param_edf.absCross = param_edf.absCoef / param_edfa.rho / gamma
         param_edf.emiCross = param_edf.gainCoef / param_edfa.rho / gamma
@@ -320,8 +419,27 @@ def edfParams(param_edfa):
     return param_edf
 
 
-
 def edfaArgs(param_edfa):
+    """
+    Set default values and validate the arguments of the EDFA state model.
+
+    Parameters
+    ----------
+    param_edfa : core.parameters
+        EDFA parameters. Missing fields receive default values (control type,
+        PID gains, EDF geometry, pumps and solver tolerances).
+
+    Returns
+    -------
+    param_edfa : core.parameters
+        The same object with all fields defined.
+
+    Raises
+    ------
+    TypeError
+        If the control type or the algorithm is invalid, or if the Giles
+        parameter file does not exist.
+    """
     # gain or power control parameters
     param_edfa.type = getattr(param_edfa, "type", "AGC")
     param_edfa.value = getattr(
@@ -353,7 +471,7 @@ def edfaArgs(param_edfa):
         param_edfa,
         "bckPump",
         {"pump_signal": np.array([100e-3]), "pump_lambda": np.array([980e-9])},
-    )    
+    )
     # solver parameters
     param_edfa.longSteps = getattr(param_edfa, "longSteps", 100)
     param_edfa.tol = getattr(param_edfa, "tol", 2 / 100)
@@ -381,13 +499,39 @@ def edfaArgs(param_edfa):
 
     return param_edfa
 
+
 def edfaSM(Ei, Fs, Fc, param_edfa):
+    """
+    Advanced EDFA model based on the solution of the rate and propagation equations.
+
+    Parameters
+    ----------
+    Ei : np.array
+        Input optical signal, with one column per polarization.
+    Fs : scalar
+        Sampling frequency [Hz].
+    Fc : scalar
+        Central optical frequency [Hz].
+    param_edfa : core.parameters
+        EDFA parameters (see :func:`edfaArgs` for the fields and defaults).
+
+    Returns
+    -------
+    Eout : np.array
+        Amplified optical signal, including ASE noise.
+    PpumpF : np.array
+        Forward pump power at the input and output of the EDF [W].
+    PpumpB : np.array
+        Backward pump power at the input and output of the EDF [W].
+    noisef : np.array
+        Forward ASE noise amplitude added to the signal.
+    """
     ## Verify arguments
     param_edfa = edfaArgs(param_edfa)
 
-    if (param_edfa.type == "AGC"):
+    if param_edfa.type == "AGC":
         power_in = power_meter(Ei)
-    
+
     ## Get pump signal frequency points
     freqPmpFor = c / param_edfa.forPump["pump_lambda"]
     freqPmpBck = c / param_edfa.bckPump["pump_lambda"]
@@ -432,8 +576,12 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
         [np.zeros(isy * lenFqSg), np.ones(isy * lenASE), np.zeros(lenPmpFor)]
     )
     param_edfa.uk = np.ones(np.size(param_edfa.freq))
-    param_edfa.absCoef = np.interp(c / param_edfa.freq, param_edf.lbFl, param_edf.absCoef)
-    param_edfa.gainCoef = np.interp(c / param_edfa.freq, param_edf.lbFl, param_edf.gainCoef)
+    param_edfa.absCoef = np.interp(
+        c / param_edfa.freq, param_edf.lbFl, param_edf.absCoef
+    )
+    param_edfa.gainCoef = np.interp(
+        c / param_edfa.freq, param_edf.lbFl, param_edf.gainCoef
+    )
     # BCKPUMP + BASEX + BASEY
     freqAdd = np.concatenate([freqPmpBck, freqASE, freqASE])
     ASEAdd = np.concatenate([np.zeros(lenPmpBck), np.ones(isy * lenASE)])
@@ -451,9 +599,15 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
     ## Create variables used in edo solution method
     if param_edfa.algo == "Giles_spatial":
         # SIGNALX + SIGNALY + FASEX + FASEY + FORPUMP
-        param_edfa.absCross = np.interp(c / param_edfa.freq, param_edf.lbFl, param_edf.absCross)
-        param_edfa.emiCross = np.interp(c / param_edfa.freq, param_edf.lbFl, param_edf.emiCross)
-        param_edfa.gamma = np.interp(c / param_edfa.freq, param_edf.lbFl, param_edf.gamma)
+        param_edfa.absCross = np.interp(
+            c / param_edfa.freq, param_edf.lbFl, param_edf.absCross
+        )
+        param_edfa.emiCross = np.interp(
+            c / param_edfa.freq, param_edf.lbFl, param_edf.emiCross
+        )
+        param_edfa.gamma = np.interp(
+            c / param_edfa.freq, param_edf.lbFl, param_edf.gamma
+        )
         param_edfa.i_k = interpolate.interp2d(
             param_edf.lbFl, param_edf.r, param_edf.i_k, kind="cubic"
         )(c / param_edfa.freq, param_edf.r)
@@ -461,12 +615,12 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
         absCrossAdd = np.interp(c / freqAdd, param_edf.lbFl, param_edf.absCross)
         emiCrossAdd = np.interp(c / freqAdd, param_edf.lbFl, param_edf.emiCross)
         gammaAdd = np.interp(c / freqAdd, param_edf.lbFl, param_edf.gamma)
-        i_kAdd = interpolate.interp2d(param_edf.lbFl, param_edf.r, param_edf.i_k, kind="cubic")(
-            c / freqAdd, param_edf.r
-        )
+        i_kAdd = interpolate.interp2d(
+            param_edf.lbFl, param_edf.r, param_edf.i_k, kind="cubic"
+        )(c / freqAdd, param_edf.r)
         # Eval string
         evalStr = "solve_ivp(gilesSpatial, zSpan, pInit, method='DOP853', rtol = 5e-4, atol = 5e-7, args=(param_edfa,param_edf))"
-    elif (param_edfa.algo == 'Giles_spectrum'):        
+    elif param_edfa.algo == "Giles_spectrum":
         # Update some constants used in rate and propagation equations
         param_edfa = updtCnst(param_edfa)
         # Eval string
@@ -498,12 +652,12 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
     param_edfa.absCoef = np.concatenate([param_edfa.absCoef, absCoefAdd])
     param_edfa.gainCoef = np.concatenate([param_edfa.gainCoef, gainCoefAdd])
 
-    if (param_edfa.algo == 'Giles_spatial'):
+    if param_edfa.algo == "Giles_spatial":
         param_edfa.absCross = np.concatenate([param_edfa.absCross, absCrossAdd])
         param_edfa.emiCross = np.concatenate([param_edfa.emiCross, emiCrossAdd])
-        param_edfa.gamma    = np.concatenate([param_edfa.gamma,       gammaAdd])
-        param_edfa.i_k      = np.concatenate([param_edfa.i_k,           i_kAdd], axis = 1)
-    elif (param_edfa.algo == 'Giles_spectrum'): 
+        param_edfa.gamma = np.concatenate([param_edfa.gamma, gammaAdd])
+        param_edfa.i_k = np.concatenate([param_edfa.i_k, i_kAdd], axis=1)
+    elif param_edfa.algo == "Giles_spectrum":
         # Update somes constants used in rate and propagation equations
         param_edfa = updtCnst(param_edfa)
 
@@ -573,7 +727,11 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
             # PID control - only in forward pumping
             # TODO - and backward pumping? both?
             pid = PID(
-                param_edfa.kp, param_edfa.ki, param_edfa.kd, setpoint=param_edfa.value, output_limits=(-pumpPmpFor/2, pumpPmpFor/2)
+                param_edfa.kp,
+                param_edfa.ki,
+                param_edfa.kd,
+                setpoint=param_edfa.value,
+                output_limits=(-pumpPmpFor / 2, pumpPmpFor / 2),
             )
             pumpPmpFor = pumpPmpFor + pid(errorAutoCrtl)
             errorAutoCrtl = errorAutoCrtl - param_edfa.value
@@ -581,7 +739,7 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
             if np.abs(errorAutoCrtl) > param_edfa.tolCtrl:
                 logg.info("EDFA SM: control loop %2d" % (tryCtrlLoop + 1))
                 logg.info("Convergence: %5.3f dB" % (errorAutoCrtl))
-                logg.info("Pump for.: %5.2f mW\n" % (1e3 * pumpPmpFor))
+                logg.info("Pump for.: %5.2f mW\n" % (1e3 * pumpPmpFor[0]))
             tryCtrlLoop = tryCtrlLoop + 1
             if tryCtrlLoop == MaxTry:
                 logg.info(
