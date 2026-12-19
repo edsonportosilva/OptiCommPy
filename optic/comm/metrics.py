@@ -1643,11 +1643,11 @@ def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
 
     # Channel parameters:
     λ = const.c / Fc * 1e-3  # wavelength km
-    # λ = λ * 1e-3  # wavelength km
-    c = const.c / 1.5 * 1e-3  # speed of light km/s
-    α = α / (10 * np.log10(np.exp(1)))  # fiber attenuation coefficient
-    Leff = (1 - np.exp(-2 * α * Ls)) / (2 * α)  # fiber effective length
-    Leffa = 1 / (2 * α)  # the asymptotic effective length [km]
+    c = const.c * 1e-3  # speed of light (vacuum) km/s
+    α = α / (10 * np.log10(np.exp(1)))  # power attenuation coefficient [1/km]
+    # [1] uses the field attenuation coefficient, i.e. α/2
+    Leff = (1 - np.exp(-α * Ls)) / α  # fiber effective length
+    Leffa = 1 / α  # the asymptotic effective length [km]
     Ptx = 10 ** (Ptx_dBm / 10) * 1e-3  # input power per channel dBm to W
     β2 = -D * λ**2 / (2 * np.pi * c)
 
@@ -1676,11 +1676,7 @@ def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
             (np.pi**2 / 2) * np.abs(β2) * Leffa * (Nch**2) ** (Bch / Δf) * Bch**2
         )
     )
-    # epsilon = 0.1
-    # epsilon = 0;
-    var_NLI = 2 * (Ns ** (1 + epsilon)) * var_NLI  # FIXME: is there a
-    # multiplication by two here? without the multiplication by two, var_NLI
-    # does not match the split-step simulation.
+    var_NLI = Ns ** (1 + epsilon) * var_NLI
 
     return var_NLI
 
@@ -1810,7 +1806,9 @@ def GNmodel_OSNR(
 
         P_nli[k] = GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc)
         P_ase[k] = ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn, lossOut)
-        OSNR[k] = P_sig / (P_nli[k] + P_ase[k] + P_ase_0)
+        # P_nli is referred to the fiber input, i.e. after the output loss
+        P_nli_edfa = P_nli[k] * dB2lin(lossOut)
+        OSNR[k] = P_sig / (P_nli_edfa + P_ase[k] + P_ase_0)
     return OSNR, P_nli, P_ase
 
 

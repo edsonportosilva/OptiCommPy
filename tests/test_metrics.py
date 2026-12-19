@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from optic.comm.metrics import (
+    GN_Model_NyquistWDM,
     GNmodel_OSNR,
     Qfunc,
     calcEVM,
@@ -301,6 +302,27 @@ class TestOSNR:
         OSNR, _, _ = GNmodel_OSNR(32e9, 11, 37.5e9, np.array([-20.0]), param)
         expected = calcLinOSNR(10, -20, 0.2, 80, np.inf)[-1]
         assert 10 * np.log10(OSNR[0]) == pytest.approx(expected, abs=0.01)
+
+    @pytest.mark.parametrize(
+        "Ns, Ptx, expected",
+        [(1, 0, -35.97), (5, 0, -28.37), (10, 0, -25.06), (5, 2, -22.37)],
+    )
+    def test_gn_model_matches_the_split_step_simulation(self, Ns, Ptx, expected):
+        # expected: NLI power [dBm] in 12.5 GHz of the central channel, obtained
+        # with the GPU manakovSSF for 5 channels with Gaussian symbols and
+        # rectangular spectrum, ideal amplification, EDC and matched filtering
+        P_nli = GN_Model_NyquistWDM(
+            32e9, 5, 37.5e9, 0.2, 1.3, 80, Ns, Ptx, 16, 12.5e9, 193.1e12
+        )
+        assert 10 * np.log10(P_nli / 1e-3) == pytest.approx(expected, abs=0.4)
+
+    def test_gn_model_nli_limited_osnr_is_independent_of_the_output_loss(self):
+        param = parameters()
+        param.Ltotal, param.Lspan = 800, 80
+        Ptx = np.array([30.0])
+        ref = GNmodel_OSNR(32e9, 11, 37.5e9, Ptx, param)[0]
+        OSNR = GNmodel_OSNR(32e9, 11, 37.5e9, Ptx, param, lossOut=5)[0]
+        assert OSNR[0] == pytest.approx(ref[0], rel=1e-3)
 
     @pytest.mark.parametrize("OSNR", [15, 30])
     def test_calcOSNRfromPSD_recovers_the_osnr_of_a_flat_spectrum(self, OSNR):

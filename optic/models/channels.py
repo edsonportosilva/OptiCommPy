@@ -256,13 +256,17 @@ def ssfm(Ei, param=None):
     paramAmp.NF = NF
     paramAmp.Fc = Fc
     paramAmp.Fs = Fs
-    paramAmp.seed = seed
 
     # generate frequency axis
     Nfft = len(Ei)
     ω = 2 * np.pi * Fs * fftfreq(Nfft)
 
     Nspans = int(np.floor(Ltotal / Lspan))
+
+    # independent noise seeds for each span
+    if seed is not None:
+        seeds = np.random.SeedSequence(seed).generate_state(Nspans)
+
     Nsteps = int(np.floor(Lspan / hz))
 
     Ech = Ei.reshape(
@@ -272,7 +276,7 @@ def ssfm(Ei, param=None):
     # define linear operator
     linOperator = np.exp(-(α / 2) * (hz / 2) + 1j * (β2 / 2) * (ω**2) * (hz / 2))
 
-    for _ in tqdm(range(1, Nspans + 1), disable=not (prgsBar)):
+    for spanN in tqdm(range(1, Nspans + 1), disable=not (prgsBar)):
         Ech = fft(Ech)  # single-polarization field
 
         # fiber propagation step
@@ -291,6 +295,8 @@ def ssfm(Ei, param=None):
         # amplification step
         Ech = ifft(Ech)
         if amp == "edfa":
+            if seed is not None:
+                paramAmp.seed = seeds[spanN - 1]
             Ech = edfa(Ech, paramAmp)
         elif amp == "ideal":
             Ech = Ech * np.exp(α / 2 * Nsteps * hz)
@@ -444,13 +450,16 @@ def manakovSSF(Ei, param):
     paramAmp.NF = NF
     paramAmp.Fc = Fc
     paramAmp.Fs = Fs
-    paramAmp.seed = seed
 
     # generate frequency axis
     Nfft = len(Ei)
     ω = 2 * np.pi * Fs * fftfreq(Nfft)
 
     Nspans = int(np.floor(Ltotal / Lspan))
+
+    # independent noise seeds for each span and polarization
+    if seed is not None:
+        seeds = np.random.SeedSequence(seed).generate_state(2 * Nspans)
 
     Ech_x = Ei[:, 0::2].T
     Ech_y = Ei[:, 1::2].T
@@ -532,7 +541,11 @@ def manakovSSF(Ei, param):
             z_current += hz_  # update propagated distance
         # amplification step
         if amp == "edfa":
+            if seed is not None:
+                paramAmp.seed = seeds[2 * spanN - 2]
             Ech_x = edfa(Ech_x, paramAmp)
+            if seed is not None:
+                paramAmp.seed = seeds[2 * spanN - 1]
             Ech_y = edfa(Ech_y, paramAmp)
         elif amp == "ideal":
             Ech_x = Ech_x * np.exp(α / 2 * Lspan)

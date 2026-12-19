@@ -11,6 +11,7 @@ from optic.dsp.core import signalPower
 from optic.models.raman import (
     calcRamanPumpPower,
     calcStepAttenuation,
+    calcStepNoise,
     ramanPowerProfile,
 )
 from optic.utils import parameters
@@ -55,6 +56,32 @@ class TestRamanPowerProfile:
 
         assert calcStepAttenuation(10.3, 10.0, z, -0.2 * z) == pytest.approx(0.2)
 
+    @pytest.mark.parametrize("config", ["backward", "forward"])
+    @pytest.mark.parametrize("hz", [0.17, 2.3])
+    def test_step_noise_accumulates_to_the_noise_profile(self, config, hz):
+        # regression test: the noise must be propagated with the net gain of
+        # each step, including the Raman gain
+        param = ramanParams(config)
+        param.totalPumpPower = calcRamanPumpPower(14, param)
+        Pz, Nase, zValues = ramanPowerProfile(param)
+
+        N = 0
+        z = np.append(np.arange(0, 80, hz), 80.0)
+        for zCurrent, zNext in zip(z[:-1], z[1:]):
+            α = calcStepAttenuation(zNext, zCurrent, zValues, Pz) / 4.342944819
+            N = N * np.exp(-α * (zNext - zCurrent))
+            N += calcStepNoise(zNext, zCurrent, zValues, Nase, α)
+
+        assert N == pytest.approx(Nase[-1], rel=0.01)
+
+    def test_noise_profile_converges_with_the_step_size(self):
+        param = ramanParams()
+        param.totalPumpPower = calcRamanPumpPower(14, param)
+        coarse = ramanPowerProfile(param)[1][-1]
+        param.step = 0.05
+
+        assert coarse == pytest.approx(ramanPowerProfile(param)[1][-1], rel=0.005)
+
 
 class TestGPUChannel:
     @staticmethod
@@ -97,3 +124,37 @@ class TestGPUChannel:
         Eo = manakovSSFwRaman(Ei, param)
 
         assert signalPower(Eo) == pytest.approx(signalPower(Ei), rel=0.05)
+
+    def test_raman_noise_matches_the_model_and_depends_on_the_seed(self):
+        pytest.importorskip("cupy", reason="CuPy is not installed")
+        from optic.models.modelsGPU import manakovSSFwRaman
+
+        Ei = np.full((2**15, 2), 1e-12, dtype=complex)
+        param = self.channel()
+        param.Ltotal, param.amp, param.ramanGain = 80, None, 14
+        Eo = manakovSSFwRaman(Ei, param)
+
+        paramRaman = ramanParams()
+        paramRaman.totalPumpPower = calcRamanPumpPower(14, paramRaman)
+        Nase = ramanPowerProfile(paramRaman)[1][-1]
+
+        assert signalPower(Eo) / 2 == pytest.approx(Nase * param.Fs, rel=0.03)
+        assert np.array_equal(Eo, manakovSSFwRaman(Ei, param))
+        param.seed = 2
+        assert not np.allclose(Eo, manakovSSFwRaman(Ei, param), atol=0)
+
+    def test_seeded_noise_is_independent_between_polarizations_and_spans(self):
+        pytest.importorskip("cupy", reason="CuPy is not installed")
+        from optic.models.modelsGPU import manakovSSF
+
+        Ei = np.full((2**15, 2), 1e-12, dtype=complex)
+        param = self.channel()
+        param.Ltotal, param.saveSpanN = 800, [1, 10]
+        Eo = manakovSSF(Ei, param)
+        x, y = Eo[:, 0], Eo[:, 1]
+        corr = np.abs(np.vdot(x, y)) / (np.linalg.norm(x) * np.linalg.norm(y))
+
+        assert corr < 0.05
+        assert signalPower(Eo[:, 2:]) / signalPower(Eo[:, :2]) == pytest.approx(
+            10, rel=0.05
+        )

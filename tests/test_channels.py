@@ -15,7 +15,7 @@ from optic.dsp.core import (
     upsample,
 )
 from optic.dsp.equalization import edc
-from optic.models.channels import awgn, linearFiberChannel, ssfm
+from optic.models.channels import awgn, linearFiberChannel, manakovSSF, ssfm
 from optic.utils import parameters
 
 
@@ -221,4 +221,41 @@ class TestSSFM:
 
         assert signalPower(ssfm(sig, param)) == pytest.approx(
             signalPower(sig), rel=1e-9
+        )
+
+
+def noiseOnlyLink(channel, nSpans, nModes):
+    param = parameters()
+    param.Lspan, param.Ltotal = 80, 80 * nSpans
+    param.gamma, param.hz = 0, 40
+    param.Fs = 64e9
+    param.nlprMethod, param.prgsBar = False, False
+    param.saveSpanN = [nSpans]
+    param.seed = 1
+
+    # negligible input, only the ASE noise of the EDFAs is left
+    Ei = np.full((2**14, nModes), 1e-12, dtype=complex)
+
+    return channel(Ei if nModes > 1 else Ei[:, 0], param)
+
+
+class TestSeededAmplifierNoise:
+    # regression tests: the same noise realization used to be added to both
+    # polarizations and to all spans when a seed was given
+    @pytest.mark.parametrize("channel, nModes", [(ssfm, 1), (manakovSSF, 2)])
+    def test_noise_power_grows_linearly_with_the_number_of_spans(self, channel, nModes):
+        ratio = signalPower(noiseOnlyLink(channel, 10, nModes)) / signalPower(
+            noiseOnlyLink(channel, 1, nModes)
+        )
+        assert ratio == pytest.approx(10, rel=0.05)
+
+    def test_noise_is_independent_between_polarizations(self):
+        x, y = noiseOnlyLink(manakovSSF, 1, 2).T
+        corr = np.abs(np.vdot(x, y)) / (np.linalg.norm(x) * np.linalg.norm(y))
+        assert corr < 0.05
+
+    @pytest.mark.parametrize("channel, nModes", [(ssfm, 1), (manakovSSF, 2)])
+    def test_is_reproducible_with_a_fixed_seed(self, channel, nModes):
+        assert np.array_equal(
+            noiseOnlyLink(channel, 3, nModes), noiseOnlyLink(channel, 3, nModes)
         )

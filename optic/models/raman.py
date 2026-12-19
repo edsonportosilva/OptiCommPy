@@ -156,7 +156,12 @@ def ramanPowerProfile(param):
 
         # Calculate ASE noise power  ([1] Eq. (2.2.5))
         Nase[i] = (
-            nsp * const.h * Fc * gr * Gz[i] * trapezoid(Pp[0:i] / Gz[0:i], dx=step)
+            nsp
+            * const.h
+            * Fc
+            * gr
+            * Gz[i]
+            * trapezoid(Pp[: i + 1] / Gz[: i + 1], dx=step)
         )
 
     # Compute signal power profile along the fiber ([1] Eq. (2.1.14))
@@ -271,7 +276,7 @@ def calcStepAttenuation(zNext, zCurrent, zValues, Pz_dBm):
 
 
 @njit
-def calcStepNoise(zNext, zCurrent, zValues, Nase, alphaSignal):
+def calcStepNoise(zNext, zCurrent, zValues, Nase, alphaStep):
     """
     This function calculates the noise power to be added between
     two points in the fiber.
@@ -286,18 +291,25 @@ def calcStepNoise(zNext, zCurrent, zValues, Nase, alphaSignal):
         Fiber length (km)
     Nase : numpy array
         ASE noise power (W/Hz)
-    alphaSignal : float
-        Signal attenuation coefficient (dB/km)
+    alphaStep : float
+        Net attenuation coefficient of the step (1/km), i.e. fiber loss minus
+        Raman gain. It is negative if the signal is amplified in the step.
 
     Returns
     -------
     deltaNase : float
         Noise power to be added between zCurrent and zNext (W/Hz)
+
+    Notes
+    -----
+    The noise already present at zCurrent experiences the same net gain as the
+    signal, so only the remaining noise has to be added at zNext.
     """
     step = zNext - zCurrent
     nNext = np.interp(zNext, zValues, Nase)
     nCurrent = np.interp(zCurrent, zValues, Nase)
 
-    deltaNase = nNext - nCurrent * np.exp(-alphaSignal * step)
+    deltaNase = nNext - nCurrent * np.exp(-alphaStep * step)
 
-    return deltaNase
+    # avoid negative values due to the interpolation of the noise profile
+    return max(deltaNase, 0.0)

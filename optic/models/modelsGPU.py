@@ -436,7 +436,11 @@ def manakovSSF(Ei, param):
     paramAmp.Fc = Fc
     paramAmp.Fs = Fs
     paramAmp.prec = prec
-    paramAmp.seed = seed
+
+    # the generator is seeded only once, so that the noise added to each
+    # polarization and span is independent
+    if seed is not None:
+        cp.random.seed(seed)
 
     c_kms = cp.asarray(c_kms, dtype=prec)  # speed of light (vacuum) in km/s
     λ = cp.asarray(λ, dtype=prec)
@@ -533,8 +537,6 @@ def manakovSSF(Ei, param):
 
         # amplification step
         if amp == "edfa":
-            if seed is not None:
-                paramAmp.seed = seed + spanN  # change seed for each span
             Ech_x = Ech_x * cp.exp(-α_extra / 4)
             Ech_y = Ech_y * cp.exp(-α_extra / 4)
             Ech_x = edfa(Ech_x, paramAmp)
@@ -1007,6 +1009,11 @@ def manakovSSFwRaman(Ei, param):
     paramEDFA.Fs = Fs
     paramEDFA.prec = prec
 
+    # the generator is seeded only once, so that the noise added to each
+    # polarization and span is independent
+    if seed is not None:
+        cp.random.seed(seed)
+
     # Raman parameters
     paramRaman = parameters()
     paramRaman.L = Lspan
@@ -1124,16 +1131,15 @@ def manakovSSFwRaman(Ei, param):
                 cp.asnumpy(z_current),
                 zSpan,
                 Nase,
-                alphaSignal_lin,
+                α,
             )
-            Ech_x = ramanASEnoise(Ech_x, deltaNoise, Fs)
-            Ech_y = ramanASEnoise(Ech_y, deltaNoise, Fs)
+            Ech_x = ramanASEnoise(Ech_x, deltaNoise, Fs, prec=prec)
+            Ech_y = ramanASEnoise(Ech_y, deltaNoise, Fs, prec=prec)
 
             z_current += hz_  # update propagated distance
 
         # amplification step
         if amp == "edfa":
-            paramEDFA.seed = seed + spanN if seed is not None else None
             Ech_x = Ech_x * cp.exp(-α_extra / 4)
             Ech_y = Ech_y * cp.exp(-α_extra / 4)
             Ech_x = edfa(Ech_x, paramEDFA)

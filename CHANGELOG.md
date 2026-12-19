@@ -17,7 +17,8 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
-- Exponent of the number of channels in the coherence factor of `GN_Model_NyquistWDM`.
+- **Amplifier noise:** with a fixed `seed`, `manakovSSF` (CPU and GPU) added the same ASE noise to both polarizations, and the CPU `ssfm` and `manakovSSF` repeated it in all spans. The noise is now independent, so seeded results differ from previous versions.
+- `GN_Model_NyquistWDM`: attenuation and dispersion coefficients and exponent of the number of channels in the coherence factor. The empirical factor of two was removed; the model now agrees with split-step simulations within 0.4 dB (the NLI power was underestimated by about 2 dB).
 - `Qfunc` is computed with `erfc`, so it no longer returns zero for arguments above about 8.3.
 - `lowPassFIR` raises `ValueError` for an unknown `typeF` instead of failing with an undefined variable.
 
