@@ -46,6 +46,7 @@ import numpy as np
 from numba import njit, prange
 from scipy import signal
 from scipy.fftpack import fft, fftfreq, fftshift, ifft
+from scipy.optimize import linear_sum_assignment
 
 from optic.utils import parameters
 
@@ -817,6 +818,15 @@ def symbolSync(rx, tx, SpS, mode="amp"):
     tx : np.array
         Transmitted sequence synchronized to rx.
 
+    Notes
+    -----
+    Each received mode is associated with the transmitted sequence (and delay) it is
+    most correlated with. Under strong mode mixing, two received modes may be dominated
+    by the same transmitted tributary. In that case, the reference sequences are
+    reassigned such that each received mode gets a distinct tributary, as required by
+    data-aided MIMO equalization. Tributaries carrying delayed copies of the same symbol
+    sequence are distinguished by their delays.
+
     """
     try:
         rx.shape[1]
@@ -850,85 +860,146 @@ def symbolSync(rx, tx, SpS, mode="amp"):
     return tx
 
 
-def _symbolSyncParams(rx, tx, mode="amp"):
+def _symbolSyncParams(rx, tx, mode="amp", guard=2):
     """
     Estimate the operations that synchronize tx to rx (both 2D, at the same rate).
 
     Returns the mode permutation `swap` (output mode k is taken from tx mode
     swap[k]), the rotation `rot[k]` and the conjugation flag `conj[k]` applied to
     each output mode, and the circular delay `delay[k]` (samples) to be removed.
+    Delays differing by up to `guard` samples are assumed to belong to the same
+    transmitted tributary (see :func:`_assignTributaries`).
     """
     nModes = rx.shape[1]
-
-    delay = np.zeros(nModes)
-    rotOut = np.ones(nModes, dtype=complex)
-    conjOut = np.zeros(nModes, dtype=bool)
-
-    corrMatrix = np.zeros((nModes, nModes))
-    rot = np.ones((nModes, nModes), dtype=np.complex64)
+    rot = np.ones(nModes, dtype=complex)
+    conj = np.zeros(nModes, dtype=bool)
 
     if mode == "amp":
-        for n in range(nModes):
-            for m in range(nModes):
-                abs_tx = np.abs(tx[:, m])
-                abs_tx -= np.mean(abs_tx)
-
-                abs_rx = np.abs(rx[:, n])
-                abs_rx -= np.mean(abs_rx)
-                corrMatrix[m, n] = np.max(np.abs(signal.correlate(abs_tx, abs_rx)))
-
-        swap = np.argmax(corrMatrix, axis=0)
-
-        for k in range(nModes):
-            abs_tx = np.abs(tx[:, swap[k]])
-            abs_tx -= np.mean(abs_tx)
-            abs_rx = np.abs(rx[:, k])
-            abs_rx -= np.mean(abs_rx)
-            delay[k] = finddelay(abs_tx, abs_rx)
-
+        featRx = np.abs(rx) - np.mean(np.abs(rx), axis=0)
+        featTx = [np.abs(tx) - np.mean(np.abs(tx), axis=0)]
     elif mode == "real":
-        for n in range(nModes):
-            for m in range(nModes):
-                crr = signal.correlate(np.real(tx[:, m]), np.real(rx[:, n]))
-                cir = signal.correlate(np.imag(tx[:, m]), np.real(rx[:, n]))
+        featRx = np.real(rx)
+        featTx = [np.real(tx), np.imag(tx)]
+    else:
+        raise ValueError("Synchronization mode should be 'amp' or 'real'.")
 
-                crr_peak = crr[np.argmax(np.abs(crr))]
-                cir_peak = cir[np.argmax(np.abs(cir))]
+    # find the transmitted sequence and the time delay associated to each received mode
+    swap, delay = _assignTributaries(featRx, featTx, guard)
 
-                crr_peak_abs = np.abs(crr_peak)
-                cir_peak_abs = np.abs(cir_peak)
-
-                corrMatrix[m, n] = np.max([crr_peak_abs, cir_peak_abs])
-
-                # handle pi/2 rotations
-                if crr_peak_abs > cir_peak_abs:
-                    if crr_peak > 0:
-                        rot[m, n] = 1
-                    else:
-                        rot[m, n] = -1
-                else:
-                    if cir_peak > 0:
-                        rot[m, n] = -1j
-                    else:
-                        rot[m, n] = 1j
-
-        swap = np.argmax(corrMatrix, axis=0)
-
+    if mode == "real":
         for k in range(nModes):
-            # apply rotation
-            rotOut[k] = rot[k, swap[k]]
-            txk = rotOut[k] * tx[:, swap[k]]
+            txk = tx[:, swap[k]]
+            indLag = delay[k] + rx.shape[0] - 1
 
-            # calculate delay
-            delay[k] = finddelay(np.real(txk), np.real(rx[:, k]))
+            # handle pi/2 rotations
+            crr = signal.correlate(np.real(txk), np.real(rx[:, k]))[indLag]
+            cir = signal.correlate(np.imag(txk), np.real(rx[:, k]))[indLag]
+
+            if np.abs(crr) >= np.abs(cir):
+                rot[k] = 1 if crr > 0 else -1
+            else:
+                rot[k] = -1j if cir > 0 else 1j
 
             # check if conjugation is needed
-            cii = signal.correlate(np.imag(txk), np.imag(rx[:, k]))
-            cii_peak = cii[np.argmax(np.abs(cii))]
+            cii = signal.correlate(np.imag(rot[k] * txk), np.imag(rx[:, k]))[indLag]
+            conj[k] = cii < 0
 
-            conjOut[k] = cii_peak < 0
+    return swap, rot, conj, delay
 
-    return swap, rotOut, conjOut, delay
+
+def _assignTributaries(featRx, featTx, guard=2):
+    """
+    Associate each received mode with a transmitted sequence and a time delay.
+
+    Parameters
+    ----------
+    featRx : np.array
+        Real-valued features of the received modes, one per column.
+    featTx : list of np.array
+        Real-valued features of the transmitted modes, one per column. The correlation
+        between two modes is the largest one among the features in the list.
+    guard : int, optional
+        Delays differing by up to `guard` samples are assumed to belong to the same tributary.
+
+    Returns
+    -------
+    swap : np.array
+        Index of the transmitted mode associated to each received mode.
+    delay : np.array
+        Delay between transmitted and received modes, in samples.
+    """
+    nRx, nTx = featRx.shape[1], featTx[0].shape[1]
+    Lrx, Ltx = featRx.shape[0], featTx[0].shape[0]
+
+    def xcorr(x, y):
+        return np.max([np.abs(signal.correlate(f, y)) for f in x], axis=0)
+
+    # corr[n, m, :]: correlation between received mode n and transmitted mode m
+    corr = np.array(
+        [
+            [xcorr([f[:, m] for f in featTx], featRx[:, n]) for m in range(nTx)]
+            for n in range(nRx)
+        ]
+    )
+    energy = np.sqrt(np.sum(featRx**2, axis=0))
+    corr /= np.where(energy > 0, energy, 1)[:, None, None]
+    lags = np.arange(corr.shape[-1]) - (Lrx - 1)
+
+    best = [np.unravel_index(np.argmax(corr[n]), corr[n].shape) for n in range(nRx)]
+    swap = np.array([m for m, _ in best])
+    delay = np.array([lags[ind] for _, ind in best])
+
+    if nRx == 1:
+        return swap, delay
+
+    specTx = [np.fft.fft(f, axis=0) for f in featTx]
+    normTx = np.sqrt(np.sum(featTx[0] ** 2, axis=0))
+
+    def sameTributary(i, lag):
+        # entries of corr[n] corresponding to the sequence i delayed by lag. Copies of
+        # it are searched in all the transmitted modes and, since the reference may be
+        # periodic or oversampled, in all delays, with the circular cross-correlation
+        mask = np.zeros(corr.shape[1:], dtype=bool)
+        for m in range(nTx):
+            cmi = np.max(
+                [np.abs(np.fft.ifft(X[:, m] * specTx[0][:, i].conj())) for X in specTx],
+                axis=0,
+            )
+            same = cmi > 0.5 * normTx[m] * normTx[i]
+            near = same.copy()
+            for d in range(1, guard + 1):
+                near |= np.roll(same, d) | np.roll(same, -d)
+            mask[m] = near[np.mod(lags - lag, Ltx)]
+        return mask
+
+    masks = [sameTributary(m, lags[ind]) for m, ind in best]
+    if not any(masks[k][best[n]] for n in range(nRx) for k in range(n)):
+        return swap, delay
+
+    # at least two received modes are dominated by the same tributary: search for
+    # nRx distinct tributaries, from the strongest to the weakest
+    noiseLevel = 6 * np.sqrt(np.mean(corr**2))
+    available = np.ones(corr.shape[1:], dtype=bool)
+    peaks = np.max(corr, axis=0)
+    masks = []
+    for _ in range(nRx):
+        m, ind = np.unravel_index(np.argmax(peaks * available), peaks.shape)
+        if not available[m, ind] or peaks[m, ind] < noiseLevel:
+            logg.warning(
+                "symbolSync: different received modes were synchronized to the same transmitted tributary."
+            )
+            return swap, delay
+        masks.append(sameTributary(m, lags[ind]) & available)
+        available &= ~masks[-1]
+
+    # one-to-one assignment maximizing the total correlation
+    gain = np.array([[np.max(corr[n] * mask) for mask in masks] for n in range(nRx)])
+    _, assigned = linear_sum_assignment(gain, maximize=True)
+    for n, k in enumerate(assigned):
+        m, ind = np.unravel_index(np.argmax(corr[n] * masks[k]), corr[n].shape)
+        swap[n], delay[n] = m, lags[ind]
+
+    return swap, delay
 
 
 def _applySymbolSync(tx, swap, rot, conj, delay):
@@ -976,7 +1047,7 @@ def finddelay(x, y):
     the sequences.
     """
     xcorr = np.abs(signal.correlate(x, y))
-    delay = np.argmax(xcorr) - x.shape[0] + 1
+    delay = np.argmax(xcorr) - y.shape[0] + 1
 
     return delay
 

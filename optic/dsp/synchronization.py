@@ -24,7 +24,6 @@ from optic.dsp.core import (
     pnorm,
     pulseShape,
     resample,
-    symbolSync,
     upsample,
 )
 from optic.dsp.estimation import estimateIQSkewRef
@@ -159,17 +158,18 @@ def syncDataSequences(rx, tx, param):
         rx = np.pad(rx, ((0, padL), (0, 0)))
 
     # synchronize signals
+    guard = int(np.ceil(2 * SpS))  # two symbol periods, in samples
     if reference == "symbols":
         # estimate the synchronization with the pulse-shaped waveform (correlating
         # with the upsampled symbols is ambiguous by one sample), and apply the same
         # operations to the upsampled symbols and to the waveform
         txWave_ = np.tile(txWave, (int(repeats), 1))
-        syncOps = _symbolSyncParams(rx, txWave_, mode=syncMode)
+        syncOps = _symbolSyncParams(rx, txWave_, mode=syncMode, guard=guard)
         tx_ = _applySymbolSync(tx_, *syncOps)[0 : rx.shape[0] - padL, :]
         txWave_ = _applySymbolSync(txWave_, *syncOps)[0 : rx.shape[0] - padL, :]
     else:
-        tx_ = symbolSync(rx, tx_, 1, mode=syncMode)
-        tx_ = tx_[0 : rx.shape[0] - padL, :]
+        syncOps = _symbolSyncParams(rx, tx_, mode=syncMode, guard=guard)
+        tx_ = _applySymbolSync(tx_, *syncOps)[0 : rx.shape[0] - padL, :]
 
     if reference == "symbols":
         nSymb = int(np.ceil(tx_.shape[0] // SpS) + 1)

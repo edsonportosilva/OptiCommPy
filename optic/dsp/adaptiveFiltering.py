@@ -41,6 +41,7 @@ def coreAdaptEqBlockTD(
     constSymb,
     prec,
     blockLen=1,
+    px=None,
 ):
     """
     Adaptive equalizer core processing function (block-wise, time-domain).
@@ -77,6 +78,8 @@ def coreAdaptEqBlockTD(
         Precision of the computations.
     blockLen : int
         Length of the processing block.
+    px : np.array, optional
+        Probability mass function of the constellation symbols (uniform if None).
 
     Returns
     -------
@@ -109,12 +112,16 @@ def coreAdaptEqBlockTD(
 
     Sd = np.eye(nTaps, dtype=prec)
     aux = Sd.copy()
-    for _ in range(nTaps - 1):
+    for _ in range(nModes - 1):
         Sd = np.concatenate((Sd, aux))
 
     # Raios cma, rde
+    if px is None:
+        pmf = np.ones(len(constSymb)) / len(constSymb)
+    else:
+        pmf = px.astype(np.float64) / np.sum(px)
     Rcma = (
-        np.mean(np.abs(constSymb) ** 4) / np.mean(np.abs(constSymb) ** 2)
+        np.sum(pmf * np.abs(constSymb) ** 4) / np.sum(pmf * np.abs(constSymb) ** 2)
     ) * np.ones((1, nModes)).astype(prec)
     Rrde = np.unique(np.abs(constSymb)).astype(prec)
 
@@ -259,6 +266,9 @@ def nlmsUpBlock(sigInBlock, symbRefBlock, outEqBlock, mu, H, H_, nModes, runWL, 
 
         # normalização NLMS amostra a amostra (igual à versão original)
         normPerSample = np.sum(np.abs(inBlockN) ** 2, axis=1)  # (Lb,)
+        for k in range(Lb):
+            if normPerSample[k] == 0:  # no input energy: null update
+                normPerSample[k] = 1
         inAdaptNorm = (inBlockN.T / normPerSample).T.astype(prec)  # (Lb, nTaps)
 
         grad = err.T.astype(prec) @ inAdaptNorm.conjugate()  # (nModes, nTaps)
@@ -1268,6 +1278,7 @@ def coreAdaptEqBlockFD(
     constSymb,
     prec,
     Nfft,
+    px=None,
 ):
     """
     Adaptive equalizer core processing function (block-wise, frequency-domain)
@@ -1308,6 +1319,8 @@ def coreAdaptEqBlockFD(
         efficiency. Larger `Nfft` amortizes the FFT cost over more valid
         output samples per block, at the cost of a longer coefficient
         "freeze" interval (see Notes).
+    px : np.array, optional
+        Probability mass function of the constellation symbols (uniform if None).
  
     Returns
     -------
@@ -1395,12 +1408,16 @@ def coreAdaptEqBlockFD(
     # RLS inverse-correlation matrix, one nTaps x nTaps identity block per
     # input mode (see rlsUpBlock/ddrlsUpBlock); vectorized with np.tile
     # instead of a concatenation loop.
-    Sd = np.tile(np.eye(nTaps, dtype=prec), (nTaps, 1))
+    Sd = np.tile(np.eye(nTaps, dtype=prec), (nModes, 1))
  
     # CMA / RDE targets: the Godard radius, and the set of constellation
     # amplitudes ("rings") used as decision radii.
+    if px is None:
+        pmf = np.ones(len(constSymb)) / len(constSymb)
+    else:
+        pmf = px.astype(np.float64) / np.sum(px)
     Rcma = (
-        np.mean(np.abs(constSymb) ** 4) / np.mean(np.abs(constSymb) ** 2)
+        np.sum(pmf * np.abs(constSymb) ** 4) / np.sum(pmf * np.abs(constSymb) ** 2)
     ) * np.ones((1, nModes)).astype(prec)
     Rrde = np.unique(np.abs(constSymb)).astype(prec)
  
@@ -1509,10 +1526,14 @@ def coreAdaptEqBlockFD(
                 # normalized error can't be shared across N. A sliding-window
                 # sum of |x|^2 via cumsum avoids rebuilding sigInBlock.
                 power = np.abs(xWin) ** 2  # (Nfft, nModes)
-                cumPower = np.vstack([np.zeros(nModes), np.cumsum(power, axis=0)])
+                cumPower = np.vstack([np.zeros(nModes), np.cumsum(power, axis=0, dtype=np.float64)])
                 k = np.arange(LbCur)
                 normPerSample = cumPower[k * SpS + nTaps, :] - cumPower[k * SpS, :]
                 # (LbCur, nModes) -> one norm curve per input mode N
+
+                # no input energy (up to the cumsum rounding errors): null update
+                minNorm = 1e-9 * cumPower[-1, :]
+                normPerSample = np.where(normPerSample > minNorm, normPerSample, np.inf)
  
                 for N in range(nModes):
                     En = np.zeros((nModes, Nfft), dtype=prec)

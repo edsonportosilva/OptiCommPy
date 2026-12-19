@@ -21,6 +21,7 @@ import numpy as np
 import scipy.constants as const
 from numba import njit
 from numpy.fft import fft, fftfreq, ifft
+from scipy.optimize import linear_sum_assignment
 from tqdm.auto import tqdm
 
 from optic.comm.modulation import grayMapping
@@ -163,7 +164,9 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
     sigIn : np.array
         Input signal array.
     symbRef : np.array, optional
-        Reference symbol sequence synchronized to sigIn.
+        Reference symbol sequence synchronized to sigIn. Required by the data-aided
+        algorithms ('nlms', 'da-rde' and 'rls'). It should have the same average power of
+        the normalized reference constellation (i.e. unitary).
     param : optic.utils.parameters object, optional
         Parameter object containing the following attributes:
 
@@ -172,7 +175,7 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
         - param.mu : float or list of floats, step size parameter(s) [default: [1e-3]]
         - param.lambdaRLS : float, RLS forgetting factor [default: 0.99]
         - param.SpS : int, samples per symbol [default: 2]
-        - param.H : np.array, coefficient matrix [default: []]
+        - param.H : np.array, initial coefficient matrix [default: central spike initialization]
         - param.L : int or list of ints, length of the output of the training section [default: []]
         - param.Hiter : list, history of coefficient matrices [default: []]
         - param.storeCoeff : bool, flag indicating whether to store coefficient matrices [default: False]
@@ -201,6 +204,15 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
     Notes
     -----
     Algorithms available: 'cma', 'rde', 'nlms', 'dd-lms', 'da-rde', 'rls', 'dd-rls', 'static'.
+
+    Although data-aided, the cost function of 'da-rde' depends only on the squared modulus of
+    the equalizer output. Therefore, as in 'cma' and 'rde', it is not convex, and the algorithm
+    may be trapped in a local minimum if the output of a given mode is initially dominated by a
+    tributary different from the one in the corresponding column of symbRef. To avoid that, if
+    param.H is not provided and the first stage is 'da-rde', the modes are permuted in the
+    initialization of the filters according to the correlation between sigIn and symbRef.
+
+    The widely-linear mode (param.runWL) is not implemented for 'rls' and 'dd-rls'.
 
     References
     ----------
@@ -240,6 +252,19 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
     Nfft = getattr(param, "Nfft", 128)
     blockSize = getattr(param, "blockSize", 1)
 
+    # single-stage parameters may be passed as scalars
+    alg = [alg] if isinstance(alg, str) else list(alg)
+    L = [L] if np.ndim(L) == 0 else list(L)
+    mu = np.full(len(alg), mu) if np.ndim(mu) == 0 else mu
+
+    if domain not in ("time", "freq"):
+        raise ValueError("param.domain should be 'time' or 'freq'.")
+
+    if symbRef is None or not len(symbRef):
+        dataAided = [a for a in alg if a in ("nlms", "da-rde", "rls")]
+        if dataAided:
+            raise ValueError(f"symbRef is required by the algorithm(s) {dataAided}.")
+
     # We want all the signal sequences to be disposed in columns:
     if not len(symbRef):
         symbRef = sigIn.copy()
@@ -263,9 +288,8 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
     lambdaRLS = np.array([lambdaRLS]).astype(prec)[0]
 
     Lpad = int(np.floor(nTaps / 2))
-    zeroPad = np.zeros((Lpad, nModes), dtype=prec)
-    sigIn = np.concatenate(
-        (zeroPad, sigIn, zeroPad)
+    sigIn = np.pad(
+        sigIn, ((Lpad, nTaps - 1 - Lpad), (0, 0))
     )  # pad start and end of the signal with zeros
 
     # Defining training parameters:
@@ -283,169 +307,66 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
         L = [
             totalNumSymb
         ]  # Length of the output (1 sample/symbol) of the training section
-    if not H:  # if H is not defined
-        if domain in ["time"]:
-            H = np.zeros((nModes**2, nTaps), dtype=prec)
-            for initH in range(nModes):  # initialize filters' taps
-                H[initH + initH * nModes, int(np.floor(H.shape[1] / 2))] = (
-                    1 + 1j * 0  # Central spike initialization
-                )
-        elif domain in ["freq"]:
-            H = np.zeros((nModes**2, nTaps), dtype=prec)
-
-            for initH in range(nModes):  # initialize filters' taps
-                H[initH + initH * nModes, int(np.floor(H.shape[1] / 2))] = (
-                    1 + 1j * 0  # Central spike initialization
-                )
-            # H = fft(H, n=Nfft, axis=1)  # FFT of the filters' taps
-    if not H_:  # if H_ is not defined
+    if len(L) < len(alg) or len(mu) < len(alg):
+        raise ValueError("param.L and param.mu should have one value per algorithm.")
+    if H is None or len(H) == 0:  # if H is not defined
+        H = np.zeros((nModes**2, nTaps), dtype=prec)
+        outMode = np.arange(nModes)
+        if alg[0] == "da-rde":
+            outMode = _matchModes(sigIn, symbRef[: L[0], :], SpS, nTaps)
+        for inMode in range(nModes):  # central spike initialization
+            H[outMode[inMode] + inMode * nModes, nTaps // 2] = 1
+    if H_ is None or len(H_) == 0:  # if H_ is not defined
         H_ = np.zeros((nModes**2, nTaps), dtype=prec)
+
+    if any(a in ("nlms", "da-rde", "rls") for a in alg):
+        refPower = np.mean(np.abs(symbRef) ** 2, axis=0)
+        if np.any(np.abs(refPower - 1) > 0.1):
+            logg.warning(
+                "The average power of symbRef differs from the one of the reference constellation (unitary)."
+            )
+    if runWL and any(a in ("rls", "dd-rls") for a in alg):
+        logg.warning("Widely-linear mode is not implemented for 'rls' and 'dd-rls'.")
 
     logg.info(f"Running adaptive equalizer...")
     # Equalizer training:
-    if type(alg) == list:
-        sigOut = np.zeros((totalNumSymb, sigIn.shape[1]), dtype=prec)
-        errSq = np.zeros((totalNumSymb, sigIn.shape[1]), dtype=prec).T
+    sigOut = np.zeros((totalNumSymb, nModes), dtype=prec)
+    errSq = np.zeros((nModes, totalNumSymb))
 
-        nStart = 0
-        for indstage, runAlg in enumerate(alg):
-            logg.info(f"{runAlg} - training stage #%d", indstage)
-
-            nEnd = nStart + L[indstage]
-
-            if indstage == 0:
-                for indIter in tqdm(range(numIter), disable=not (prgsBar)):
-                    logg.info(
-                        f"{runAlg} pre-convergence training iteration #%d", indIter
-                    )
-                    if domain == "freq":
-                        sigOut[nStart:nEnd, :], H, H_, errSq[:, nStart:nEnd], Hiter = (
-                            coreAdaptEqBlockFD(
-                                sigIn[nStart * SpS : (nEnd + 2 * Lpad) * SpS, :],
-                                symbRef[nStart:nEnd, :],
-                                SpS,
-                                H,
-                                H_,
-                                L[indstage],
-                                mu[indstage],
-                                lambdaRLS,
-                                nTaps,
-                                storeCoeff,
-                                runWL,                                
-                                runAlg,
-                                constSymb,
-                                prec,
-                                Nfft,
-                            )
-                        )
-                    elif domain == "time":
-                        sigOut[nStart:nEnd, :], H, H_, errSq[:, nStart:nEnd], Hiter = (
-                            coreAdaptEqBlockTD(
-                                sigIn[nStart * SpS : (nEnd + 2 * Lpad) * SpS, :],
-                                symbRef[nStart:nEnd, :],
-                                SpS,
-                                H,
-                                H_,
-                                L[indstage],
-                                mu[indstage],
-                                lambdaRLS,
-                                nTaps,
-                                storeCoeff,
-                                runWL,
-                                runAlg,
-                                constSymb,
-                                prec,
-                                blockSize,
-                            )
-                        )
-                    logg.info(
-                        f"{runAlg} MSE = %.6f.", np.nanmean(errSq[:, nStart:nEnd]).real
-                    )
-            else:
-                if domain == "freq":
-                    sigOut[nStart:nEnd, :], H, H_, errSq[:, nStart:nEnd], Hiter = (
-                        coreAdaptEqBlockFD(
-                            sigIn[nStart * SpS : (nEnd + 2 * Lpad) * SpS, :],
-                            symbRef[nStart:nEnd, :],
-                            SpS,
-                            H,
-                            H_,
-                            L[indstage],
-                            mu[indstage],
-                            lambdaRLS,
-                            nTaps,                            
-                            storeCoeff,
-                            runWL,
-                            runAlg,
-                            constSymb,
-                            prec,
-                            Nfft,
-                        )
-                    )
-                elif domain == "time":
-                    sigOut[nStart:nEnd, :], H, H_, errSq[:, nStart:nEnd], Hiter = (
-                        coreAdaptEqBlockTD(
-                            sigIn[nStart * SpS : (nEnd + 2 * Lpad) * SpS, :],
-                            symbRef[nStart:nEnd, :],
-                            SpS,
-                            H,
-                            H_,
-                            L[indstage],
-                            mu[indstage],
-                            lambdaRLS,
-                            nTaps,
-                            storeCoeff,
-                            runWL,
-                            runAlg,
-                            constSymb,
-                            prec,
-                            blockSize,
-                        )
-                    )
-                logg.info(
-                        f"{runAlg} MSE = %.6f.", np.nanmean(errSq[:, nStart:nEnd]).real
-                    )
-            nStart = nEnd
+    if domain == "freq":
+        coreAdaptEq, blockParam = coreAdaptEqBlockFD, Nfft
     else:
-        for indIter in tqdm(range(numIter), disable=not (prgsBar)):
-            logg.info(f"{alg}training iteration #%d", indIter)
-            if domain == "freq":
-                sigOut, H, H_, errSq, Hiter = coreAdaptEqBlockFD(
-                    sigIn,
-                    symbRef,
-                    SpS,
-                    H,
-                    H_,
-                    L,
-                    mu,
-                    lambdaRLS,
-                    nTaps,                    
-                    storeCoeff,
-                    runWL,
-                    alg,
-                    constSymb,
-                    prec,
-                    Nfft,
-                )            
-            elif domain == "time":
-                sigOut, H, H_, errSq, Hiter = coreAdaptEqBlockTD(
-                    sigIn,
-                    symbRef,
-                    SpS,
-                    H,
-                    H_,
-                    L,
-                    mu,
-                    lambdaRLS,
-                    nTaps,
-                    storeCoeff,
-                    runWL,
-                    alg,
-                    constSymb,
-                    prec,
-                    blockSize,
-                )
-            logg.info(f"{alg}MSE = %.6f.", np.nanmean(errSq).real)
+        coreAdaptEq, blockParam = coreAdaptEqBlockTD, blockSize
+
+    nStart = 0
+    for indstage, runAlg in enumerate(alg):
+        logg.info(f"{runAlg} - training stage #%d", indstage)
+
+        nEnd = nStart + L[indstage]
+        nIter = numIter if indstage == 0 else 1  # pre-convergence only in the first stage
+
+        for indIter in tqdm(range(nIter), disable=not (prgsBar and indstage == 0)):
+            logg.info(f"{runAlg} training iteration #%d", indIter)
+            sigOut[nStart:nEnd, :], H, H_, errSq[:, nStart:nEnd], Hiter = coreAdaptEq(
+                sigIn[nStart * SpS : (nEnd + 2 * Lpad) * SpS, :],
+                symbRef[nStart:nEnd, :],
+                SpS,
+                H,
+                H_,
+                L[indstage],
+                mu[indstage],
+                lambdaRLS,
+                nTaps,
+                storeCoeff,
+                runWL,
+                runAlg,
+                constSymb,
+                prec,
+                blockParam,
+                px,
+            )
+            logg.info(f"{runAlg} MSE = %.6f.", np.nanmean(errSq[:, nStart:nEnd]))
+        nStart = nEnd
 
     if input1D:
         # If the input was 1D, return a 1D array
@@ -458,6 +379,52 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
             return sigOut, H, errSq, Hiter
     else:
         return sigOut
+
+
+def _matchModes(sigIn, symbRef, SpS, nTaps):
+    """
+    Match input modes and reference sequences by means of their power correlation.
+
+    Parameters
+    ----------
+    sigIn : np.array
+        Input signal, padded such that the filter window of the k-th symbol starts at k*SpS.
+    symbRef : np.array
+        Reference symbol sequence.
+    SpS : int
+        Samples per symbol.
+    nTaps : int
+        Number of filter taps.
+
+    Returns
+    -------
+    outMode : np.array
+        Reference (output) mode associated with each input mode.
+    """
+    nModes = sigIn.shape[1]
+    identity = np.arange(nModes)
+    L = min(symbRef.shape[0], (sigIn.shape[0] - nTaps) // SpS + 1)
+    if nModes == 1 or L < 2:
+        return identity
+
+    def standardize(x):
+        x = np.abs(x).astype(np.float64) ** 2
+        std = np.std(x, axis=0)
+        # constant modulus sequences carry no information
+        return (x - np.mean(x, axis=0)) * np.where(std > 1e-3, 1 / (std + 1e-12), 0)
+
+    ref = standardize(symbRef[:L, :])
+    corr = np.zeros((nModes, nModes))  # (input mode, reference mode)
+    scale = np.sqrt(np.mean(np.abs(sigIn) ** 2))
+    for t in range(nTaps):
+        x = standardize(sigIn[t : t + L * SpS : SpS, :][:L] / (scale + 1e-30))
+        corr = np.maximum(corr, np.abs(x.T @ ref) / L)
+
+    _, outMode = linear_sum_assignment(corr, maximize=True)
+
+    # keep the direct association unless there is clear evidence for a permutation
+    gain = corr[identity, outMode].sum() - corr[identity, identity].sum()
+    return outMode if gain > 6 / np.sqrt(L) else identity
 
 
 def manakovDBP(Ei, param):
