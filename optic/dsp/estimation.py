@@ -35,6 +35,43 @@ def _printIQParams(title, ampImb, phaseImb, timeSkew, Rs):
         )
 
 
+def _iqCovariance(x):
+    """Mean vector and covariance matrix of the I and Q components of x (1D)."""
+    iq = np.stack((x.real, x.imag)).astype(np.float64)
+    center = np.mean(iq, axis=1)
+    iq -= center[:, None]
+    return center, iq @ iq.T / iq.shape[1]
+
+
+def _iqEllipseFit(x):
+    """
+    Least-squares fit of an ellipse to the samples of x (1D) in the IQ plane.
+
+    Returns the center of the ellipse and a matrix proportional to the covariance of
+    the I and Q components of a signal uniformly distributed over it, i.e. the matrix R
+    in (v - center)^T R^-1 (v - center) = constant, with v = [I, Q]^T.
+    """
+    # normalize the samples to improve the conditioning of the problem
+    center, cov = _iqCovariance(x)
+    scale = np.sqrt(np.diag(cov))
+    if np.linalg.det(cov) <= 1e-9 * np.prod(scale**2):
+        return center, cov  # the samples are over a line: there is no ellipse to fit
+    u = (x.real - center[0]) / scale[0]
+    v = (x.imag - center[1]) / scale[1]
+
+    # conic: a*u^2 + b*u*v + c*v^2 + d*u + e*v = 1
+    basis = np.stack((u**2, u * v, v**2, u, v)).astype(np.float64)
+    a, b, c, d, e = np.linalg.lstsq(basis @ basis.T, np.sum(basis, axis=1), rcond=None)[0]
+
+    A = np.array([[a, b / 2], [b / 2, c]])
+    if a <= 0 or np.linalg.det(A) <= 0:
+        raise ValueError("The samples do not describe an ellipse in the IQ plane.")
+
+    R = np.linalg.inv(A)
+    center = center - 0.5 * scale * (R @ np.array([d, e]))
+    return center, R * np.outer(scale, scale)
+
+
 def estimateIQImbalanceWL(H, H_, param=None):
     r"""
     Estimate receiver IQ imbalance and IQ time skew from the taps of a trained widely-linear MIMO equalizer.

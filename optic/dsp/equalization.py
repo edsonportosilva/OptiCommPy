@@ -7,6 +7,7 @@ DSP algorithms for equalization (:mod:`optic.dsp.equalization`)
    :toctree: generated/
 
    edc                 -- Electronic chromatic dispersion compensation (EDC).
+   iqOrthogonalization -- Blind estimation and compensation of receiver IQ imbalance (GSOP, Löwdin and ellipse fitting).
    mimoAdaptEqualizer  -- General :math:`N \\times N` MIMO adaptive equalizer with several adaptive filtering algorithms available.
    manakovDBP          -- Manakov SSF digital backpropagation (DBP) algorithm.
    dfe                 -- Decision feedback adaptive equalizer (DFE) for SISO receivers.
@@ -35,6 +36,7 @@ from optic.dsp.adaptiveFiltering import (
     volterraCore,
 )
 from optic.dsp.core import anorm, blockwiseFFTConv, pnorm
+from optic.dsp.estimation import _iqCovariance, _iqEllipseFit, _zToIQParams
 from optic.models.channels import convergenceCondition, nlinPhaseRot
 
 # try:
@@ -153,6 +155,152 @@ def edc(sigIn, param):
         sigOut = sigOut.flatten()
 
     return sigOut
+
+
+def iqOrthogonalization(sigIn, param=None):
+    r"""
+    Estimate and compensate the receiver IQ imbalance of each mode by orthogonalization of its I and Q components.
+
+    Parameters
+    ----------
+    sigIn : np.array
+        Received complex-valued signal, with shape (nSamples,) or (nSamples, nModes),
+        taken at the output of the receiver front-end, *before* chromatic dispersion
+        compensation, equalization, frequency offset and phase compensation.
+    param : optic.utils.parameters object, optional
+        Parameter object containing the following attributes:
+
+        - param.alg : str, orthogonalization algorithm ('gsop', 'lowdin' or 'ellipse') [default: 'gsop']
+        - param.removeDC : bool, remove the DC component of I and Q [default: True]
+        - param.returnResults : bool, flag indicating whether to return the estimated parameters [default: False]
+
+    Returns
+    -------
+    sigOut : np.array
+        Signal with orthogonal I and Q components of the same power. The shape and the
+        average power of each mode (excluding the DC component, if removed) are preserved.
+    ampImb : np.array
+        Only if param.returnResults is True: amplitude imbalance of each mode [dB].
+    phaseImb : np.array
+        Only if param.returnResults is True: phase imbalance of each mode [rad].
+
+    Notes
+    -----
+    The estimated parameters follow the convention of :func:`optic.dsp.core.iqMixing`.
+    If the I and Q components of the ideal signal are uncorrelated and have the same
+    power, the ones of the received signal, :math:`r_I` and :math:`r_Q`, satisfy
+
+    .. math::
+        \frac{\sigma_Q}{\sigma_I} = \frac{1+\epsilon}{1-\epsilon}, \qquad
+        \rho = \frac{\mathbb{E}[r_I r_Q]}{\sigma_I\sigma_Q} = -\sin\phi, \tag{1}
+
+    where :math:`\epsilon` and :math:`\phi` are the amplitude and the phase imbalances,
+    and :math:`\sigma_I^2` and :math:`\sigma_Q^2` are the powers of :math:`r_I` and
+    :math:`r_Q`. The algorithms available are:
+
+    - 'gsop': Gram-Schmidt orthogonalization procedure [1]. The I component is taken as
+      reference and its projection is removed from the Q component,
+
+      .. math::
+          y_I = \frac{r_I}{\sigma_I}, \qquad
+          y_Q = \frac{1}{\sqrt{1-\rho^2}}\left(\frac{r_Q}{\sigma_Q} - \rho\frac{r_I}{\sigma_I}\right). \tag{2}
+
+    - 'lowdin': Löwdin symmetric orthogonalization [2],
+      :math:`\mathbf{y} = \mathbf{R}^{-1/2}\mathbf{r}`, where :math:`\mathbf{R}` is the
+      covariance matrix of :math:`\mathbf{r} = [r_I, r_Q]^T`. The output is the
+      orthogonal set closest to the input in the least-squares sense, so that the
+      quantization noise is evenly distributed between I and Q.
+
+    - 'ellipse': ellipse fitting [3]. The IQ imbalance transforms circles of the complex
+      plane into ellipses. The conic
+      :math:`a r_I^2 + b r_I r_Q + c r_Q^2 + d r_I + e r_Q = 1` is fitted to the samples
+      in the least-squares sense, its parameters replace the second-order statistics in
+      (1), and the ellipse is mapped back into a circle by means of (2).
+
+    The compensation is exact except for a constant phase rotation (of the order of
+    :math:`\phi/2`), which is removed by the carrier phase recovery.
+
+    The algorithms are blind and process each mode independently, requiring the ideal
+    signal to be circular. That is the case for QAM signals, or for any format in the
+    presence of enough phase rotation (frequency offset or phase noise). As opposed to
+    'gsop' and 'lowdin', 'ellipse' requires the samples to be spread over the IQ plane,
+    which is not the case, e.g., for QPSK at one sample per symbol with constant phase.
+
+    The time skew between I and Q is neither estimated nor compensated. If present, it
+    should be removed first (see :func:`optic.dsp.core.compensateIQSkew` and
+    :func:`optic.dsp.estimation.estimateIQSkewRef`).
+
+    References
+    ----------
+    [1] I. Fatadin, S. J. Savory, e D. Ives, “Compensation of quadrature imbalance in an optical QPSK coherent receiver”, IEEE Photonics Technology Letters, vol. 20, nº 20, p. 1733–1735, 2008.
+
+    [2] S. J. Savory, “Digital coherent optical receivers: Algorithms and subsystems”, IEEE Journal on Selected Topics in Quantum Electronics, vol. 16, nº 5, p. 1164–1179, set. 2010, doi: 10.1109/JSTQE.2010.2044751.
+
+    [3] A. Fitzgibbon, M. Pilu, e R. B. Fisher, “Direct least square fitting of ellipses”, IEEE Transactions on Pattern Analysis and Machine Intelligence, vol. 21, nº 5, p. 476–480, 1999.
+    """
+    if param is None:
+        param = []
+
+    # check input parameters
+    alg = getattr(param, "alg", "gsop")
+    removeDC = getattr(param, "removeDC", True)
+    returnResults = getattr(param, "returnResults", False)
+
+    if alg not in ("gsop", "lowdin", "ellipse"):
+        raise ValueError("param.alg should be 'gsop', 'lowdin' or 'ellipse'.")
+    if not np.iscomplexobj(sigIn):
+        raise ValueError("sigIn should be a complex-valued signal.")
+
+    input1D = sigIn.ndim == 1
+    if input1D:
+        sigIn = sigIn.reshape(-1, 1)
+    nModes = sigIn.shape[1]
+
+    sigOut = np.zeros(sigIn.shape, dtype=sigIn.dtype)
+    ampImb = np.zeros(nModes)
+    phaseImb = np.zeros(nModes)
+
+    for indMode in range(nModes):
+        x = sigIn[:, indMode]
+
+        # second-order statistics of the I and Q components
+        center, R = _iqEllipseFit(x) if alg == "ellipse" else _iqCovariance(x)
+        σI, σQ = np.sqrt(np.diag(R))
+        ρ = R[0, 1] / (σI * σQ) if σI * σQ > 0 else 1
+        if 1 - ρ**2 < 1e-9:
+            raise ValueError(
+                f"The I and Q components of mode {indMode} are linearly dependent."
+            )
+
+        # parameters of the IQ imbalance
+        ampImb[indMode], phaseImb[indMode] = _zToIQParams(σQ / σI, -np.arcsin(ρ))
+
+        # orthogonalization matrix
+        if alg == "lowdin":
+            λ, V = np.linalg.eigh(R)
+            W = (V / np.sqrt(λ)) @ V.T
+        else:
+            c = np.sqrt(1 - ρ**2)
+            W = np.array([[1 / σI, 0], [-ρ / (c * σI), 1 / (c * σQ)]])
+
+        if not removeDC:
+            center = np.zeros(2)
+        xI, xQ = x.real - center[0], x.imag - center[1]
+        y = (W[0, 0] * xI + W[0, 1] * xQ) + 1j * (W[1, 0] * xI + W[1, 1] * xQ)
+
+        # preserve the average power of the mode
+        sigOut[:, indMode] = y * np.sqrt(np.mean(xI**2 + xQ**2) / np.mean(np.abs(y) ** 2))
+
+        logg.info(
+            f"{alg} - mode {indMode}: amplitude imbalance = {ampImb[indMode]:.3f} dB, "
+            f"phase imbalance = {np.rad2deg(phaseImb[indMode]):.3f} deg."
+        )
+
+    if input1D:
+        # If the input was 1D, return a 1D array
+        sigOut = sigOut.flatten()
+
+    return (sigOut, ampImb, phaseImb) if returnResults else sigOut
 
 
 def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):

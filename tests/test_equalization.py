@@ -3,8 +3,16 @@ import numpy as np
 import pytest
 
 from optic.comm.modulation import grayMapping
-from optic.dsp.core import finddelay, firFilter, pnorm, pulseShape, symbolSync, upsample
-from optic.dsp.equalization import mimoAdaptEqualizer
+from optic.dsp.core import (
+    finddelay,
+    firFilter,
+    iqMixing,
+    pnorm,
+    pulseShape,
+    symbolSync,
+    upsample,
+)
+from optic.dsp.equalization import iqOrthogonalization, mimoAdaptEqualizer
 from optic.dsp.synchronization import syncDataSequences
 from optic.utils import parameters
 
@@ -190,3 +198,98 @@ class TestMimoAdaptEqualizer:
         radius = np.sum(px * np.abs(const) ** 4)
         expected = np.abs(radius - np.abs(symb[:, 0]) ** 2) ** 2
         np.testing.assert_allclose(errSq[0], expected, atol=1e-3)
+
+
+@pytest.mark.parametrize("alg", ["gsop", "lowdin", "ellipse"])
+class TestIqOrthogonalization:
+    # (amplitude imbalance [dB], phase imbalance [rad]) of each received mode
+    iqImb = [(1.0, np.deg2rad(8)), (-0.7, np.deg2rad(-5))]
+
+    def impair(self, sig):
+        out = sig.astype(complex)
+        for k in range(sig.shape[1]):
+            param = parameters()
+            param.ampImb, param.phaseImb = self.iqImb[k]
+            param.Fs = 1
+            out[:, k] = iqMixing(out[:, k], param)
+        return out
+
+    def compensate(self, sig, alg, **kwargs):
+        param = parameters()
+        param.alg = alg
+        for name, value in kwargs.items():
+            setattr(param, name, value)
+        return iqOrthogonalization(sig, param)
+
+    @staticmethod
+    def imageRejection(out, ref):
+        """Power ratio [dB] between ref and its conjugate image in out."""
+        basis = np.stack([ref, ref.conj()], axis=1)
+        a, b = np.linalg.lstsq(basis, out, rcond=None)[0]
+        return 20 * np.log10(np.abs(a) / np.abs(b))
+
+    @pytest.mark.parametrize("M", [4, 16, 64])
+    def test_estimates_and_compensates_the_imbalance_of_each_mode(self, alg, M):
+        ideal, _ = pdmSignal(rotation(30), nSymb=60000, M=M, sameSequence=False)
+        rx = self.impair(ideal)
+        out, ampImb, phaseImb = self.compensate(rx, alg, returnResults=True)
+        for k, (amp, phase) in enumerate(self.iqImb):
+            assert ampImb[k] == pytest.approx(amp, abs=0.1)
+            assert np.rad2deg(phaseImb[k]) == pytest.approx(np.rad2deg(phase), abs=0.6)
+            assert self.imageRejection(rx[:, k], ideal[:, k]) < 25
+            assert self.imageRejection(out[:, k], ideal[:, k]) > 38
+
+    def test_output_is_orthogonal_and_preserves_the_power(self, alg):
+        ideal, _ = pdmSignal(rotation(30), nSymb=60000, sameSequence=False)
+        rx = 0.01 * self.impair(ideal)
+        out = self.compensate(rx, alg)
+        np.testing.assert_allclose(
+            np.mean(np.abs(out) ** 2, axis=0), np.var(rx, axis=0), rtol=1e-3
+        )
+        tol = 0.02 if alg == "ellipse" else 1e-9
+        circularity = np.mean(out**2, axis=0) / np.mean(np.abs(out) ** 2, axis=0)
+        assert np.all(np.abs(circularity) < tol)
+
+    def test_constant_envelope_signal_with_dc_offset(self, alg):
+        # beating between two lasers: the samples describe an ellipse in the IQ plane
+        ideal = np.exp(2j * np.pi * 0.01 * np.arange(10000)).reshape(-1, 1)
+        out, ampImb, phaseImb = self.compensate(
+            self.impair(ideal) + (0.2 - 0.1j), alg, returnResults=True
+        )
+        assert ampImb[0] == pytest.approx(self.iqImb[0][0], abs=1e-6)
+        assert phaseImb[0] == pytest.approx(self.iqImb[0][1], abs=1e-6)
+        assert np.ptp(np.abs(out)) < 1e-6
+
+    def test_dc_component_can_be_preserved(self, alg):
+        ideal = np.exp(2j * np.pi * 0.01 * np.arange(10000))
+        out = self.compensate(ideal + 0.3, alg, removeDC=False)
+        np.testing.assert_allclose(out, ideal + 0.3, atol=1e-6)
+
+    def test_improves_the_performance_of_a_strictly_linear_equalizer(self, alg):
+        ideal, symb = pdmSignal(rotation(30), nSymb=40000, sameSequence=False)
+        rx = self.impair(ideal)
+        snr = [
+            snrPerMode(equalize(sig, symb, alg="nlms", mu=5e-3, numIter=2), symb)
+            for sig in (rx, self.compensate(rx, alg), ideal)
+        ]
+        assert np.all(snr[1] > snr[0] + 2)
+        assert np.all(snr[1] > snr[2] - 0.3)
+
+    def test_shape_and_dtype_are_preserved(self, alg):
+        ideal, _ = pdmSignal(np.eye(2), nSymb=4000)
+        rx = self.impair(ideal).astype(np.complex64)
+        original = rx.copy()
+        out, out1D = self.compensate(rx, alg), self.compensate(rx[:, 0], alg)
+        assert (out.shape, out.dtype) == (rx.shape, rx.dtype)
+        assert out1D.shape == (len(rx),)
+        np.testing.assert_allclose(out1D, out[:, 0], rtol=1e-5)
+        np.testing.assert_array_equal(rx, original)
+
+    def test_invalid_inputs_raise(self, alg):
+        with pytest.raises(ValueError, match="alg"):
+            self.compensate(np.ones(10, dtype=complex), alg + "_")
+        with pytest.raises(ValueError, match="complex"):
+            self.compensate(np.ones(10), alg)
+        with pytest.raises(ValueError, match="dependent|ellipse"):
+            x = np.random.default_rng(0).normal(size=1000)
+            self.compensate(x * (1 + 1j), alg)
