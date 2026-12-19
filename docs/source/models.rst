@@ -15,6 +15,10 @@ Physical Models
     :members:
     :noindex:
 
+.. automodule:: optic.models.raman
+    :members:
+    :noindex:
+
 .. automodule:: optic.models.modelsGPU
     :members:
     :exclude-members: convergenceCondition, nlinPhaseRot, gaussianComplexNoise

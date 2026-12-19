@@ -8,9 +8,13 @@ import numpy as np
 import pytest
 
 from optic.comm.metrics import (
+    GNmodel_OSNR,
     Qfunc,
     calcEVM,
+    calcLinOSNR,
+    calcLinOSNR_v2,
     calcLLR,
+    calcOSNRfromPSD,
     calcTDECQ,
     fastBERcalc,
     monteCarloGMI,
@@ -272,3 +276,40 @@ class TestCalcTDECQ:
         field, symb = pam4OpticalField(nSymbols=2048)
         with pytest.raises(ValueError):
             calcTDECQ(field, symb[:1000], tdecqParams())
+
+
+class TestOSNR:
+    def test_calcLinOSNR_accepts_positional_frequency_and_bandwidth(self):
+        # regression test: the extra losses must not shift NF, Fc and Bref
+        OSNR = calcLinOSNR(10, 0, 0.2, 80, 35, 4.5, 193.1e12, 12.5e9)
+        assert np.allclose(OSNR, calcLinOSNR(10, 0, 0.2, 80, 35))
+
+    def test_extra_losses_reduce_the_osnr(self):
+        ref = calcLinOSNR(10, 0, 0.2, 80, 35)
+        assert np.all(calcLinOSNR(10, 0, 0.2, 80, 35, lossIn=3)[1:] < ref[1:])
+        assert np.all(calcLinOSNR(10, 0, 0.2, 80, 35, lossOut=3)[1:] < ref[1:])
+
+    def test_closed_form_matches_the_recursive_osnr(self):
+        losses = {"lossIn": 2, "lossOut": 3}
+        assert calcLinOSNR_v2(10, 0, 0.2, 80, 35, **losses) == pytest.approx(
+            calcLinOSNR(10, 0, 0.2, 80, 35, **losses)[-1]
+        )
+
+    def test_gn_model_is_ase_limited_at_low_power(self):
+        param = parameters()
+        param.Ltotal, param.Lspan = 800, 80
+        OSNR, _, _ = GNmodel_OSNR(32e9, 11, 37.5e9, np.array([-20.0]), param)
+        expected = calcLinOSNR(10, -20, 0.2, 80, np.inf)[-1]
+        assert 10 * np.log10(OSNR[0]) == pytest.approx(expected, abs=0.01)
+
+    @pytest.mark.parametrize("OSNR", [15, 30])
+    def test_calcOSNRfromPSD_recovers_the_osnr_of_a_flat_spectrum(self, OSNR):
+        Fc = 193.1e12
+        freqs = Fc + np.arange(-100e9, 100e9, 10e6)
+        N0 = 1e-17
+        Psd = np.full(len(freqs), N0)
+        Psig = 10 ** (OSNR / 10) * N0 * 12.5e9
+        Psd[(freqs >= Fc - 16e9) & (freqs < Fc + 16e9)] += Psig / 32e9
+        assert calcOSNRfromPSD(Psd, Fc, freqs, 34e9, 50e9) == pytest.approx(
+            OSNR, abs=0.01
+        )

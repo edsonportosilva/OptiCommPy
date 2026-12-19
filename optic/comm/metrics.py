@@ -1932,7 +1932,18 @@ def calcLinOSNR(
     return OSNR
 
 
-def calcLinOSNR_v2(Ns, Pin, α, Ls, OSNRin, NF=4.5, Fc=193.1e12, Bref=12.5e9, lossIn=0, lossOut=0):
+def calcLinOSNR_v2(
+    Ns,
+    Pin,
+    α,
+    Ls,
+    OSNRin,
+    NF=4.5,
+    Fc=193.1e12,
+    Bref=12.5e9,
+    lossIn=0,
+    lossOut=0,
+):
     """
     Calculate the OSNR at the end of a multi-span fiber transmission system.
 
@@ -1982,7 +1993,7 @@ def calcLinOSNR_v2(Ns, Pin, α, Ls, OSNRin, NF=4.5, Fc=193.1e12, Bref=12.5e9, lo
     # Ref. Eq.(54) of R. -J. Essiambre,et al, "Capacity Limits of Optical Fiber
     # Networks," in Journal of Lightwave Technology, vol. 28, no. 4,
     # pp. 662-701, Feb.15, 2010, doi: 10.1109/JLT.2009.2039464.
-    N_ase = (G_lin - 1) * nsp * const.h * Fc   
+    N_ase = (G_lin - 1) * nsp * const.h * Fc
     P_ase = (Ns * 2 * N_ase * Bref)/1e-3 + 10**((Pin - OSNRin + lossOut)/10)
 
     P_ase_dBm = 10 * np.log10(P_ase)  # ASE power in dBm generated per EDFA
@@ -2020,25 +2031,25 @@ def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM):
     - The signal power (`Psig`) is calculated as the in-band power within the signal bandwidth (`Bsig`).
     - The noise power (`Pnoise`) is calculated from the power outside the signal bandwidth but within the WDM channel bandwidth (`BWDM`).
 
-    """    
+    """
     Bref = 12.5e9
     df = freqs[1] - freqs[0]
-    
+
     # Calculate total inband optical signal power
-    Psig = np.sum(Psd[freqs >= Fc-Bsig/2] * df) - np.sum(Psd[freqs >= Fc+Bsig/2] * df)    
-    
+    Psig = np.sum(Psd[freqs >= Fc-Bsig/2] * df) - np.sum(Psd[freqs >= Fc+Bsig/2] * df)
+
     # Calculate out-of-band optical signal power
     Pnoise = np.sum(Psd[freqs >= Fc-BWDM/2] * df) - np.sum(Psd[freqs >= Fc+BWDM/2] * df) - Psig
-    
+
     # Calculate optical noise density
-    N0 = Pnoise/(BWDM-Bsig) 
+    N0 = Pnoise/(BWDM-Bsig)
 
     # Calculate in-band noise
     Pnoise_inband = N0*Bsig
-    
+
     # Calculate OSNR in dB
     OSNR = lin2dB((Psig-Pnoise_inband) / (N0*Bref))
-    
+
     return OSNR
 
 

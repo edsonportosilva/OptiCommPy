@@ -8,11 +8,16 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `calcTDECQ` computes the transmitter and dispersion eye closure quaternary (TDECQ) of optical or photodetected 4-PAM signals with the IEEE 802.3 reference receiver (4th-order Bessel-Thomson filter and regularized MMSE T-spaced equalizer), returning the TDECQ, the equalizer taps, the noise enhancement coefficient Ceq and the equalized signal. The eye is analyzed after band-limited interpolation, with the time center taken from the crossings of the outer transitions, and its kernels run on Numba.
 - **Transmitter models:** `pamTransmitter` accepts the optional parameters `txBW`, `txFilterType`, `txFilterOrder` and `txFilterTaps` to model the limited bandwidth of the driver and modulator (4th-order Bessel response by default) before the MZM. Without `txBW` (default) the output is unchanged.
 - **DSP:** `lowPassFIR` designs Bessel(-Thomson) filters of any order (`typeF="bessel"`, `order`), with the 3 dB cutoff at `fc` and the group delay compensated.
+- **Raman amplification:** `optic.models.raman` models distributed Raman amplification (pump and signal power profiles, ASE noise and pump power required for a target gain), and `manakovSSFwRaman` (GPU) simulates links with hybrid Raman + EDFA amplification.
+- **Channel models:** the GPU `manakovSSF` accepts the EDFA `gain` and an `extraLoss` per span. The defaults keep the previous behavior.
+- **Metrics:** `calcOSNRfromPSD` estimates the OSNR from a power spectral density; `calcLinOSNR` and `GNmodel_OSNR` accept losses before and after the EDFAs (`lossIn`, `lossOut`), and `GNmodel_OSNR` a finite input OSNR (`OSNRstart`).
 
 ### Changed
+- **Metrics:** the first argument of `GNmodel_OSNR` and `GN_Model_NyquistWDM` is now named `Bch` (channel bandwidth) instead of `Rs`.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- Exponent of the number of channels in the coherence factor of `GN_Model_NyquistWDM`.
 - `Qfunc` is computed with `erfc`, so it no longer returns zero for arguments above about 8.3.
 - `lowPassFIR` raises `ValueError` for an unknown `typeF` instead of failing with an undefined variable.
 

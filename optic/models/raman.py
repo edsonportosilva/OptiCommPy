@@ -18,6 +18,7 @@ Models for Raman distributed amplification (:mod:`optic.models.raman`)
 import numpy as np
 from numba import njit
 from scipy import constants as const  # Import physical constants
+from scipy.integrate import trapezoid
 
 from optic.utils import dBm2W, lin2dB, parameters
 
@@ -145,17 +146,17 @@ def ramanPowerProfile(param):
             z[i], step / 100, totalPumpPower, alphaPump, L, ratio
         )  # Calculate pump power from 0 to z[i]
         Pp[i] = pump[-1]
-        intPump[i] = np.trapezoid(
+        intPump[i] = trapezoid(
             pump, dx=step / 100
         )  # Integrate pump power from 0 to z[i]
 
         Gz[i] = np.exp(
-            np.trapezoid(gr * pump - alphaSignal, dx=step / 100)
+            trapezoid(gr * pump - alphaSignal, dx=step / 100)
         )  # Integrate gain from 0 to z[i]
 
         # Calculate ASE noise power  ([1] Eq. (2.2.5))
         Nase[i] = (
-            nsp * const.h * Fc * gr * Gz[i] * np.trapezoid(Pp[0:i] / Gz[0:i], dx=step)
+            nsp * const.h * Fc * gr * Gz[i] * trapezoid(Pp[0:i] / Gz[0:i], dx=step)
         )
 
     # Compute signal power profile along the fiber ([1] Eq. (2.1.14))
