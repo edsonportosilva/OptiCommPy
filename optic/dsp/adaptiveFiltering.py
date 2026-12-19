@@ -153,7 +153,7 @@ def coreAdaptEqBlockTD(
         # compute equalizer output for the block
         outBlock = np.zeros((Lb, nModes), dtype=prec)
         for N in range(nModes):
-            inEqBlock = sigInBlock[:, :, N]  # (Lb, nTaps)
+            inEqBlock = np.ascontiguousarray(sigInBlock[:, :, N])  # (Lb, nTaps)
             outBlock += inEqBlock @ Hb[indMode + N * nModes, :].T
             if runWL:
                 outBlock += inEqBlock.conjugate() @ Hb_[indMode + N * nModes, :].T
