@@ -9,16 +9,17 @@ All notable changes to OptiCommPy are documented in this file.
 - **Transmitter models:** `pamTransmitter` accepts the optional parameters `txBW`, `txFilterType`, `txFilterOrder` and `txFilterTaps` to model the limited bandwidth of the driver and modulator (4th-order Bessel response by default) before the MZM. Without `txBW` (default) the output is unchanged.
 - **DSP:** `lowPassFIR` designs Bessel(-Thomson) filters of any order (`typeF="bessel"`, `order`), with the 3 dB cutoff at `fc` and the group delay compensated.
 - **Raman amplification:** `optic.models.raman` models distributed Raman amplification (pump and signal power profiles, ASE noise and pump power required for a target gain), and `manakovSSFwRaman` (GPU) simulates links with hybrid Raman + EDFA amplification.
-- **Channel models:** the GPU `manakovSSF` accepts the EDFA gain (`edfaGain`) and an `extraLoss` per span. The defaults keep the previous behavior.
+- **Channel models:** `manakovSSF` (CPU and GPU) accepts the EDFA gain (`edfaGain`) and an `extraLoss` per span. The defaults keep the previous behavior.
 - **Metrics:** `calcOSNRfromPSD` estimates the OSNR from a power spectral density; `calcLinOSNR` and `GNmodel_OSNR` accept losses before and after the EDFAs (`lossIn`, `lossOut`), and `GNmodel_OSNR` a finite input OSNR (`OSNRstart`).
 
 ### Changed
-- **GPU models:** `manakovSSF`, `manakovSSFwRaman` and `manakovDBP` share a single split-step core.
+- **Manakov models:** the CPU and GPU versions of `manakovSSF`, `manakovSSFwRaman` and `manakovDBP` share a single split-step core (`optic.models.manakovCore`).
 - `edc` warns if the filter length is calculated without the symbol rate `Rs`.
 - **Metrics:** the first argument of `GNmodel_OSNR` and `GN_Model_NyquistWDM` is now named `Bch` (channel bandwidth) instead of `Rs`.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- `manakovSSF` and `manakovDBP` failed to save the spans of signals with more than one pair of polarizations propagated in parallel.
 - **Amplifier noise:** with a fixed `seed`, `manakovSSF` (CPU and GPU) added the same ASE noise to both polarizations, and the CPU `ssfm` and `manakovSSF` repeated it in all spans. The noise is now independent, so seeded results differ from previous versions.
 - `GN_Model_NyquistWDM`: attenuation and dispersion coefficients and exponent of the number of channels in the coherence factor. The empirical factor of two was removed; the model now agrees with split-step simulations within 0.4 dB (the NLI power was underestimated by about 2 dB).
 - `Qfunc` is computed with `erfc`, so it no longer returns zero for arguments above about 8.3.

@@ -14,7 +14,7 @@ from optic.dsp.core import (
     signalPower,
     upsample,
 )
-from optic.dsp.equalization import edc
+from optic.dsp.equalization import edc, manakovDBP
 from optic.models.channels import awgn, linearFiberChannel, manakovSSF, ssfm
 from optic.utils import parameters
 
@@ -259,3 +259,98 @@ class TestSeededAmplifierNoise:
         assert np.array_equal(
             noiseOnlyLink(channel, 3, nModes), noiseOnlyLink(channel, 3, nModes)
         )
+
+
+def manakovParams(**kwargs):
+    param = parameters()
+    param.Ltotal, param.Lspan = 160, 80
+    param.Fs = 64e9
+    param.nlprMethod, param.hz = False, 2
+    param.prgsBar, param.seed = False, 1
+
+    for name, value in kwargs.items():
+        setattr(param, name, value)
+
+    return param
+
+
+def randomField(nModes, power=2e-3):
+    rng = np.random.default_rng(0)
+    sig = rng.normal(size=(2048, nModes)) + 1j * rng.normal(size=(2048, nModes))
+
+    return sig * np.sqrt(power / signalPower(sig))
+
+
+def manakovModels(device):
+    if device == "GPU":
+        pytest.importorskip("cupy", reason="CuPy is not installed")
+        from optic.models.modelsGPU import manakovDBP as dbp
+        from optic.models.modelsGPU import manakovSSF as ssf
+
+        return ssf, dbp
+
+    return manakovSSF, manakovDBP
+
+
+@pytest.mark.parametrize("device", ["CPU", "GPU"])
+class TestManakovModels:
+    @pytest.mark.parametrize("amp", ["edfa", "ideal"])
+    @pytest.mark.parametrize("extraLoss", [0, 4])
+    def test_default_gain_compensates_the_span_loss(self, device, amp, extraLoss):
+        ssf, _ = manakovModels(device)
+        Ei = randomField(2)
+        Eo = ssf(Ei, manakovParams(amp=amp, extraLoss=extraLoss))
+
+        assert signalPower(Eo) == pytest.approx(signalPower(Ei), rel=0.02)
+
+    def test_net_gain_follows_edfaGain_and_extraLoss(self, device):
+        ssf, _ = manakovModels(device)
+        Ei = randomField(2)
+        Eo = ssf(Ei, manakovParams(edfaGain=18, extraLoss=1))
+
+        # 2 spans with net gain of 18 - 16 - 1 = 1 dB
+        gain = 10 * np.log10(signalPower(Eo) / signalPower(Ei))
+        assert gain == pytest.approx(2, abs=0.1)
+
+    def test_extra_loss_is_not_compensated_without_amplifier(self, device):
+        ssf, _ = manakovModels(device)
+        Ei = randomField(2)
+        Eo = ssf(Ei, manakovParams(amp=None, extraLoss=3))
+
+        gain = 10 * np.log10(signalPower(Eo) / signalPower(Ei))
+        assert gain == pytest.approx(-2 * (16 + 3), abs=1e-6)
+
+    @pytest.mark.parametrize("model", ["SSF", "DBP"])
+    def test_spans_of_parallel_signals_are_saved(self, device, model):
+        # regression test: saving more than one pair of polarizations failed
+        channel = dict(zip(["SSF", "DBP"], manakovModels(device)))[model]
+        Ei = randomField(4)
+        Eo = channel(Ei, manakovParams(amp="ideal", saveSpanN=[1, 2]))
+        assert Eo.shape == (len(Ei), 8)
+
+        # each pair of polarizations propagates independently of the others
+        for pair in range(2):
+            cols = [2 * pair, 2 * pair + 1]
+            ref = channel(Ei[:, cols], manakovParams(amp="ideal", saveSpanN=[1, 2]))
+            assert np.allclose(Eo[:, cols], ref[:, :2], atol=1e-6 * np.abs(Ei).max())
+            assert np.allclose(
+                Eo[:, [4 + c for c in cols]], ref[:, 2:], atol=1e-6 * np.abs(Ei).max()
+            )
+
+    def test_dbp_inverts_the_propagation(self, device):
+        ssf, dbp = manakovModels(device)
+        Ei = randomField(2)
+        Eo = ssf(Ei, manakovParams(amp="ideal", hz=0.2))
+
+        assert not np.allclose(Eo, Ei, atol=1e-2 * np.abs(Ei).max())
+        assert np.allclose(
+            dbp(Eo, manakovParams(amp="ideal", hz=0.2)), Ei, atol=1e-4 * np.abs(Ei).max()
+        )
+
+
+def test_cpu_and_gpu_manakov_models_agree():
+    Ei = randomField(4)
+    kwargs = {"amp": "ideal", "nlprMethod": True, "extraLoss": 2}
+    cpu, gpu = (manakovModels(d)[0](Ei, manakovParams(**kwargs)) for d in ("CPU", "GPU"))
+
+    assert np.allclose(cpu, gpu, atol=1e-9 * np.abs(cpu).max())

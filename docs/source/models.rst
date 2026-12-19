@@ -8,11 +8,14 @@ Physical Models
 
 .. automodule:: optic.models.channels
     :members:
-    :exclude-members: convergenceCondition, nlinPhaseRot
     :noindex:
 
 .. automodule:: optic.models.amplification
     :members:
+    :noindex:
+
+.. automodule:: optic.models.manakovCore
+    :members: propagateManakov, backpropagateManakov, lumpedAmplification
     :noindex:
 
 .. automodule:: optic.models.raman
@@ -21,7 +24,7 @@ Physical Models
 
 .. automodule:: optic.models.modelsGPU
     :members:
-    :exclude-members: convergenceCondition, nlinPhaseRot, gaussianComplexNoise, setDefaultParameters, amplifierParameters, lumpedAmplification, propagateManakov
+    :exclude-members: gaussianComplexNoise
     :noindex:
 
 .. automodule:: optic.models.tx
