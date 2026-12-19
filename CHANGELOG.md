@@ -13,6 +13,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `calcOSNRfromPSD` estimates the OSNR from a power spectral density; `calcLinOSNR` and `GNmodel_OSNR` accept losses before and after the EDFAs (`lossIn`, `lossOut`), and `GNmodel_OSNR` a finite input OSNR (`OSNRstart`).
 
 ### Changed
+- `bpsGPU` was rewritten with dedicated GPU kernels: it is much faster, works in single precision and processes the signal in blocks, so that the memory used is small and no longer depends on the size of the constellation.
 - **Manakov models:** the CPU and GPU versions of `manakovSSF`, `manakovSSFwRaman` and `manakovDBP` share a single split-step core (`optic.models.manakovCore`).
 - `edc` warns if the filter length is calculated without the symbol rate `Rs`.
 - **Metrics:** the first argument of `GNmodel_OSNR` and `GN_Model_NyquistWDM` is now named `Bch` (channel bandwidth) instead of `Rs`.
