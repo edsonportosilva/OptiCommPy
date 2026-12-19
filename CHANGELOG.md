@@ -9,10 +9,12 @@ All notable changes to OptiCommPy are documented in this file.
 - **Transmitter models:** `pamTransmitter` accepts the optional parameters `txBW`, `txFilterType`, `txFilterOrder` and `txFilterTaps` to model the limited bandwidth of the driver and modulator (4th-order Bessel response by default) before the MZM. Without `txBW` (default) the output is unchanged.
 - **DSP:** `lowPassFIR` designs Bessel(-Thomson) filters of any order (`typeF="bessel"`, `order`), with the 3 dB cutoff at `fc` and the group delay compensated.
 - **Raman amplification:** `optic.models.raman` models distributed Raman amplification (pump and signal power profiles, ASE noise and pump power required for a target gain), and `manakovSSFwRaman` (GPU) simulates links with hybrid Raman + EDFA amplification.
-- **Channel models:** the GPU `manakovSSF` accepts the EDFA `gain` and an `extraLoss` per span. The defaults keep the previous behavior.
+- **Channel models:** the GPU `manakovSSF` accepts the EDFA gain (`edfaGain`) and an `extraLoss` per span. The defaults keep the previous behavior.
 - **Metrics:** `calcOSNRfromPSD` estimates the OSNR from a power spectral density; `calcLinOSNR` and `GNmodel_OSNR` accept losses before and after the EDFAs (`lossIn`, `lossOut`), and `GNmodel_OSNR` a finite input OSNR (`OSNRstart`).
 
 ### Changed
+- **GPU models:** `manakovSSF`, `manakovSSFwRaman` and `manakovDBP` share a single split-step core.
+- `edc` warns if the filter length is calculated without the symbol rate `Rs`.
 - **Metrics:** the first argument of `GNmodel_OSNR` and `GN_Model_NyquistWDM` is now named `Bch` (channel bandwidth) instead of `Rs`.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 

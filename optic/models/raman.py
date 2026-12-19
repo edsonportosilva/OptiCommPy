@@ -7,13 +7,14 @@ Models for Raman distributed amplification (:mod:`optic.models.raman`)
    :toctree: generated/
 
    - pumpPowerProfile: Compute the pump power profile along a fiber span.
-   - ramanPowerProfile: Compute the power profile of the signal, the effective attenuation, and the ASE noise power along a fiber span subject to distributed Raman amplification.
+   - ramanPowerProfile: Compute the signal and ASE noise power profiles along a fiber span subject to distributed Raman amplification.
    - calcRamanPumpPower: Calculate the required pump power to achieve a given Raman gain.
-   - calcEffectiveAttenuation: Calculate the effective attenuation at a given distance x.
    - calcStepAttenuation: Calculate the attenuation between two points in the fiber.
    - calcStepNoise: Calculate the noise power to be added between two points in the fiber.
 
 """
+
+import copy
 
 import numpy as np
 from numba import njit
@@ -30,13 +31,13 @@ def pumpPowerProfile(z, dz, totalPumpPower, alphaPump, L, bf_ratio):
     Parameters
     ----------
     z : float
-        Fiber length (km)
+        Position up to which the profile is calculated (km)
     dz : float
         Step size for discretizing the fiber length (km)
     totalPumpPower : float
-        Pump power (dBm)
+        Total pump power (W)
     alphaPump : float
-        Pump attenuation coefficient (dB/km)
+        Pump attenuation coefficient (1/km)
     L : float
         Fiber length (km)
     bf_ratio : float
@@ -45,7 +46,7 @@ def pumpPowerProfile(z, dz, totalPumpPower, alphaPump, L, bf_ratio):
     Returns
     -------
     Pz : numpy array
-        Pump power profile along the fiber (dBm)
+        Pump power profile along the fiber (W)
     """
     x = np.arange(0, z + dz, dz)
     return totalPumpPower * (
@@ -56,8 +57,8 @@ def pumpPowerProfile(z, dz, totalPumpPower, alphaPump, L, bf_ratio):
 
 def ramanPowerProfile(param):
     """
-    This function computes the power profile of the signal, the effective attenuation,
-    and the ASE noise power along a fiber span subject to distributed Raman amplification.
+    This function computes the signal and ASE noise power profiles along a fiber
+    span subject to distributed Raman amplification.
 
     Parameters
     ----------
@@ -70,7 +71,7 @@ def ramanPowerProfile(param):
         alphaPump : float
             Pump attenuation coefficient (dB/km)
         gr : float
-            Raman gain coefficient (1/(Wm))
+            Raman gain efficiency (1/(W.km))
         totalPumpPower : float
             Pump power (dBm)
         Pin : float
@@ -90,12 +91,10 @@ def ramanPowerProfile(param):
     -------
     Pz_dBm : numpy array
         Signal power profile along the fiber (dBm)
+    Nase : numpy array
+        Power spectral density of the ASE noise along the fiber, per polarization (W/Hz)
     z : numpy array
-        Fiber length (km)
-    alpha_eff : numpy array
-        Effective attenuation along the fiber (dB/km)
-    Nase : float
-        ASE noise power (W/Hz)
+        Positions along the fiber (km)
 
     References
     ----------
@@ -173,15 +172,16 @@ def ramanPowerProfile(param):
 
 
 def calcRamanPumpPower(gain, paramRaman, maxPump=30):
-    """ "
+    """
     This function calculates the required pump power to achieve a given Raman gain.
 
     Parameters
     ----------
     gain : float
-        Raman gain (dB)
+        On-off Raman gain (dB)
     paramRaman : parameters
-        A parameters object containing the following attributes:
+        A parameters object, which is not modified, containing the following
+        attributes (totalPumpPower is ignored):
         L : float
             Fiber length (km)
         alphaSignal : float
@@ -189,9 +189,7 @@ def calcRamanPumpPower(gain, paramRaman, maxPump=30):
         alphaPump : float
             Pump attenuation coefficient (dB/km)
         gr : float
-            Raman gain coefficient (1/(Wm))
-        totalPumpPower : float
-            Pump power (dBm)
+            Raman gain efficiency (1/(W.km))
         Pin : float
             Signal power (dBm)
         step : float
@@ -210,8 +208,10 @@ def calcRamanPumpPower(gain, paramRaman, maxPump=30):
     Returns
     -------
     pumpPower : float
-        Required pump power to achieve the given Raman gain
+        Required pump power to achieve the given Raman gain (dBm)
     """
+    paramRaman = copy.copy(paramRaman)  # keep the input object unchanged
+
     Pp = np.arange(0, maxPump, 0.1)
     gainValues = np.zeros(len(Pp))
 
@@ -223,29 +223,6 @@ def calcRamanPumpPower(gain, paramRaman, maxPump=30):
     pumpPower = np.interp(gain, gainValues, Pp)
 
     return pumpPower
-
-
-def calcEffectiveAttenuation(zNext, zCurrent, zValues, alpha_eff):
-    """
-    This function calculates the effective attenuation at a given distance x.
-
-    Parameters
-    ----------
-    x : float
-        Distance (km)
-    z : numpy array
-        Fiber length (km)
-    alpha_eff : numpy array
-        Effective attenuation along the fiber (dB/km)
-
-    Returns
-    -------
-    alphaEff : float
-        Effective attenuation at distance x (dB/km)
-    """
-    return (
-        np.interp(zNext, zValues, alpha_eff) + np.interp(zCurrent, zValues, alpha_eff)
-    ) / 2
 
 
 @njit

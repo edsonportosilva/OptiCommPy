@@ -21,7 +21,7 @@ Physical Models
 
 .. automodule:: optic.models.modelsGPU
     :members:
-    :exclude-members: convergenceCondition, nlinPhaseRot, gaussianComplexNoise
+    :exclude-members: convergenceCondition, nlinPhaseRot, gaussianComplexNoise, setDefaultParameters, amplifierParameters, lumpedAmplification, propagateManakov
     :noindex:
 
 .. automodule:: optic.models.tx

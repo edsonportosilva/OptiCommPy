@@ -51,6 +51,13 @@ class TestRamanPowerProfile:
         assert Pz[-1] - (Pz[0] - 0.2 * 80) == pytest.approx(gain, abs=0.05)
         assert Nase[-1] > 0
 
+    def test_pump_power_calculation_does_not_modify_the_input(self):
+        param = ramanParams()
+        param.totalPumpPower = 1
+        calcRamanPumpPower(5, param)
+
+        assert param.totalPumpPower == 1
+
     def test_step_attenuation_is_the_slope_of_the_profile(self):
         z = np.arange(0, 80.5, 0.5)
 
@@ -114,16 +121,29 @@ class TestGPUChannel:
 
         assert signalPower(Eo) == pytest.approx(signalPower(Ei), rel=0.02)
 
-    def test_raman_and_edfa_gains_compensate_the_losses(self):
+    @pytest.mark.parametrize("edfaGain", [None, 8])
+    def test_raman_and_edfa_gains_compensate_the_losses(self, edfaGain):
         pytest.importorskip("cupy", reason="CuPy is not installed")
         from optic.models.modelsGPU import manakovSSFwRaman
 
         Ei = self.field()
         param = self.channel()
-        param.ramanGain, param.edfaGain, param.extraLoss = 10, 8, 2
+        param.ramanGain, param.edfaGain, param.extraLoss = 10, edfaGain, 2
         Eo = manakovSSFwRaman(Ei, param)
 
         assert signalPower(Eo) == pytest.approx(signalPower(Ei), rel=0.05)
+
+    def test_dbp_inverts_the_propagation(self):
+        pytest.importorskip("cupy", reason="CuPy is not installed")
+        from optic.models.modelsGPU import manakovDBP, manakovSSF
+
+        Ei = self.field()
+        param = self.channel()
+        param.amp, param.gamma, param.hz = "ideal", 1.3, 0.1
+        Eo = manakovSSF(Ei, param)
+
+        assert not np.allclose(Eo, Ei, atol=1e-2 * np.abs(Ei).max())
+        assert np.allclose(manakovDBP(Eo, param), Ei, atol=1e-4 * np.abs(Ei).max())
 
     def test_raman_noise_matches_the_model_and_depends_on_the_seed(self):
         pytest.importorskip("cupy", reason="CuPy is not installed")

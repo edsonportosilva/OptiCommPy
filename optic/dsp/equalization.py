@@ -57,7 +57,7 @@ def edc(sigIn, param):
         - param.D : chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
         - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
         - param.Fs : sampling frequency [Hz] [default: []]
-        - param.Rs : symbol rate [baud] [default: 32e9]
+        - param.Rs : symbol rate [baud], used to calculate the number of filter coefficients [default: 32e9]
         - param.NfilterCoeffs : number of filter coefficients [default: []]
         - param.Nfft : FFT size [default: []]
 
@@ -126,6 +126,10 @@ def edc(sigIn, param):
     # If number of filter coefficients is not provided, calculate it
     # based on the dispersion parameter, the fiber length and the symbol rate
     if NfilterCoeffs is None:
+        if not hasattr(param, "Rs"):
+            logg.warning(
+                "EDC: symbol rate (Rs) not provided, the filter length is calculated for 32 GBd."
+            )
         NfilterCoeffs = int(2 * np.ceil(6.67 * np.abs(β2) * L * Rs**2 * (Fs / Rs)))
 
     # If FFT size is not provided, calculate it based on the number of filter coefficients

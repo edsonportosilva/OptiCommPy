@@ -1930,125 +1930,59 @@ def calcLinOSNR(
     return OSNR
 
 
-def calcLinOSNR_v2(
-    Ns,
-    Pin,
-    α,
-    Ls,
-    OSNRin,
-    NF=4.5,
-    Fc=193.1e12,
-    Bref=12.5e9,
-    lossIn=0,
-    lossOut=0,
-):
-    """
-    Calculate the OSNR at the end of a multi-span fiber transmission system.
+def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM=None, noiseBand=None):
+    r"""
+    Calculate the optical signal-to-noise ratio (OSNR) from power spectral density (PSD) data.
 
     Parameters
     ----------
-    Ns : int
-        Number of spans of fiber + EDFA.
-    Pin : scalar
-        Fiber launch power.
-    α : scalar
-        Fiber attenuation coefficient in dB/km.
-    Ls : scalar
-        Length of fiber spans in km.
-    lossIn: scalar
-            Loss before the EDFA in dB.
-    lossOut: scalar
-            Loss after the EDFA in dB.
-    OSNRin : scalar
-        OSNR at the input of the first span.
-    NF : scalar, optional
-        Noise figure of the EDFA amplifiers. The default is 4.5.
-    Fc : scalar, optional
-        Optical central frequency. The default is 193.1e12.
-    Bref : scalar, optional
-        Reference bandwidth for OSNR measurement. The default is 12.5e9.
+    Psd : np.array
+        PSD [W/Hz] at each frequency in freqs, summed over the polarizations.
+    Fc : scalar
+        Central frequency of the channel [Hz].
+    freqs : np.array
+        Uniformly spaced and increasing frequencies of the PSD samples [Hz].
+    Bsig : scalar
+        Bandwidth of the channel [Hz].
+    BWDM : scalar, optional
+        Bandwidth of the WDM slot [Hz]. The noise is measured within the slot,
+        outside the bandwidth of the channel. Required if noiseBand is None.
+    noiseBand : tuple of scalars, optional
+        Lower and upper limits [Hz] of a frequency interval containing only noise,
+        e.g. outside the WDM spectrum. It should be used if the spacing between the
+        channels is too small to measure the noise within the slot.
 
     Returns
     -------
     OSNR : scalar
-        OSNR value in dB at the output of the last span.
-
-    References
-    ----------
-    [1] J. G. Proakis; M. Salehi, Communication Systems Engineering, 2nd Edition. Pearson, 2002.
-
-    [2] R. -J. Essiambre, et al, "Capacity Limits of Optical Fiber Networks,"  Journal of Lightwave Technology, vol. 28, no. 4, p. 662-701, 2010, doi: 10.1109/JLT.2009.2039464.
-
-    [3] R. Schober, P. Bayvel, e F. D. Pasquale, “Analytical model for the calculation of the optical signal-to-noise ratio (SNR) of WDM EDFA chains”, Optical and Quantum Electronics, vol. 31, no 3, p. 237–241. 1999, doi: 10.1023/A:1006948826091.
-
-    """
-    G = α * Ls + lossIn + lossOut  # total gain of the EDFA
-    NF_lin = 10 ** (NF / 10)  # amplifier noise figure (linear)
-    G_lin = 10 ** (G / 10)  # amplifier gain (linear)
-    nsp = (G_lin * NF_lin - 1) / (2 * (G_lin - 1))
-
-    # ASE noise power calculation:
-    # Ref. Eq.(54) of R. -J. Essiambre,et al, "Capacity Limits of Optical Fiber
-    # Networks," in Journal of Lightwave Technology, vol. 28, no. 4,
-    # pp. 662-701, Feb.15, 2010, doi: 10.1109/JLT.2009.2039464.
-    N_ase = (G_lin - 1) * nsp * const.h * Fc
-    P_ase = (Ns * 2 * N_ase * Bref)/1e-3 + 10**((Pin - OSNRin + lossOut)/10)
-
-    P_ase_dBm = 10 * np.log10(P_ase)  # ASE power in dBm generated per EDFA
-
-    OSNR  = Pin + lossOut - P_ase_dBm
-
-    return OSNR
-
-
-def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM):
-    """
-    Calculate the Optical Signal-to-Noise Ratio (OSNR) from the Power Spectral Density (PSD) data.
-
-    Parameters
-    ----------
-    Psd : array_like
-        Power Spectral Density (PSD) values (in W/Hz) for each frequency in `freqs`.
-    Fc : float
-        Central frequency of the signal (in Hz).
-    freqs : array_like
-        Array of frequency values (in Hz) corresponding to `Psd`.
-    Bsig : float
-        Bandwidth of the signal (in Hz).
-    BWDM : float
-        Bandwidth of the Dense Wavelength Division Multiplexing (DWDM) channel (in Hz).
-
-    Returns
-    -------
-    OSNR : float
-        The calculated Optical Signal-to-Noise Ratio (OSNR) in dB.
+        OSNR in dB, for the reference bandwidth of 12.5 GHz (0.1 nm).
 
     Notes
     -----
-    - The reference bandwidth `Bref` is set to 12.5 GHz (ITU-T standard reference bandwidth for OSNR).
-    - The signal power (`Psig`) is calculated as the in-band power within the signal bandwidth (`Bsig`).
-    - The noise power (`Pnoise`) is calculated from the power outside the signal bandwidth but within the WDM channel bandwidth (`BWDM`).
+    The noise PSD :math:`N_0` is assumed constant and the noise power within the
+    channel is subtracted from the measured power :math:`P`,
+
+    .. math::
+        \mathrm{OSNR} = \frac{P - N_0B_{sig}}{N_0B_{ref}}. \tag{1}
 
     """
     Bref = 12.5e9
     df = freqs[1] - freqs[0]
 
-    # Calculate total inband optical signal power
-    Psig = np.sum(Psd[freqs >= Fc-Bsig/2] * df) - np.sum(Psd[freqs >= Fc+Bsig/2] * df)
+    def bandPower(fmin, fmax):
+        return np.sum(Psd[(freqs >= fmin) & (freqs < fmax)]) * df
 
-    # Calculate out-of-band optical signal power
-    Pnoise = np.sum(Psd[freqs >= Fc-BWDM/2] * df) - np.sum(Psd[freqs >= Fc+BWDM/2] * df) - Psig
+    P = bandPower(Fc - Bsig / 2, Fc + Bsig / 2)
 
-    # Calculate optical noise density
-    N0 = Pnoise/(BWDM-Bsig)
+    # noise power spectral density
+    if noiseBand is not None:
+        N0 = bandPower(*noiseBand) / (noiseBand[1] - noiseBand[0])
+    elif BWDM is not None and BWDM > Bsig:
+        N0 = (bandPower(Fc - BWDM / 2, Fc + BWDM / 2) - P) / (BWDM - Bsig)
+    else:
+        raise ValueError("Provide either noiseBand or a BWDM larger than Bsig.")
 
-    # Calculate in-band noise
-    Pnoise_inband = N0*Bsig
-
-    # Calculate OSNR in dB
-    OSNR = lin2dB((Psig-Pnoise_inband) / (N0*Bref))
-
-    return OSNR
+    return lin2dB((P - N0 * Bsig) / (N0 * Bref))
 
 
 def _tdecqMMSEtaps(symbRx, symbTx, nTaps, σ):

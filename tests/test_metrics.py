@@ -6,6 +6,7 @@ Test functions in the optic.comm.metrics module.
 
 import numpy as np
 import pytest
+import scipy.constants as const
 
 from optic.comm.metrics import (
     GN_Model_NyquistWDM,
@@ -13,7 +14,6 @@ from optic.comm.metrics import (
     Qfunc,
     calcEVM,
     calcLinOSNR,
-    calcLinOSNR_v2,
     calcLLR,
     calcOSNRfromPSD,
     calcTDECQ,
@@ -290,11 +290,13 @@ class TestOSNR:
         assert np.all(calcLinOSNR(10, 0, 0.2, 80, 35, lossIn=3)[1:] < ref[1:])
         assert np.all(calcLinOSNR(10, 0, 0.2, 80, 35, lossOut=3)[1:] < ref[1:])
 
-    def test_closed_form_matches_the_recursive_osnr(self):
-        losses = {"lossIn": 2, "lossOut": 3}
-        assert calcLinOSNR_v2(10, 0, 0.2, 80, 35, **losses) == pytest.approx(
-            calcLinOSNR(10, 0, 0.2, 80, 35, **losses)[-1]
-        )
+    def test_recursive_osnr_matches_the_closed_form(self):
+        Ns, Pin, OSNRin, NF, lossOut = 10, 0, 35, 4.5, 3
+        OSNR = calcLinOSNR(Ns, Pin, 0.2, 80, OSNRin, NF, lossIn=2, lossOut=lossOut)
+        G = 10 ** ((0.2 * 80 + 2 + lossOut) / 10)
+        Pase = (G * 10 ** (NF / 10) - 1) * const.h * 193.1e12 * 12.5e9 / 1e-3
+        Pn = Ns * Pase + 10 ** ((Pin - OSNRin + lossOut) / 10)
+        assert OSNR[-1] == pytest.approx(Pin + lossOut - 10 * np.log10(Pn))
 
     def test_gn_model_is_ase_limited_at_low_power(self):
         param = parameters()
@@ -332,6 +334,11 @@ class TestOSNR:
         Psd = np.full(len(freqs), N0)
         Psig = 10 ** (OSNR / 10) * N0 * 12.5e9
         Psd[(freqs >= Fc - 16e9) & (freqs < Fc + 16e9)] += Psig / 32e9
-        assert calcOSNRfromPSD(Psd, Fc, freqs, 34e9, 50e9) == pytest.approx(
-            OSNR, abs=0.01
+        inBand = calcOSNRfromPSD(Psd, Fc, freqs, 34e9, 50e9)
+        outOfBand = calcOSNRfromPSD(
+            Psd, Fc, freqs, 34e9, noiseBand=(Fc + 30e9, Fc + 60e9)
         )
+        assert inBand == pytest.approx(OSNR, abs=0.01)
+        assert outOfBand == pytest.approx(OSNR, abs=0.01)
+        with pytest.raises(ValueError):
+            calcOSNRfromPSD(Psd, Fc, freqs, 34e9, 33e9)
