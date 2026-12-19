@@ -355,13 +355,16 @@ def edfParams(param_edfa):
         param_edf.lbFl = fileT[:, 0] * 1e-9
     elif param_edfa.fileunit == "m":
         param_edf.lbFl = fileT[:, 0]
-    elif param_edfa.fileunit == "Hz'":
+    elif param_edfa.fileunit == "Hz":
         param_edf.lbFl = c / fileT[:, 0]
     elif param_edfa.fileunit == "THz":
         param_edf.lbFl = c / fileT[:, 0] * 1e-12
     else:
         logg.error("edfaSM.fileunit invalid argument - [nm - m - Hz - THz].")
         return None
+    # Sort by wavelength, as required by the interpolations in edfaSM
+    order = np.argsort(param_edf.lbFl)
+    param_edf.lbFl, fileT = param_edf.lbFl[order], fileT[order, :]
     # Logitudinal step
     param_edf.dr = param_edfa.a / param_edfa.longSteps
     param_edf.r = np.arange(0, param_edfa.a, param_edf.dr)
@@ -378,18 +381,18 @@ def edfParams(param_edfa):
         )
         if param_edfa.algo == "Giles_spatial":
             param_edf.gamma = gamma
-            ik = (
+            i_k = (
                 lambda r: 1
                 / np.pi
                 * (
                     v
                     / (param_edfa.a * V)
-                    * jv(0, u * param_edfa.r / param_edfa.a)
+                    * jv(0, u * r / param_edfa.a)
                     / jv(1, u)
                 )
                 ** 2
             )
-            param_edf.i_k = [i_k(x) for x in param_edfa.r]
+            param_edf.i_k = [i_k(x) for x in param_edf.r]
     else:
         w_gauss = get_mode_radius(param_edfa.gmtc, param_edfa.a, V, v, u)
         if w_gauss is None:
@@ -619,16 +622,15 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
         param_edfa.gamma = np.interp(
             c / param_edfa.freq, param_edf.lbFl, param_edf.gamma
         )
-        param_edfa.i_k = interpolate.interp2d(
-            param_edf.lbFl, param_edf.r, param_edf.i_k, kind="cubic"
-        )(c / param_edfa.freq, param_edf.r)
+        # field profile at each radius (rows) and wavelength (columns)
+        fieldProfile = interpolate.CubicSpline(param_edf.lbFl, param_edf.i_k, axis=1)
+        lbMin, lbMax = param_edf.lbFl[0], param_edf.lbFl[-1]
+        param_edfa.i_k = fieldProfile(np.clip(c / param_edfa.freq, lbMin, lbMax))
         # BCKPUMP + BASEX + BASEY
         absCrossAdd = np.interp(c / freqAdd, param_edf.lbFl, param_edf.absCross)
         emiCrossAdd = np.interp(c / freqAdd, param_edf.lbFl, param_edf.emiCross)
         gammaAdd = np.interp(c / freqAdd, param_edf.lbFl, param_edf.gamma)
-        i_kAdd = interpolate.interp2d(
-            param_edf.lbFl, param_edf.r, param_edf.i_k, kind="cubic"
-        )(c / freqAdd, param_edf.r)
+        i_kAdd = fieldProfile(np.clip(c / freqAdd, lbMin, lbMax))
         # Eval string
         evalStr = "solve_ivp(gilesSpatial, zSpan, pInit, method='DOP853', rtol = 5e-4, atol = 5e-7, args=(param_edfa,param_edf))"
     elif param_edfa.algo == "Giles_spectrum":
