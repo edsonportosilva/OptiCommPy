@@ -41,7 +41,6 @@ Core digital signal processing utilities (:mod:`optic.dsp.core`)
 """Digital signal processing utilities."""
 import logging as logg
 
-import matplotlib.pyplot as plt
 import numpy as np
 from numba import njit, prange
 from scipy import signal
@@ -591,7 +590,8 @@ def lowPassFIR(fc, fs, N, typeF="rect", order=4):
         H = H * np.exp(1j * 2 * np.pi * f * (τg - d / fs))
         h = np.real(np.fft.ifft(H))
     else:
-        raise ValueError("typeF must be 'rect', 'gauss' or 'bessel'.")
+        logg.error("typeF must be 'rect', 'gauss' or 'bessel'.")
+        return None
     h = h / np.sum(h)  # Normalize the filter coefficients
 
     return h
@@ -881,7 +881,7 @@ def _symbolSyncParams(rx, tx, mode="amp", guard=2):
         featRx = np.real(rx)
         featTx = [np.real(tx), np.imag(tx)]
     else:
-        raise ValueError("Synchronization mode should be 'amp' or 'real'.")
+        logg.error("Synchronization mode should be 'amp' or 'real'.")
 
     # find the transmitted sequence and the time delay associated to each received mode
     swap, delay = _assignTributaries(featRx, featTx, guard)
@@ -1521,11 +1521,6 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False):
     -------
     y : np.array
         The filtered output signal.
-
-    Raises
-    ------
-    ValueError
-        If NFFT is not greater than the length of the filter `h`.
 
     Notes
     -----

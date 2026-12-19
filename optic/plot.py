@@ -18,6 +18,7 @@ Customized functions for plotting and vizualization (:mod:`optic.plot`)
 
 """Plot utilities."""
 import copy
+import logging as logg
 import warnings
 
 import matplotlib as mpl
@@ -134,7 +135,8 @@ def pconst(x, lim=True, R=1.25, pType="fancy", cmap="turbo", whiteb=True, figsiz
     modes).
     """
     if pType not in ("fancy", "fast"):
-        raise ValueError('pType must be either "fancy" or "fast"')
+        logg.error('pType must be either "fancy" or "fast"')
+        return None
 
     signals = [_columns(pnorm(s)) for s in (x if isinstance(x, list) else [x])]
     nModes = signals[0].shape[1]
@@ -385,9 +387,10 @@ def _eyeAxes(ax, nParts, dpi):
 
     axesList = list(np.ravel(ax))
     if len(axesList) != nParts:
-        raise ValueError(
+        logg.error(
             f"ax must hold {nParts} axes (one for each eye diagram), got {len(axesList)}"
         )
+        return None
 
     return axesList
 
@@ -519,10 +522,13 @@ def eyediagram(
     >>> plt.show()
     """
     if ptype not in ("fast", "fancy"):
-        raise ValueError("ptype must be either 'fast' or 'fancy'")
+        logg.error("ptype must be either 'fast' or 'fancy'")
+        return None
 
     waveforms = _eyeWaveforms(sigIn, Nsamples, plotlabel.strip() if plotlabel else "")
     axesList = _eyeAxes(ax, len(waveforms), dpi)
+    if axesList is None:
+        return None
 
     for (y, label), axEye in zip(waveforms, axesList):
         xPlot, yPlot = _eyeCoordinates(y, SpS, n)

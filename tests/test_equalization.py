@@ -177,10 +177,23 @@ class TestMimoAdaptEqualizer:
         assert np.all(snrPerMode(out, symb) > 20)
 
     @pytest.mark.parametrize("alg", ["nlms", "da-rde", "rls"])
-    def test_data_aided_algorithms_require_a_reference(self, domain, alg):
+    def test_data_aided_algorithms_require_a_reference(self, domain, alg, caplog):
         sig, _ = pdmSignal(np.eye(2), nSymb=2000)
-        with pytest.raises(ValueError, match="symbRef"):
-            equalize(sig, None, alg=alg, mu=1e-3, domain=domain)
+        assert equalize(sig, None, alg=alg, mu=1e-3, domain=domain) is None
+        assert "symbRef is required" in caplog.text
+
+    def test_invalid_parameters_are_logged(self, domain, caplog):
+        sig, symb = pdmSignal(np.eye(2), nSymb=2000)
+        assert equalize(sig, symb, alg="nlms", mu=1e-3, domain=domain + "_") is None
+        assert "param.domain" in caplog.text
+        stages = {"alg": ["nlms", "dd-lms"], "mu": [1e-3], "L": [1000, 1000]}
+        assert equalize(sig, symb, domain=domain, **stages) is None
+        assert "param.L and param.mu" in caplog.text
+        assert equalize(sig, symb, alg="lms", mu=1e-3, domain=domain) is None
+        assert "Invalid param.alg" in caplog.text
+        if domain == "freq":
+            assert equalize(sig, symb, alg="nlms", mu=1e-3, nTaps=15, Nfft=8) is None
+            assert "param.Nfft" in caplog.text
 
     def test_cma_radius_accounts_for_the_constellation_shaping(self, domain):
         # static and ideal channel: errSq is the squared deviation from the CMA radius
@@ -285,11 +298,26 @@ class TestIqOrthogonalization:
         np.testing.assert_allclose(out1D, out[:, 0], rtol=1e-5)
         np.testing.assert_array_equal(rx, original)
 
-    def test_invalid_inputs_raise(self, alg):
-        with pytest.raises(ValueError, match="alg"):
-            self.compensate(np.ones(10, dtype=complex), alg + "_")
-        with pytest.raises(ValueError, match="complex"):
-            self.compensate(np.ones(10), alg)
-        with pytest.raises(ValueError, match="dependent|ellipse"):
-            x = np.random.default_rng(0).normal(size=1000)
-            self.compensate(x * (1 + 1j), alg)
+    def test_invalid_inputs_are_logged(self, alg, caplog):
+        assert self.compensate(np.ones(10, dtype=complex), alg + "_") is None
+        assert "param.alg" in caplog.text
+        assert self.compensate(np.ones(10), alg) is None
+        assert "complex-valued" in caplog.text
+
+    @pytest.mark.parametrize("shape", ["line", "hyperbola"])
+    def test_mode_is_preserved_if_the_imbalance_cannot_be_estimated(self, alg, shape, caplog):
+        ideal, _ = pdmSignal(np.eye(2), nSymb=2000)
+        rx = self.impair(ideal)
+        t = np.random.default_rng(0).uniform(-2, 2, len(rx))
+        if shape == "line":
+            rx[:, 0] = t * (1 + 1j)
+        else:
+            if alg != "ellipse":
+                pytest.skip("only the ellipse fitting depends on the shape")
+            rx[:, 0] = np.sign(t) * np.cosh(t) + 1j * np.sinh(t)
+        out, ampImb, phaseImb = self.compensate(rx, alg, returnResults=True)
+        assert "mode 0 was not compensated" in caplog.text
+        np.testing.assert_array_equal(out[:, 0], rx[:, 0])
+        np.testing.assert_array_equal(np.isnan(ampImb), [True, False])
+        np.testing.assert_array_equal(np.isnan(phaseImb), [True, False])
+        assert not np.allclose(out[:, 1], rx[:, 1])

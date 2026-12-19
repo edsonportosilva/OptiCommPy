@@ -111,11 +111,6 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False, prec=None):
     y : ndarray
         The filtered output signal.
 
-    Raises
-    ------
-    ValueError
-        If NFFT is not greater than the length of the filter `h`.
-
     """
 
     if prec is None:

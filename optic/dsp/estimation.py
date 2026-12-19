@@ -13,9 +13,14 @@ DSP algorithms for parameter estimation (:mod:`optic.dsp.estimation`)
 """
 
 """Estimators of physical/device parameters from simulated or experimental data."""
+import logging as logg
+
 import numpy as np
 import scipy.constants as const
 from scipy.optimize import least_squares
+from scipy.signal import correlate
+
+from optic.dsp.core import compensateIQSkew
 
 
 def _zToIQParams(g, φ):
@@ -49,7 +54,8 @@ def _iqEllipseFit(x):
 
     Returns the center of the ellipse and a matrix proportional to the covariance of
     the I and Q components of a signal uniformly distributed over it, i.e. the matrix R
-    in (v - center)^T R^-1 (v - center) = constant, with v = [I, Q]^T.
+    in (v - center)^T R^-1 (v - center) = constant, with v = [I, Q]^T. If the samples do
+    not describe an ellipse, the entries of the matrix are NaN.
     """
     # normalize the samples to improve the conditioning of the problem
     center, cov = _iqCovariance(x)
@@ -65,7 +71,7 @@ def _iqEllipseFit(x):
 
     A = np.array([[a, b / 2], [b / 2, c]])
     if a <= 0 or np.linalg.det(A) <= 0:
-        raise ValueError("The samples do not describe an ellipse in the IQ plane.")
+        return center, np.full((2, 2), np.nan)
 
     R = np.linalg.inv(A)
     center = center - 0.5 * scale * (R @ np.array([d, e]))
@@ -186,11 +192,13 @@ def estimateIQImbalanceWL(H, H_, param=None):
     H = np.atleast_2d(np.asarray(H))
     H_ = np.atleast_2d(np.asarray(H_))
     if H.shape != H_.shape:
-        raise ValueError("H and H_ must have the same shape.")
+        logg.error("H and H_ must have the same shape.")
+        return None
 
     nModes = int(np.round(np.sqrt(H.shape[0])))
     if nModes**2 != H.shape[0]:
-        raise ValueError("H must have nModes**2 rows.")
+        logg.error("H must have nModes**2 rows.")
+        return None
     nTaps = H.shape[1]
 
     Fs = SpS * Rs
@@ -232,8 +240,6 @@ def estimateIQImbalanceWL(H, H_, param=None):
 
         # amplitude imbalance: g = (1+ε)/(1-ε)
         g = np.exp(np.sum(w * np.log(np.abs(z))))
-        ε = (g - 1) / (g + 1)
-        ampImb[N] = 20 * np.log10(1 + ε)
 
         # phase: arg z(f) = φ - 2πfτ (unwrapped from the band center)
         i0 = np.argmin(np.abs(fb))
@@ -245,7 +251,7 @@ def estimateIQImbalanceWL(H, H_, param=None):
         sw = np.sqrt(w)
         φ, τ = np.linalg.lstsq(A * sw[:, None], phase * sw, rcond=None)[0]
 
-        phaseImb[N] = np.angle(np.exp(1j * φ))
+        ampImb[N], phaseImb[N] = _zToIQParams(g, φ)
         timeSkew[N] = τ
 
     if printResults:
@@ -347,7 +353,8 @@ def estimateIQImbalanceBlind(sigIn, param=None):
     nModes = x.shape[1]
     nBlocks = x.shape[0] // Nfft
     if nBlocks < 1:
-        raise ValueError("sigIn must have at least Nfft samples.")
+        logg.error("sigIn must have at least Nfft samples.")
+        return None
 
     Fs = SpS * Rs
     f = np.fft.fftfreq(Nfft, 1 / Fs)
@@ -601,9 +608,6 @@ def estimateIQSkewRef(rx, tx, param=None):
     Fs = getattr(param, "Fs", None)
     maxSkew = getattr(param, "maxSkew", None)
     printResults = getattr(param, "printResults", False)
-
-    from scipy.signal import correlate
-    from optic.dsp.core import compensateIQSkew
 
     rx = np.asarray(rx)
     tx = np.asarray(tx)

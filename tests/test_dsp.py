@@ -264,9 +264,9 @@ class TestLowPassFIR:
 
         assert centroid == pytest.approx((N - 1) / 2, abs=0.01)
 
-    def test_unknown_filter_type_raises(self):
-        with pytest.raises(ValueError):
-            lowPassFIR(10.0, 100.0, 11, typeF="butter")
+    def test_unknown_filter_type_is_logged(self, caplog):
+        assert lowPassFIR(10.0, 100.0, 11, typeF="butter") is None
+        assert "typeF must be" in caplog.text
 
 
 class TestFrequencyShift:

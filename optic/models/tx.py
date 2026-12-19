@@ -132,7 +132,8 @@ def simpleWDMTx(param):
         px = np.exp(-param.shapingFactor * np.abs(constSymb) ** 2)
         px = px / np.sum(px)
     else:
-        raise ValueError("Invalid probability distribution.")
+        logg.error("Invalid probability distribution.")
+        return None
     param.pmf = px
 
     # Symbol source parameters

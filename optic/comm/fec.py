@@ -283,12 +283,13 @@ def encodeLDPC(bits, param):
             )
 
     if mode == "DVBS2":
-        k = n - H.shape[0]
-        A = csr_matrix.todense(H[:, :k]).astype(np.uint8)
         if H is None:
-            raise ValueError(
+            logg.error(
                 "H is None. Please provide a valid DVBS2 parity-check matrix."
             )
+            return None
+        k = n - H.shape[0]
+        A = csr_matrix.todense(H[:, :k]).astype(np.uint8)
         return encodeDVBS2(bits, A)
     elif mode == "IEEE_802.11nD2":
         if P1 is None or P2 is None:
@@ -1524,7 +1525,8 @@ def hammingParityCheckMatrix(m, extended=False):
     """
 
     if m < 1:
-        raise ValueError("m must be a positive integer.")
+        logg.error("m must be a positive integer.")
+        return None
 
     # For standard Hamming codes, n = 2^m - 1 and k = n - m.
     # For extended Hamming codes, n = 2^m and k = n - m - 1.
@@ -1534,14 +1536,16 @@ def hammingParityCheckMatrix(m, extended=False):
         n = 2**m
         m = int(np.log2(n))
         if 2**m != n:
-            raise ValueError("For extended Hamming, n must be 2^m.")
+            logg.error("For extended Hamming, n must be 2^m.")
+            return None
         n_std = 2**m - 1
     else:
         # Calculate n
         n = 2**m - 1
         m = int(np.log2(n + 1))
         if 2**m - 1 != n:
-            raise ValueError("For standard Hamming, n must be 2^m - 1.")
+            logg.error("For standard Hamming, n must be 2^m - 1.")
+            return None
         n_std = n
 
     # Build standard H matrix (m x (2^m - 1))
@@ -1603,6 +1607,8 @@ def encodeHamming(bits, param):
 
     # Generate parity-check matrix and corresponding systematic generator matrix
     H = hammingParityCheckMatrix(m, extended)
+    if H is None:
+        return None
     G, _, Hm = par2gen(H)
     param.H = csr_matrix(Hm)
     param.n = H.shape[1]

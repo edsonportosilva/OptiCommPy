@@ -947,7 +947,8 @@ def theoryBER(M, EbN0, constType):
             x = np.sqrt(6 * k * snr[ind] / (M**2 - 1))
             Ps[ind], Pb[ind] = grayPAMErrProb(M, x)
     else:
-        raise ValueError("constType must be 'qam', 'psk', or 'pam'.")
+        logg.error("constType must be 'qam', 'psk', or 'pam'.")
+        return None
 
     return Pb.reshape(EbN0lin.shape)[()]
 
@@ -2309,9 +2310,10 @@ def calcTDECQ(sigRx, sigTx, param=None):
         txPhase = np.argmax(np.var(sigTx.reshape(-1, SpS), axis=0))
         symbTx = sigTx[txPhase::SpS]
     else:
-        raise ValueError(
+        logg.error(
             "sigTx must be a waveform with the length of sigRx or a sequence of len(sigRx)//SpS symbols."
         )
+        return None
     symbTx = pnorm(symbTx - np.mean(symbTx))
     labels = np.digitize(symbTx, pnorm(pamConst(4))[:-1] + 1 / np.sqrt(5))
 

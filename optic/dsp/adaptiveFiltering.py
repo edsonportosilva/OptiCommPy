@@ -1423,7 +1423,8 @@ def coreAdaptEqBlockFD(
     Rrde = np.unique(np.abs(constSymb)).astype(prec)
  
     if Nfft < nTaps:
-        raise ValueError("Nfft must be >= nTaps for overlap-and-save filtering.")
+        logg.error("Nfft must be >= nTaps for overlap-and-save filtering.")
+        return None
  
     Nvalid = Nfft - nTaps + 1  # valid full-rate convolution samples per FFT block
     Lb = max(1, Nvalid // SpS)  # symbols per block, derived from Nfft
@@ -1586,9 +1587,10 @@ def coreAdaptEqBlockFD(
             errBlock = np.tile(prevErr[:, None], (1, LbCur))
  
         else:
-            raise ValueError(
+            logg.error(
                 "Equalization algorithm not specified (or incorrectly specified)."
             )
+            return None
  
         errSq[:, bStart:bEnd] = errBlock
  

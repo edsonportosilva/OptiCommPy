@@ -268,7 +268,7 @@ class TestCalcTDECQ:
         assert len(heq15) == 15
         assert TDECQ15 <= TDECQ5 + 0.05
 
-    def test_raises_for_a_reference_of_wrong_length(self):
+    def test_reference_of_wrong_length_is_logged(self, caplog):
         field, symb = pam4OpticalField(nSymbols=2048)
-        with pytest.raises(ValueError):
-            calcTDECQ(field, symb[:1000], tdecqParams())
+        assert calcTDECQ(field, symb[:1000], tdecqParams()) is None
+        assert "sigTx must be" in caplog.text

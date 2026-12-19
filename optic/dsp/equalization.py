@@ -20,7 +20,6 @@ import logging as logg
 
 import numpy as np
 import scipy.constants as const
-from numba import njit
 from numpy.fft import fft, fftfreq, ifft
 from tqdm.auto import tqdm
 
@@ -226,6 +225,10 @@ def iqOrthogonalization(sigIn, param=None):
     'gsop' and 'lowdin', 'ellipse' requires the samples to be spread over the IQ plane,
     which is not the case, e.g., for QPSK at one sample per symbol with constant phase.
 
+    If the imbalance of a mode cannot be estimated (e.g. linearly dependent I and Q
+    components), an error is logged, the mode is returned without compensation and its
+    estimated parameters are set to NaN.
+
     The time skew between I and Q is neither estimated nor compensated. If present, it
     should be removed first (see :func:`optic.dsp.core.compensateIQSkew` and
     :func:`optic.dsp.estimation.estimateIQSkewRef`).
@@ -247,9 +250,11 @@ def iqOrthogonalization(sigIn, param=None):
     returnResults = getattr(param, "returnResults", False)
 
     if alg not in ("gsop", "lowdin", "ellipse"):
-        raise ValueError("param.alg should be 'gsop', 'lowdin' or 'ellipse'.")
+        logg.error("param.alg should be 'gsop', 'lowdin' or 'ellipse'.")
+        return None
     if not np.iscomplexobj(sigIn):
-        raise ValueError("sigIn should be a complex-valued signal.")
+        logg.error("sigIn should be a complex-valued signal.")
+        return None
 
     input1D = sigIn.ndim == 1
     if input1D:
@@ -268,9 +273,13 @@ def iqOrthogonalization(sigIn, param=None):
         σI, σQ = np.sqrt(np.diag(R))
         ρ = R[0, 1] / (σI * σQ) if σI * σQ > 0 else 1
         if 1 - ρ**2 < 1e-9:
-            raise ValueError(
-                f"The I and Q components of mode {indMode} are linearly dependent."
+            logg.error(
+                f"{alg} - mode {indMode} was not compensated: its I and Q components are "
+                "linearly dependent or do not describe an ellipse."
             )
+            sigOut[:, indMode] = x
+            ampImb[indMode] = phaseImb[indMode] = np.nan
+            continue
 
         # parameters of the IQ imbalance
         ampImb[indMode], phaseImb[indMode] = _zToIQParams(σQ / σI, -np.arcsin(ρ))
@@ -406,16 +415,25 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
     mu = np.full(len(alg), mu) if np.ndim(mu) == 0 else mu
 
     if domain not in ("time", "freq"):
-        raise ValueError("param.domain should be 'time' or 'freq'.")
+        logg.error("param.domain should be 'time' or 'freq'.")
+        return None
+    if domain == "freq" and Nfft < nTaps:
+        logg.error("param.Nfft should be greater than or equal to param.nTaps.")
+        return None
 
-    if symbRef is None or not len(symbRef):
-        dataAided = [a for a in alg if a in ("nlms", "da-rde", "rls")]
+    supported = ("cma", "rde", "nlms", "dd-lms", "da-rde", "rls", "dd-rls", "static")
+    if any(a not in supported for a in alg):
+        logg.error(f"Invalid param.alg: {alg}. Supported algorithms are: {supported}.")
+        return None
+
+    dataAided = [a for a in alg if a in ("nlms", "da-rde", "rls")]
+    if not len(symbRef):
         if dataAided:
-            raise ValueError(f"symbRef is required by the algorithm(s) {dataAided}.")
+            logg.error(f"symbRef is required by the algorithm(s) {dataAided}.")
+            return None
+        symbRef = sigIn.copy()
 
     # We want all the signal sequences to be disposed in columns:
-    if not len(symbRef):
-        symbRef = sigIn.copy()
     try:
         if sigIn.shape[1] > sigIn.shape[0]:
             sigIn = sigIn.T
@@ -456,7 +474,8 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
             totalNumSymb
         ]  # Length of the output (1 sample/symbol) of the training section
     if len(L) < len(alg) or len(mu) < len(alg):
-        raise ValueError("param.L and param.mu should have one value per algorithm.")
+        logg.error("param.L and param.mu should have one value per algorithm.")
+        return None
     if H is None or len(H) == 0:  # if H is not defined
         H = np.zeros((nModes**2, nTaps), dtype=prec)
         outMode = np.arange(nModes)
@@ -467,7 +486,7 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
     if H_ is None or len(H_) == 0:  # if H_ is not defined
         H_ = np.zeros((nModes**2, nTaps), dtype=prec)
 
-    if any(a in ("nlms", "da-rde", "rls") for a in alg):
+    if dataAided:
         refPower = np.mean(np.abs(symbRef) ** 2, axis=0)
         if np.any(np.abs(refPower - 1) > 0.1):
             logg.warning(

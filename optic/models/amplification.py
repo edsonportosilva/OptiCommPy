@@ -274,10 +274,9 @@ def get_mode_radius(model, radius, V, v, u):
     w_gauss : np.array
         Mode radius of the Gaussian-approximated field [m].
 
-    Raises
-    ------
-    TypeError
-        If model is not one of the supported models.
+    Notes
+    -----
+    If model is not one of the supported models, an error is logged and None is returned.
     """
     if model == "Bessel":
         w_gauss = radius * V / u * kv(1, v) / kv(0, v) * jv(0, u)
@@ -290,9 +289,10 @@ def get_mode_radius(model, radius, V, v, u):
     elif model == "Myslinski":
         w_gauss = radius * (0.761 + 1.237 / V**1.5 + 1.429 / V**6)
     else:
-        raise TypeError(
+        logg.error(
             "model invalid argument - [LP01 - Marcuse - Whitley - Desurvire - Myslinski - Bessel]."
         )
+        return None
     return w_gauss
 
 
@@ -341,10 +341,10 @@ def edfParams(param_edfa):
         emission cross-sections (absCross, emiCross) and absorption and gain
         coefficients (absCoef, gainCoef).
 
-    Raises
-    ------
-    TypeError
-        If param_edfa.fileunit is not 'nm', 'm', 'Hz' or 'THz'.
+    Notes
+    -----
+    If param_edfa.fileunit is not 'nm', 'm', 'Hz' or 'THz', or if param_edfa.gmtc is not
+    a supported mode model, an error is logged and None is returned.
     """
     # Create EDF struct
     param_edf = parameters()
@@ -360,7 +360,8 @@ def edfParams(param_edfa):
     elif param_edfa.fileunit == "THz":
         param_edf.lbFl = c / fileT[:, 0] * 1e-12
     else:
-        raise TypeError("edfaSM.fileunit invalid argument - [nm - m - Hz - THz].")
+        logg.error("edfaSM.fileunit invalid argument - [nm - m - Hz - THz].")
+        return None
     # Logitudinal step
     param_edf.dr = param_edfa.a / param_edfa.longSteps
     param_edf.r = np.arange(0, param_edfa.a, param_edf.dr)
@@ -391,6 +392,8 @@ def edfParams(param_edfa):
             param_edf.i_k = [i_k(x) for x in param_edfa.r]
     else:
         w_gauss = get_mode_radius(param_edfa.gmtc, param_edfa.a, V, v, u)
+        if w_gauss is None:
+            return None
         gamma = 1 - np.exp(-2 * (param_edfa.b / w_gauss) ** 2)
         if param_edfa.algo == "Giles_spatial":
             param_edf.gamma = gamma
@@ -434,11 +437,10 @@ def edfaArgs(param_edfa):
     param_edfa : core.parameters
         The same object with all fields defined.
 
-    Raises
-    ------
-    TypeError
-        If the control type or the algorithm is invalid, or if the Giles
-        parameter file does not exist.
+    Notes
+    -----
+    If the control type or the algorithm is invalid, or if the Giles parameter file
+    does not exist, an error is logged and None is returned.
     """
     # gain or power control parameters
     param_edfa.type = getattr(param_edfa, "type", "AGC")
@@ -481,10 +483,12 @@ def edfaArgs(param_edfa):
 
     # Verify amplification type
     if param_edfa.type not in ("AGC", "APC", "none"):
-        raise TypeError("edfaSM.type invalid argument - [AGC, APC, none].")
+        logg.error("edfaSM.type invalid argument - [AGC, APC, none].")
+        return None
     # Verify giles file
     if not (os.path.exists(param_edfa.file)):
-        raise TypeError(f"{param_edfa.file} file doesn't exist.")
+        logg.error(f"{param_edfa.file} file doesn't exist.")
+        return None
     # Verify algorithm argument
     if param_edfa.algo not in (
         "Giles_spatial",
@@ -493,9 +497,10 @@ def edfaArgs(param_edfa):
         "Jopson",
         "Inhomogeneous",
     ):
-        raise TypeError(
+        logg.error(
             "edfaSM.algo invalid argument - [Giles_spatial, Giles_spectrum, Saleh, Jopson, Inhomogeneous]."
         )
+        return None
 
     return param_edfa
 
@@ -528,6 +533,8 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
     """
     ## Verify arguments
     param_edfa = edfaArgs(param_edfa)
+    if param_edfa is None:
+        return None
 
     if param_edfa.type == "AGC":
         power_in = power_meter(Ei)
@@ -538,13 +545,15 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
     pumpPmpFor = param_edfa.forPump["pump_signal"]
     pumpPmpBck = param_edfa.bckPump["pump_signal"]
     if len(freqPmpFor) != len(pumpPmpFor):
-        raise TypeError(
+        logg.error(
             "edfaSM.forPump invalid argument - number of signals (freq and pump) must be igual."
         )
+        return None
     if len(freqPmpBck) != len(pumpPmpBck):
-        raise TypeError(
+        logg.error(
             "edfaSM.bckPump invalid argument - number of signals (freq and pump) must be igual."
         )
+        return None
     lenPmpFor = np.size(freqPmpFor)
     lenPmpBck = np.size(freqPmpBck)
 
@@ -552,6 +561,8 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
     # Get EDF cross-sections and coeficients parameters from giles parameters file.
     # absCross, emiCross, absCoef, gainCoef = edfParams(param_edfa, lbFl, fileT)
     param_edf = edfParams(param_edfa)
+    if param_edf is None:
+        return None
 
     ## Format input signal
     # Create second pol, if not exists
