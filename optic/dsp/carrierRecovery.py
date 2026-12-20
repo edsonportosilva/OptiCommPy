@@ -11,6 +11,7 @@ DSP algorithms for carrier phase and frequency recovery (:mod:`optic.dsp.carrier
    ddpll          -- Decision-directed phase-locked loop (DD-PLL) carrier phase recovery algorithm.
    viterbi        -- Viterbi & Viterbi carrier phase recovery algorithm.
    fourthPowerFOE -- Frequency offset (FO) estimation and compensation with the 4th-power method.
+   rotationalSymmetry -- Order of the rotational symmetry of a constellation.
    cpr            -- General function to call and configure any of the CPR algorithms in this module.
 """
 
@@ -47,7 +48,7 @@ def cpr(sigIn, param=None, symbTx=None):
 
         - param.alg : CPR algorithm to be used ['bps', 'bpsGPU', 'ddpll', or 'viterbi'] [default: 'bps'].
         - param.shapingFactor : shaping factor, for probabilistic shaped QAM with MB dististribution.[default: 0]
-        - param.constType : constellation type ['qam' or 'psk']. [default: 'qam']
+        - param.constType : constellation type ['qam', 'psk', or 'apsk']. [default: 'qam']
         - param.M : constellation order. [default: 4]
         - param.returnPhases : whether to return the estimated phase shifts along with the output signal. [default: False]
         - param.runFOE : whether to run the Mth-power frequency offset estimation and compensation before CPR. [default: True]
@@ -120,6 +121,9 @@ def cpr(sigIn, param=None, symbTx=None):
     px = px / np.sum(px)
     constSymb /= np.sqrt(np.sum(np.abs(constSymb) ** 2 * px))
 
+    # order of the phase ambiguity used to unwrap the estimated phases
+    symmetry = rotationalSymmetry(constSymb) if alg in {"bps", "bpsGPU"} else 4
+
     # 4th power frequency offset estimation/compensation
     if runFOE:
         logg.info(f"Running frequency offset compensation...")
@@ -135,14 +139,14 @@ def cpr(sigIn, param=None, symbTx=None):
         phaseEst = ddpll(sigIn, Ts, Kv, tau1, tau2, constSymb, symbTx, pilotInd)
     elif alg == "bps":
         logg.info(f"Running BPS carrier phase recovery...")
-        phaseEst = bps(sigIn, N // 2, constSymb, B)
+        phaseEst = bps(sigIn, N // 2, constSymb, B, symmetry)
     elif alg == "bpsGPU":
         try:
             logg.info("Running GPU-based BPS carrier phase recovery...")
-            phaseEst = bpsGPU(sigIn, N // 2, constSymb, B)
+            phaseEst = bpsGPU(sigIn, N // 2, constSymb, B, symmetry)
         except NameError:
             logg.warning("GPU unavailable, switching to CPU processing...")
-            phaseEst = bps(sigIn, N // 2, constSymb, B)
+            phaseEst = bps(sigIn, N // 2, constSymb, B, symmetry)
     elif alg == "viterbi":
         logg.info(f"Running Viterbi&Viterbi carrier phase recovery...")
         if constType in ["psk"]:
@@ -151,7 +155,7 @@ def cpr(sigIn, param=None, symbTx=None):
             phaseEst = viterbi(sigIn, N)
     else:
         logg.error("CPR algorithm incorrectly specified.")
-    phaseEst = np.unwrap(4 * phaseEst, axis=0) / 4
+    phaseEst = np.unwrap(symmetry * phaseEst, axis=0) / symmetry
 
     discard = (
         phaseEst.shape[0] // 4
@@ -169,8 +173,40 @@ def cpr(sigIn, param=None, symbTx=None):
     return (sigOut, phaseEst) if returnPhases else sigOut
 
 
+def rotationalSymmetry(constSymb, tol=1e-5):
+    r"""
+    Calculate the order of the rotational symmetry of a constellation.
+
+    Parameters
+    ----------
+    constSymb : complex-valued np.array
+        Constellation symbols.
+    tol : float, optional
+        Tolerance of the comparison between the symbols, relative to the largest
+        amplitude of the constellation. [default: 1e-5]
+
+    Returns
+    -------
+    int
+        Largest integer :math:`k` for which a rotation of :math:`2\pi/k` maps the
+        constellation onto itself, e.g. 4 for square QAM and :math:`M` for M-PSK.
+
+    """
+    constSymb = np.asarray(constSymb).flatten()
+    tol = tol * np.max(np.abs(constSymb))
+
+    for k in range(len(constSymb), 1, -1):
+        rotated = constSymb * np.exp(2j * np.pi / k)
+        dist = np.abs(rotated[:, None] - constSymb[None, :])
+
+        if np.all(np.min(dist, axis=1) < tol):
+            return k
+
+    return 1
+
+
 @njit(fastmath=True, cache=True)
-def bps(sigIn, N, constSymb, B):
+def bps(sigIn, N, constSymb, B, symmetry=4):
     r"""
     Blind phase search (BPS) algorithm
 
@@ -184,6 +220,9 @@ def bps(sigIn, N, constSymb, B):
         Complex-valued constellation.
     B : int
         number of test phases.
+    symmetry : int, optional
+        order of the rotational symmetry of the constellation (see
+        :func:`rotationalSymmetry`). [default: 4]
 
     Returns
     -------
@@ -194,11 +233,15 @@ def bps(sigIn, N, constSymb, B):
     -----
     The blind phase search (BPS) algorithm is a feedforward carrier phase estimator
     that works with any constellation. Due to the rotational symmetry of square QAM
-    constellations, the phase is only identifiable modulo :math:`\pi/2`, so
-    :math:`B` test phases are distributed within this interval,
+    constellations, the phase is only identifiable modulo :math:`\pi/2`. In general,
+    for a constellation with rotational symmetry of order :math:`k`, it is identifiable
+    modulo :math:`2\pi/k`, so :math:`B` test phases are distributed within this interval,
 
     .. math::
-        \varphi_b = \frac{b}{B}\,\frac{\pi}{2}, \qquad b = 0, 1, \ldots, B-1. \tag{1}
+        \varphi_b = \frac{b}{B}\,\frac{2\pi}{k}, \qquad b = 0, 1, \ldots, B-1. \tag{1}
+
+    If the test phases covered a larger interval, different ones would be equivalent
+    and the estimate would jump randomly between them.
 
     For each received symbol :math:`y[k]` and test phase, the squared distance
     between the rotated symbol and the closest constellation point is computed,
@@ -214,7 +257,7 @@ def bps(sigIn, N, constSymb, B):
         \hat{\varphi}[k] = \arg\min_{\varphi_b} \sum_{n=-N}^{N} d_b[k+n]. \tag{3}
 
     The phase-corrected symbols are :math:`y[k]e^{j\hat{\varphi}[k]}`. The
-    :math:`\pi/2` ambiguity of the estimates is removed later by phase unwrapping
+    :math:`2\pi/k` ambiguity of the estimates is removed later by phase unwrapping
     (see :func:`cpr`).
 
     References
@@ -224,7 +267,7 @@ def bps(sigIn, N, constSymb, B):
     nModes = sigIn.shape[1]
     windowLen = 2 * N + 1
 
-    testPhases = np.arange(0, B) * (np.pi / 2) / B  # test phases
+    testPhases = np.arange(0, B) * (2 * np.pi / symmetry) / B  # test phases
     rotations = np.exp(1j * testPhases)
 
     constReal = constSymb.real.copy()

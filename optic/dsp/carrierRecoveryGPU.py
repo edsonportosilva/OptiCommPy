@@ -98,7 +98,7 @@ def ceilDiv(a, b):
     return -(-a // b)
 
 
-def bpsGPU(sigIn, N, constSymb, B):
+def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
     r"""
     Blind phase search (BPS) algorithm
 
@@ -112,6 +112,9 @@ def bpsGPU(sigIn, N, constSymb, B):
         Complex-valued constellation.
     B : int
         number of test phases.
+    symmetry : int, optional
+        order of the rotational symmetry of the constellation (see
+        :func:`optic.dsp.carrierRecovery.rotationalSymmetry`). [default: 4]
 
     Returns
     -------
@@ -121,10 +124,11 @@ def bpsGPU(sigIn, N, constSymb, B):
     Notes
     -----
     This is the GPU (CuPy) implementation of the blind phase search algorithm: for
-    :math:`B` test phases :math:`\varphi_b = \frac{b}{B}\frac{\pi}{2}`, the squared
-    distances between the rotated symbols :math:`y[k]e^{j\varphi_b}` and the closest
-    constellation points are summed over a window of :math:`2N+1` symbols, and the
-    test phase with the smallest sum is selected. See
+    :math:`B` test phases :math:`\varphi_b = \frac{b}{B}\frac{2\pi}{k}`, where
+    :math:`k` is the order of the rotational symmetry of the constellation, the
+    squared distances between the rotated symbols :math:`y[n]e^{j\varphi_b}` and the
+    closest constellation points are summed over a window of :math:`2N+1` symbols,
+    and the test phase with the smallest sum is selected. See
     :func:`optic.dsp.carrierRecovery.bps` for the description of the algorithm.
 
     The signal is processed in blocks of fixed size, so that the memory used in the
@@ -139,7 +143,7 @@ def bpsGPU(sigIn, N, constSymb, B):
     nSymb, nModes = sigIn.shape
     windowLen = 2 * N + 1
 
-    ϕ_test = np.arange(0, B) * (np.pi / 2) / B  # test phases
+    ϕ_test = np.arange(0, B) * (2 * np.pi / symmetry) / B  # test phases
     rotations = cp.asarray(np.exp(1j * ϕ_test), dtype=cp.complex64)
 
     # square QAM constellations are the grid formed by their real and imaginary parts

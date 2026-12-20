@@ -20,6 +20,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- `cpr` with `bps` or `bpsGPU`: the estimated phase jumped between equivalent angles for PSK and APSK constellations with more than 4 symbols, and phases outside the interval of π/2 could not be tracked for BPSK. The test phases and the unwrapping now follow the rotational symmetry of the constellation.
 - `bpsGPU` failed with some CuPy versions on GPUs with compute capability below 7.0.
 - The notebook `benchmarck_GPU_processing` runs with the current API.
 - `manakovSSF` and `manakovDBP` failed to save the spans of signals with more than one pair of polarizations propagated in parallel.
