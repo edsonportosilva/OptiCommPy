@@ -84,7 +84,7 @@ def _formatConstellationAxes(ax):
 # ----------------------------------------------------------- constellations
 
 
-def pconst(x, lim=True, R=1.25, pType="fancy", cmap="turbo", whiteb=True, figsize=None):
+def pconst(x, lim=True, R=1.25, pType="fancy", cmap="turbo", whiteb=True, figsize=None, title=None):
     """
     Plot signal constellations.
 
@@ -117,6 +117,10 @@ def pconst(x, lim=True, R=1.25, pType="fancy", cmap="turbo", whiteb=True, figsiz
 
     figsize : tuple, optional
         Figure size. If None, the default size of matplotlib is used.
+        Defaults to None.
+
+    title : str, optional
+        Title of the figure.
         Defaults to None.
 
     Returns
@@ -162,6 +166,9 @@ def pconst(x, lim=True, R=1.25, pType="fancy", cmap="turbo", whiteb=True, figsiz
         if lim:
             ax.set_xlim(-radius, radius)
             ax.set_ylim(-radius, radius)
+
+    if title is not None:
+        fig.suptitle(title)
 
     if nModes > 1:
         fig.tight_layout()
