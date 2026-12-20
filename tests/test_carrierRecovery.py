@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from optic.comm.modulation import grayMapping
-from optic.dsp.carrierRecovery import cpr, rotationalSymmetry
+from optic.dsp.carrierRecovery import cpr, fourthPowerFOE, rotationalSymmetry
 from optic.dsp.core import pnorm
 from optic.utils import parameters
 
@@ -113,3 +113,58 @@ def test_ddpll_accepts_1D_signals(runFOE, reference, pilots):
 
     dist = np.abs(sigOut[1000:, None] - constSymb)
     assert np.mean(np.argmin(dist, axis=1) != indTx[1000:]) < 1e-3
+
+
+def _signalWithOffset(nSymb, foNorm, M=4, constType="qam", dtype=np.complex128):
+    """Noisy symbols with the frequency offsets foNorm (relative to the symbol rate)."""
+    rng = np.random.default_rng(2)
+    shape = (nSymb, len(foNorm))
+    symb = pnorm(grayMapping(M, constType))[rng.integers(0, M, shape)]
+    noise = 0.03 * (rng.normal(size=shape) + 1j * rng.normal(size=shape))
+    rotation = np.exp(2j * np.pi * np.outer(np.arange(nSymb), foNorm))
+    return (symb * rotation + noise).astype(dtype)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("nSymb", [1, 1000, 4096, 5003])  # 5003 is prime
+@pytest.mark.parametrize(
+    "M, constType, order", [(4, "qam", 4), (2, "psk", 2), (8, "psk", 8)]
+)
+def test_foe_estimates_and_removes_the_offset(M, constType, order, nSymb, dtype):
+    Fs = 32e9
+    foNorm = np.array([0.4, -0.3, 0.0]) / order if nSymb > 1 else np.zeros(3)
+    sig = _signalWithOffset(nSymb, foNorm, M, constType, dtype)
+    sigRef = sig.copy()
+
+    sigOut, fo = fourthPowerFOE(sig, Fs, order)
+
+    assert np.max(np.abs(fo / Fs - foNorm)) <= 0.51 / (order * nSymb)
+    assert sigOut.dtype == dtype
+    np.testing.assert_array_equal(sig, sigRef)  # the input is not modified
+
+    t = np.arange(nSymb) / Fs
+    expected = sig * np.exp(-2j * np.pi * np.outer(t, fo))
+    atol = 1e-6 if dtype == np.complex64 else 1e-10
+    np.testing.assert_allclose(sigOut, expected, atol=atol)
+
+
+@pytest.mark.parametrize("scale", [1e-6, 1, 1e4])
+def test_foe_does_not_depend_on_the_signal_power(scale):
+    # high orders would overflow the single precision without normalization
+    sig = _signalWithOffset(4096, [0.2 / 16], 16, "psk")
+
+    np.testing.assert_array_equal(
+        fourthPowerFOE(scale * sig, 1.0, 16)[1], fourthPowerFOE(sig, 1.0, 16)[1]
+    )
+
+
+def test_foe_accepts_1D_and_null_signals():
+    sig = _signalWithOffset(1000, [0.05])
+    sigOut, fo = fourthPowerFOE(sig[:, 0], 1.0)
+    sigOut2D, fo2D = fourthPowerFOE(sig, 1.0)
+
+    assert fo == fo2D[0]
+    np.testing.assert_array_equal(sigOut, sigOut2D[:, 0])
+
+    sigOut, fo = fourthPowerFOE(np.zeros((100, 2), dtype=complex), 1.0)
+    assert np.all(sigOut == 0) and np.all(fo == 0)

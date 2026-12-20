@@ -14,6 +14,7 @@ All notable changes to OptiCommPy are documented in this file.
 
 ### Changed
 - `bpsGPU` was rewritten with dedicated GPU kernels: it is much faster, works in single precision and processes the signal in blocks, so that the memory used is small and no longer depends on the size of the constellation.
+- `fourthPowerFOE` is about 3 to 4 times faster, and about 10 times faster if the length of the signal has large prime factors. In this case the signal is padded with zeros before the FFT, so the estimate can differ slightly from previous versions. It also accepts one-dimensional signals.
 - **Manakov models:** the CPU and GPU versions of `manakovSSF`, `manakovSSFwRaman` and `manakovDBP` share a single split-step core (`optic.models.manakovCore`).
 - `edc` warns if the filter length is calculated without the symbol rate `Rs`.
 - **Metrics:** the first argument of `GNmodel_OSNR` and `GN_Model_NyquistWDM` is now named `Bch` (channel bandwidth) instead of `Rs`.

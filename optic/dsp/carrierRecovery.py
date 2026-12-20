@@ -19,7 +19,7 @@ import logging as logg
 
 import numpy as np
 from numba import njit
-from numpy.fft import fft, fftfreq
+from scipy.fft import fft, next_fast_len
 
 from optic.comm.modulation import grayMapping
 from optic.dsp.core import movingAverage, pnorm
@@ -130,10 +130,8 @@ def cpr(sigIn, param=None, symbTx=None):
     # 4th power frequency offset estimation/compensation
     if runFOE:
         logg.info(f"Running frequency offset compensation...")
-        if constType in ["psk", "apsk"]:
-            sigIn, fo = fourthPowerFOE(sigIn, 1 / Ts, M)
-        else:
-            sigIn, fo = fourthPowerFOE(sigIn, 1 / Ts, 4)
+        order = M if constType in ["psk", "apsk"] else 4
+        sigIn, fo = fourthPowerFOE(sigIn, 1 / Ts, order)
         sigIn = pnorm(sigIn)
         logg.info(f"Estimated frequency offset (MHz): {np.round(fo/1e6, 3)}")
 
@@ -506,22 +504,144 @@ def fourthPowerFOE(sigIn, Fs, M=4):
         y_c[k] = y[k]\,e^{-j2\pi\Delta\hat{f}\,kT_s}. \tag{2}
 
     The estimation range is :math:`|\Delta f| < F_s/(2M)`, and the resolution is
-    :math:`F_s/(MN)`, where :math:`F_s` is the sampling rate and :math:`N` the number
-    of samples.
+    :math:`F_s/(MN)`, where :math:`F_s` is the sampling rate and :math:`N` the length
+    of the DFT. The DFT has the length of the signal, unless it has large prime
+    factors. In this case, the signal is padded with zeros up to the next length with
+    a fast transform. The spectrum is calculated in single precision, since only the
+    location of its peak is used.
 
     References
     ----------
     [1] S. J. Savory, “Digital coherent optical receivers: Algorithms and subsystems”, IEEE Journal on Selected Topics in Quantum Electronics, vol. 16, nº 5, p. 1164–1179, set. 2010, doi: 10.1109/JSTQE.2010.2044751.
     """
-    Nfft = sigIn.shape[0]
+    input1D = sigIn.ndim == 1
+    if input1D:
+        sigIn = sigIn.reshape(-1, 1)
+    if not np.iscomplexobj(sigIn):
+        sigIn = sigIn.astype(np.complex128)
 
-    f = Fs * fftfreq(Nfft)
-    t = np.arange(0, Nfft) * 1 / Fs
+    Nfft = next_fast_len(sigIn.shape[0])
 
-    # spectral peak of the M-th power signal of each mode
-    indFO = np.argmax(np.abs(fft(sigIn**M, axis=0)), axis=0)
-    fo = f[indFO] / M
+    spectrum = fft(_mthPower(sigIn, int(M), Nfft), axis=1, overwrite_x=True)
+    indFO = _spectralPeak(spectrum)
+    indFO[indFO >= (Nfft + 1) // 2] -= Nfft  # negative frequencies
 
-    sigOut = sigIn * np.exp(-1j * 2 * np.pi * np.outer(t, fo))
+    foNorm = indFO / (Nfft * M)  # normalized by the sampling frequency
+    sigOut = _removeFrequencyOffset(sigIn, foNorm)
+    fo = foNorm * Fs
 
-    return sigOut.astype(sigIn.dtype, copy=False), fo
+    return (sigOut[:, 0], fo[0]) if input1D else (sigOut, fo)
+
+
+@njit(fastmath=True, cache=True)
+def _mthPower(sigIn, M, Nfft):
+    """
+    Calculate the M-th power of each mode of a signal, padded with zeros.
+
+    The modes are normalized by their peak amplitudes, so that the result can be stored
+    in single precision without overflow for any M. This does not affect the location
+    of the spectral peaks.
+
+    Parameters
+    ----------
+    sigIn : complex-valued np.array
+        Input signal, with shape (nSymbols, nModes).
+    M : int
+        Power order.
+    Nfft : int
+        Length of the output.
+
+    Returns
+    -------
+    complex-valued np.array
+        M-th power of the signal, with shape (nModes, Nfft).
+    """
+    nSymbols, nModes = sigIn.shape
+    sigPow = np.zeros((nModes, Nfft), dtype=np.complex64)
+
+    for n in range(nModes):
+        peak = 0.0
+        for k in range(nSymbols):
+            peak = max(peak, sigIn[k, n].real ** 2 + sigIn[k, n].imag ** 2)
+        scale = 1 / np.sqrt(peak) if peak > 0 else 1.0
+
+        for k in range(nSymbols):
+            # exponentiation by squaring
+            base = complex(sigIn[k, n]) * scale
+            power = 1.0 + 0.0j
+            exponent = M
+            while exponent > 1:
+                if exponent & 1:
+                    power *= base
+                base *= base
+                exponent >>= 1
+            sigPow[n, k] = power * base
+
+    return sigPow
+
+
+@njit(fastmath=True, cache=True)
+def _spectralPeak(spectrum):
+    """
+    Find the index of the largest magnitude of each row of a spectrum.
+
+    Parameters
+    ----------
+    spectrum : complex-valued np.array
+        Spectra, with shape (nModes, Nfft).
+
+    Returns
+    -------
+    int np.array
+        Index of the peak of each mode.
+    """
+    nModes, Nfft = spectrum.shape
+    indPeak = np.zeros(nModes, dtype=np.int64)
+
+    for n in range(nModes):
+        peak = -1.0
+        for k in range(Nfft):
+            mag = spectrum[n, k].real ** 2 + spectrum[n, k].imag ** 2
+            if mag > peak:
+                peak = mag
+                indPeak[n] = k
+
+    return indPeak
+
+
+@njit(fastmath=True, cache=True)
+def _removeFrequencyOffset(sigIn, foNorm, blockLen=1024):
+    """
+    Remove the frequency offset of each mode of a signal.
+
+    The complex exponential is factored as the product of its value at the beginning of
+    each block by a table with its values within a block. Only a few exponentials are
+    calculated, without the error accumulation of a recursive oscillator.
+
+    Parameters
+    ----------
+    sigIn : complex-valued np.array
+        Input signal, with shape (nSymbols, nModes).
+    foNorm : real-valued np.array
+        Frequency offset of each mode, normalized by the sampling frequency.
+    blockLen : int, optional
+        Length of the blocks. [default: 1024]
+
+    Returns
+    -------
+    complex-valued np.array
+        Signal without the frequency offsets, with the type of the input.
+    """
+    nSymbols, nModes = sigIn.shape
+    sigOut = np.empty_like(sigIn)
+
+    for n in range(nModes):
+        omega = -2 * np.pi * foNorm[n]
+        table = np.exp(1j * omega * np.arange(blockLen))
+
+        for start in range(0, nSymbols, blockLen):
+            rotStart = np.exp(1j * omega * start)
+            for k in range(min(blockLen, nSymbols - start)):
+                sigOut[start + k, n] = sigIn[start + k, n] * (rotStart * table[k])
+
+    return sigOut
