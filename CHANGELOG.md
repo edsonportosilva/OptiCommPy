@@ -22,6 +22,7 @@ All notable changes to OptiCommPy are documented in this file.
 
 ### Fixed
 - `cpr` with `bps` or `bpsGPU`: the estimated phase jumped between equivalent angles for PSK and APSK constellations with more than 4 symbols, and phases outside the interval of π/2 could not be tracked for BPSK. The test phases and the unwrapping now follow the rotational symmetry of the constellation.
+- `cpr`: the frequency offset estimation was unreliable for APSK constellations, mainly with 64 or more symbols. The power used is now the order of the rotational symmetry of the constellation instead of `M`, which also increases the estimation range.
 - `cpr` with `ddpll` failed for one-dimensional signals, unless two-dimensional reference symbols were given.
 - `bpsGPU` failed with some CuPy versions on GPUs with compute capability below 7.0.
 - The notebook `benchmarck_GPU_processing` runs with the current API.

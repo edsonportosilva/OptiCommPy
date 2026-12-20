@@ -125,12 +125,15 @@ def cpr(sigIn, param=None, symbTx=None):
     constSymb /= np.sqrt(np.sum(np.abs(constSymb) ** 2 * px))
 
     # order of the phase ambiguity used to unwrap the estimated phases
-    symmetry = rotationalSymmetry(constSymb) if alg in {"bps", "bpsGPU"} else 4
+    constSymmetry = rotationalSymmetry(constSymb)
+    symmetry = constSymmetry if alg in {"bps", "bpsGPU"} else 4
 
-    # 4th power frequency offset estimation/compensation
+    # Mth-power frequency offset estimation/compensation
     if runFOE:
         logg.info(f"Running frequency offset compensation...")
-        order = M if constType in ["psk", "apsk"] else 4
+        # lowest power that removes the modulation. Higher ones only amplify the phase
+        # noise and reduce the estimation range.
+        order = constSymmetry if constType in ["psk", "apsk"] else 4
         sigIn, fo = fourthPowerFOE(sigIn, 1 / Ts, order)
         sigIn = pnorm(sigIn)
         logg.info(f"Estimated frequency offset (MHz): {np.round(fo/1e6, 3)}")
@@ -477,7 +480,9 @@ def fourthPowerFOE(sigIn, Fs, M=4):
     Fs : float
         Sampling frequency.
     M : int, optional
-        M-th power order. Default is 4.
+        M-th power order. For PSK and APSK constellations, use the order of the
+        rotational symmetry (see :func:`rotationalSymmetry`), which can be smaller than
+        the number of symbols, e.g. 16 for 64-APSK. Default is 4.
 
     Returns
     -------
@@ -502,6 +507,9 @@ def fourthPowerFOE(sigIn, Fs, M=4):
 
     .. math::
         y_c[k] = y[k]\,e^{-j2\pi\Delta\hat{f}\,kT_s}. \tag{2}
+
+    Since the phase noise of :math:`y^M[k]` is :math:`M` times larger than the one of
+    the signal, :math:`M` should be the smallest order that removes the modulation.
 
     The estimation range is :math:`|\Delta f| < F_s/(2M)`, and the resolution is
     :math:`F_s/(MN)`, where :math:`F_s` is the sampling rate and :math:`N` the length

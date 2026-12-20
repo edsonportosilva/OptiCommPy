@@ -168,3 +168,33 @@ def test_foe_accepts_1D_and_null_signals():
 
     sigOut, fo = fourthPowerFOE(np.zeros((100, 2), dtype=complex), 1.0)
     assert np.all(sigOut == 0) and np.all(fo == 0)
+
+
+@pytest.mark.parametrize(
+    "M, SNR, foNorm", [(32, 28, 0.04), (64, 32, 0.003), (64, 32, 0.02), (128, 36, 0.02)]
+)
+def test_cpr_compensates_the_frequency_offset_of_apsk(M, SNR, foNorm):
+    # regression test: the offset was estimated with the power M, instead of the order of
+    # the symmetry, which failed with noise and with offsets above Fs/(2*M)
+    rng = np.random.default_rng(3)
+    nSymb = 8192
+    constSymb = pnorm(grayMapping(M, "apsk"))
+    indTx = rng.integers(0, M, nSymb)
+    phase = 2 * np.pi * foNorm * np.arange(nSymb)
+    phase += np.cumsum(rng.normal(0, 4e-3, nSymb))
+    noise = rng.normal(0, 10 ** (-SNR / 20) / np.sqrt(2), (2, nSymb))
+    sig = constSymb[indTx] * np.exp(1j * phase) + noise[0] + 1j * noise[1]
+
+    param = parameters()
+    param.alg, param.M, param.constType = "bps", M, "apsk"
+    param.N, param.runFOE = 61, True
+    sigOut = cpr(sig, param)[200:-200]
+
+    # remove the constant ambiguity left by the symmetry of the constellation
+    nSym = rotationalSymmetry(constSymb)
+    errors = []
+    for rotation in np.exp(2j * np.pi * np.arange(nSym) / nSym):
+        dist = np.abs((sigOut * rotation)[:, None] - constSymb)
+        errors.append(np.mean(np.argmin(dist, axis=1) != indTx[200:-200]))
+
+    assert min(errors) < 5e-3
