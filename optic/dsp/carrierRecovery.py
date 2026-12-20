@@ -115,6 +115,9 @@ def cpr(sigIn, param=None, symbTx=None):
         sigIn = sigIn.reshape(len(sigIn), 1)
         input1D = True
 
+    if symbTx.ndim == 1:
+        symbTx = symbTx.reshape(-1, 1)
+
     # constellation parameters
     constSymb = grayMapping(M, constType)
     px = np.exp(-shapingFactor * np.abs(constSymb) ** 2)
