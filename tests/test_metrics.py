@@ -6,18 +6,24 @@ Test functions in the optic.comm.metrics module.
 
 import numpy as np
 import pytest
+from scipy.special import erfcinv
 
 from optic.comm.metrics import (
     Qfunc,
     calcEVM,
     calcLLR,
+    _tdecqEyeClosure,
+    _tdecqMMSEtaps,
+    _tdecqNoiseEnhancement,
+    _tdecqOuterOMA,
+    calcTDECQ,
     fastBERcalc,
     monteCarloGMI,
     monteCarloMI,
     theoryBER,
 )
 from optic.comm.modulation import grayMapping, modulateGray
-from optic.dsp.core import pnorm
+from optic.dsp.core import firFilter, lowPassFIR, pnorm
 from optic.models.channels import awgn
 from optic.utils import dec2bitarray, parameters
 
@@ -197,3 +203,266 @@ class TestCalcLLR:
         ]
 
         assert np.all(np.diff(reliability) > 0)
+
+
+def pam4OpticalField(nSymbols=8192, SpS=8, Rs=53.125e9, bw=None, noise=0.0, seed=0):
+    """Generate an optical 4-PAM field and its symbols, with optional Tx bandwidth limitation and noise."""
+    rng = np.random.default_rng(seed)
+    symb = rng.integers(0, 4, nSymbols)
+    x = np.repeat(symb, SpS) / 3
+    if bw is not None:
+        x = firFilter(lowPassFIR(bw * Rs, SpS * Rs, 8 * SpS + 1, typeF="gauss"), x)
+    Pmin = 10 ** (-6 / 10)  # extinction ratio of 6 dB
+    P = Pmin + (1 - Pmin) * x + noise * rng.normal(size=x.size)
+    return np.sqrt(np.clip(P, 0, None)), 2.0 * symb - 3
+
+
+def opticalFieldFromSymbols(symb, SpS=8):
+    """Ideal optical field (6 dB extinction ratio) of a sequence of 4-PAM symbols in {-3, -1, 1, 3}."""
+    Pmin = 10 ** (-6 / 10)
+    P = Pmin + (1 - Pmin) * np.repeat((np.asarray(symb) + 3) / 6, SpS)
+    return np.sqrt(P)
+
+
+def tdecqParams(SpS=8, opticalInput=True):
+    param = parameters()
+    param.SpS = SpS
+    param.Rs = 53.125e9
+    param.opticalInput = opticalInput
+    return param
+
+
+def eyeClosureArgs(eye, labels, σmin=1e-4, σmax=0.5, targetSER=4.8e-4):
+    """Arguments of _tdecqEyeClosure for a unit-power 4-PAM eye (identity equalizer)."""
+    Qt = np.sqrt(2) * erfcinv(2 * (2 / 3) * targetSER)
+    return (eye, labels, 6 / np.sqrt(5), 1.0, Qt, targetSER, 25, 3.2, σmin, σmax)
+
+
+def noisyEye(nSymbols=4000, nSamples=5, noise=0.05, seed=0):
+    rng = np.random.default_rng(seed)
+    labels = rng.integers(0, 4, nSymbols)
+    levels = np.array([-3.0, -1.0, 1.0, 3.0]) / np.sqrt(5)
+    return levels[labels][:, None] + noise * rng.normal(size=(nSymbols, nSamples)), labels
+
+
+class TestCalcTDECQ:
+    def test_ideal_eye_has_tdecq_close_to_zero(self):
+        field, symb = pam4OpticalField()
+        TDECQ, heq, Ceq, sigRxEQ = calcTDECQ(field, symb, tdecqParams())
+        # residual ISI of the reference receiver (Bessel-Thomson filter at Rs/2)
+        assert 0 <= TDECQ < 0.5
+        assert np.isclose(np.sum(heq), 1)
+        assert len(heq) == 5
+        assert sigRxEQ.shape == field.shape
+
+    def test_tdecq_increases_as_the_bandwidth_decreases(self):
+        tdecq = [
+            calcTDECQ(*pam4OpticalField(bw=bw), tdecqParams())[0] for bw in [0.5, 0.35, 0.25]
+        ]
+        assert np.all(np.diff(tdecq) > 0)
+
+    def test_tdecq_increases_with_noise(self):
+        clean = calcTDECQ(*pam4OpticalField(bw=0.35), tdecqParams())[0]
+        noisy = calcTDECQ(*pam4OpticalField(bw=0.35, noise=0.03), tdecqParams())[0]
+        assert noisy > clean + 0.3
+
+    def test_samples_outside_the_histogram_window_are_not_dropped(self):
+        # 1% of the level-0 symbols displaced by one level spacing: a SER of 2.5e-3,
+        # above the target SER, from samples outside the histogram window of level 0
+        field, symb = pam4OpticalField(nSymbols=2**14)
+        P = np.abs(field).reshape(-1, 8) ** 2
+        lvl0 = np.flatnonzero(symb == -3)
+        displaced = np.random.default_rng(1).choice(lvl0, lvl0.size // 100, replace=False)
+        P[displaced] += (P.max() - P.min()) / 3
+
+        param = tdecqParams(opticalInput=False)
+        clean = calcTDECQ(np.abs(field) ** 2, symb, param)[0]
+        closed = calcTDECQ(P.ravel(), symb, param)[0]
+        assert 0 <= clean < 0.5
+        assert closed > 10
+
+    def test_optical_and_photodetected_inputs_agree(self):
+        field, symb = pam4OpticalField(bw=0.35)
+        optical = calcTDECQ(field, symb, tdecqParams())[0]
+        electrical = calcTDECQ(np.abs(field) ** 2, symb, tdecqParams(opticalInput=False))[0]
+        assert np.isclose(optical, electrical)
+
+    def test_reference_as_symbols_or_waveform_gives_the_same_result(self):
+        field, symb = pam4OpticalField(bw=0.35)
+        fromSymbols = calcTDECQ(field, symb, tdecqParams())[0]
+        fromWaveform = calcTDECQ(field, np.repeat(symb, 8), tdecqParams())[0]
+        assert np.isclose(fromSymbols, fromWaveform)
+
+    def test_is_insensitive_to_a_time_shift_of_the_received_signal(self):
+        field, symb = pam4OpticalField(bw=0.35)
+        reference = calcTDECQ(field, symb, tdecqParams())[0]
+        shifted = calcTDECQ(np.roll(field, 1237), symb, tdecqParams())[0]
+        assert np.isclose(reference, shifted, atol=0.05)
+
+    @pytest.mark.parametrize("nRot", [1500, 4000])
+    def test_is_invariant_to_a_cyclic_rotation_of_the_captured_pattern(self, nRot):
+        # rotations larger than discard (1000 symbols) bring the capture boundary
+        # into the analyzed interval after the alignment of the pattern
+        field, symb = pam4OpticalField(bw=0.35)
+        reference = calcTDECQ(field, symb, tdecqParams())[0]
+        rotated = calcTDECQ(np.roll(field, nRot * 8), symb, tdecqParams())[0]
+        assert np.isclose(reference, rotated, atol=1e-6)
+
+    def test_more_equalizer_taps_do_not_increase_tdecq(self):
+        field, symb = pam4OpticalField(bw=0.3)
+        param = tdecqParams()
+        param.nTaps = 5
+        TDECQ5 = calcTDECQ(field, symb, param)[0]
+        param.nTaps = 15
+        TDECQ15, heq15, _, _ = calcTDECQ(field, symb, param)
+        assert len(heq15) == 15
+        assert TDECQ15 <= TDECQ5 + 0.05
+
+    def test_raises_for_a_reference_of_wrong_length(self):
+        field, symb = pam4OpticalField(nSymbols=2048)
+        with pytest.raises(ValueError):
+            calcTDECQ(field, symb[:1000], tdecqParams())
+
+    def test_identity_equalizer_has_unit_noise_enhancement(self):
+        SpS, Rs = 8, 53.125e9
+        hBT = lowPassFIR(0.5 * Rs, SpS * Rs, 16 * SpS + 1, typeF="bessel", order=4)
+        identity = np.array([0.0, 0.0, 1.0, 0.0, 0.0])
+        assert _tdecqNoiseEnhancement(identity, Rs, hBT, SpS * Rs) == pytest.approx(1.0)
+        assert _tdecqNoiseEnhancement(identity, Rs) == pytest.approx(1.0)
+        # a peaking equalizer enhances the noise
+        assert _tdecqNoiseEnhancement(np.array([0.0, -0.2, 1.4, -0.2, 0.0]), Rs, hBT, SpS * Rs) > 1
+
+    def test_raises_for_a_reference_without_both_outer_transitions(self):
+        symb = np.tile([-3, -1, 1, 3], 2048)  # no transition from the lowest to the highest level
+        with pytest.raises(ValueError, match="transitions"):
+            calcTDECQ(opticalFieldFromSymbols(symb), symb, tdecqParams())
+
+    def test_levels_with_unequal_probabilities_are_labeled_correctly(self):
+        # 49% of the symbols on each inner level and 1% on each outer level
+        rng = np.random.default_rng(0)
+        symb = rng.choice([-3, -1, 1, 3], 8192, p=[0.01, 0.49, 0.49, 0.01])
+        # transitions between the outer levels and runs of 6 lowest / 7 highest levels (outer OMA)
+        symb[4000:4019] = [-3] * 6 + [3] * 7 + [-3] * 6
+        TDECQ = calcTDECQ(opticalFieldFromSymbols(symb), symb, tdecqParams())[0]
+        assert np.isfinite(TDECQ)
+        assert 0 <= TDECQ < 0.5
+
+    def test_cyclic_alignment_does_not_lock_to_a_negated_pattern(self):
+        # second half of the pattern negates the first half; the capture starts at the second half
+        half = np.random.default_rng(2).choice([-3, -1, 1, 3], 2048)
+        symb = np.concatenate([half, -half])
+        field = opticalFieldFromSymbols(np.roll(symb, 2048))
+        reference = calcTDECQ(opticalFieldFromSymbols(symb), symb, tdecqParams())[0]
+        rotated = calcTDECQ(field, symb, tdecqParams())[0]
+        assert 0 <= reference < 0.5
+        assert rotated == pytest.approx(reference, abs=0.05)
+
+    def test_raises_if_a_level_occurs_only_in_the_discarded_ends(self):
+        rng = np.random.default_rng(3)
+        symb = rng.choice([-1, 1, 3], 8192)
+        symb[100:120] = [-3] * 6 + [3] * 7 + [-3] * 7  # lowest level only within discard
+        with pytest.raises(ValueError, match="analyzed interval"):
+            calcTDECQ(opticalFieldFromSymbols(symb), symb, tdecqParams())
+
+    def test_outer_oma_is_measured_on_the_settled_outer_levels(self):
+        # outer levels reach -/+3 only in long runs; isolated outer symbols are compressed by ISI
+        labels = np.array([0] * 6 + [3] * 7 + [1, 0, 2, 3, 1, 0, 3, 2] * 10)
+        W = np.repeat(np.array([-3.0, -1.0, 1.0, 3.0])[labels][:, None], 100, axis=1)
+        W[13:] *= 0.8
+        OMA, exact = _tdecqOuterOMA(W, labels)
+        assert exact
+        assert OMA == pytest.approx(6.0)
+
+    def test_outer_oma_uses_the_longest_runs_if_the_prescribed_ones_are_missing(self):
+        labels = np.array([0, 0, 3, 3, 3] + [1, 0, 2, 3] * 10)
+        W = np.repeat(np.array([-3.0, -1.0, 1.0, 3.0])[labels][:, None], 100, axis=1)
+        W[5:] *= 0.8
+        OMA, exact = _tdecqOuterOMA(W, labels)
+        assert not exact
+        # the 2-UI window spans the whole run of 2 symbols, so the boundary samples of
+        # the neighboring symbols contribute with half a sample
+        assert OMA == pytest.approx(6.0, abs=0.02)
+
+    @pytest.mark.parametrize("nPhases", [100, 16, 7])
+    def test_outer_oma_window_is_centered_in_the_runs(self, nPhases):
+        # the highest level is still settling (linear ramp) along its run of 7 symbols:
+        # the central 2 UI [2.5, 4.5) of the run average to the value at 3.5 UI
+        labels = np.array([1, 2] + [0] * 6 + [1, 2] + [3] * 7 + [1, 2])
+        t = np.arange(labels.size * nPhases) / nPhases  # sample instants (UI)
+        W = np.array([-3.0, -1.0, 1.0, 3.0])[labels].repeat(nPhases)
+        start = 10  # first UI of the run of the highest level
+        inRun = (t >= start) & (t < start + 7)
+        W[inRun] = 2 + 0.2 * (t[inRun] - start)  # P3(t) = 2 + 0.2 t
+        OMA, exact = _tdecqOuterOMA(W.reshape(-1, nPhases), labels)
+        assert exact
+        assert OMA == pytest.approx((2 + 0.2 * 3.5) - (-3.0), abs=1e-9)
+
+    def test_warns_if_the_pattern_has_no_long_outer_runs(self, caplog):
+        symb = np.tile([-3, 3, -1, 1, 3, -3, 1, -1], 1024)
+        with caplog.at_level("WARNING"):
+            calcTDECQ(opticalFieldFromSymbols(symb), symb, tdecqParams())
+        assert "longest runs" in caplog.text
+
+    def test_eye_closure_does_not_depend_on_the_initial_search_interval(self):
+        eye, labels = noisyEye()
+        ref = _tdecqEyeClosure(*eyeClosureArgs(eye, labels))
+        assert np.isfinite(ref)
+        for σmin, σmax in [(0.3, 0.31), (1e-9, 1e-8), (5.0, 10.0)]:
+            assert _tdecqEyeClosure(*eyeClosureArgs(eye, labels, σmin, σmax)) == pytest.approx(ref, abs=1e-9)
+
+    def test_eye_closure_is_infinite_if_the_error_floor_exceeds_the_target(self):
+        # 10% of the symbols of level 1 are received on level 3: SER floor = 0.1/4
+        eye, labels = noisyEye()
+        wrong = (labels == 1) & (np.arange(labels.size) % 10 == 0)
+        eye[wrong] = 3 / np.sqrt(5)
+        assert _tdecqEyeClosure(*eyeClosureArgs(eye, labels)) == np.inf
+
+    @pytest.mark.parametrize("OMA", [0.0, -1e-17, -0.5])
+    def test_eye_closure_is_infinite_without_a_positive_outer_oma(self, OMA):
+        eye, labels = noisyEye()
+        args = list(eyeClosureArgs(eye, labels))
+        args[2] = OMA
+        assert _tdecqEyeClosure(*args) == np.inf
+
+    def test_eye_closure_memory_does_not_grow_with_outlier_excursion(self):
+        # a single sample 1e9 OMAs away would need ~1e10 dense bins
+        eye, labels = noisyEye()
+        eye[0, 0] += 1e9
+        TDECQ = _tdecqEyeClosure(*eyeClosureArgs(eye, labels))
+        assert TDECQ > 0  # finite or inf (the outlier also shifts the mean of its level)
+
+    def test_far_outliers_keep_their_probability_mass(self):
+        # 1% of the samples of each level are moved 20 OMAs away: SER floor = 0.01 > target
+        eye, labels = noisyEye(nSamples=1)
+        eye[::100, 0] += 20 * 6 / np.sqrt(5)
+        assert _tdecqEyeClosure(*eyeClosureArgs(eye, labels)) == np.inf
+
+    def test_mmse_taps_with_singular_correlation(self):
+        x = np.tile([1.0, -1.0], 500)
+        heq = _tdecqMMSEtaps(x, np.random.default_rng(0).normal(size=1000), 5, 0.0)
+        assert np.all(np.isfinite(heq))
+
+    def test_closed_eye_gives_infinite_tdecq(self, caplog):
+        # the received signal alternates between two levels, regardless of the symbols
+        symb = np.random.default_rng(1).integers(0, 4, 8192) * 2 - 3.0
+        sigRx = np.sqrt(0.5 + 0.4 * np.repeat(np.tile([1.0, -1.0], 4096), 8))
+        with caplog.at_level("WARNING"):
+            TDECQ, heq, Ceq, _ = calcTDECQ(sigRx, symb, tdecqParams())
+        assert TDECQ == np.inf
+        assert heq.shape == (5,)
+        assert "cannot be attained" in caplog.text
+
+    @pytest.mark.parametrize("targetSER", [0.0, 0.75, 1.0])
+    def test_invalid_target_ser_raises(self, targetSER):
+        sigTx, symb = pam4OpticalField(nSymbols=4096)
+        param = tdecqParams()
+        param.targetSER = targetSER
+        with pytest.raises(ValueError):
+            calcTDECQ(sigTx, symb, param)
+
+    def test_non_finite_input_raises(self):
+        sigTx, symb = pam4OpticalField(nSymbols=4096)
+        sigTx = sigTx.astype(complex)
+        sigTx[10] = np.nan
+        with pytest.raises(ValueError):
+            calcTDECQ(sigTx, symb, tdecqParams())
