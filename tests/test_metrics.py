@@ -521,7 +521,7 @@ class TestOSNR:
         assert OSNR[0] == pytest.approx(ref[0], rel=1e-3)
 
     @pytest.mark.parametrize("OSNR", [15, 30])
-    def test_calcOSNRfromPSD_recovers_the_osnr_of_a_flat_spectrum(self, OSNR):
+    def test_calcOSNRfromPSD_recovers_the_osnr_of_a_flat_spectrum(self, OSNR, caplog):
         Fc = 193.1e12
         freqs = Fc + np.arange(-100e9, 100e9, 10e6)
         N0 = 1e-17
@@ -534,5 +534,5 @@ class TestOSNR:
         )
         assert inBand == pytest.approx(OSNR, abs=0.01)
         assert outOfBand == pytest.approx(OSNR, abs=0.01)
-        with pytest.raises(ValueError):
-            calcOSNRfromPSD(Psd, Fc, freqs, 34e9, 33e9)
+        assert calcOSNRfromPSD(Psd, Fc, freqs, 34e9, 33e9) is None
+        assert "noiseBand" in caplog.text

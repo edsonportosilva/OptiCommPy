@@ -1955,7 +1955,8 @@ def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM=None, noiseBand=None):
     Returns
     -------
     OSNR : scalar
-        OSNR in dB, for the reference bandwidth of 12.5 GHz (0.1 nm).
+        OSNR in dB, for the reference bandwidth of 12.5 GHz (0.1 nm), or None if no
+        frequency interval is available to measure the noise (the error is logged).
 
     Notes
     -----
@@ -1980,7 +1981,8 @@ def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM=None, noiseBand=None):
     elif BWDM is not None and BWDM > Bsig:
         N0 = (bandPower(Fc - BWDM / 2, Fc + BWDM / 2) - P) / (BWDM - Bsig)
     else:
-        raise ValueError("Provide either noiseBand or a BWDM larger than Bsig.")
+        logg.error("Provide either noiseBand or a BWDM larger than Bsig.")
+        return None
 
     return lin2dB((P - N0 * Bsig) / (N0 * Bref))
 

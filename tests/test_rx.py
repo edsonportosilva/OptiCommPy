@@ -119,7 +119,7 @@ def test_receiver_does_not_modify_the_inputs():
     assert results.param.EQ.nTaps == 25
 
 
-def test_receiver_plots_the_selected_constellations():
+def test_receiver_plots_the_selected_constellations(caplog):
     sigRx, symbTx, paramTx, paramCh = _transmit()
     param = coherentRxParameters(paramTx, paramCh, plots=["EDC", "CPR"])
 
@@ -127,8 +127,8 @@ def test_receiver_plots_the_selected_constellations():
     param.plots = True
     assert len(coherentWDMRx(sigRx, symbTx, param).figs) == 5
     param.plots = ["xyz"]
-    with pytest.raises(ValueError, match="plots"):
-        coherentWDMRx(sigRx, symbTx, param)
+    assert coherentWDMRx(sigRx, symbTx, param) is None
+    assert "param.plots" in caplog.text
     plt.close("all")
 
 
@@ -148,14 +148,14 @@ def test_blocks_can_be_bypassed():
     assert np.all(results.BER < 1e-3)
 
 
-def test_receiver_rejects_invalid_signals():
+def test_invalid_signals_are_logged(caplog):
     sigRx, symbTx, paramTx, paramCh = _transmit()
     param = coherentRxParameters(paramTx, paramCh)
 
-    with pytest.raises(ValueError, match="two polarizations"):
-        coherentWDMRx(sigRx[:, 0], symbTx, param)
-    with pytest.raises(ValueError, match="length"):
-        coherentWDMRx(sigRx[:-8], symbTx, param)
+    assert coherentWDMRx(sigRx[:, 0], symbTx, param) is None
+    assert "two polarizations" in caplog.text
+    assert coherentWDMRx(sigRx[:-8], symbTx, param) is None
+    assert "length" in caplog.text
 
 
 @pytest.mark.parametrize("polRotation", [0, np.pi / 4, np.pi / 3, np.pi / 2])

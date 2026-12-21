@@ -404,7 +404,8 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
     Returns
     -------
     results : optic.utils.parameters object
-        Results of the receiver, with the attributes:
+        Results of the receiver, or None if the inputs are invalid (the error is
+        logged), with the attributes:
 
         - results.BER, results.SER : bit and symbol error rates of each polarization.
         - results.SNR : signal-to-noise ratio of the recovered symbols [dB].
@@ -443,15 +444,18 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
     param = _completeParameters(parameters() if param is None else param)
 
     if sigWDM.ndim != 2 or sigWDM.shape[1] != 2:
-        raise ValueError("The coherent receiver requires a signal with two polarizations.")
+        logg.error("The coherent receiver requires a signal with two polarizations.")
+        return None
     if symbTx.ndim == 3:
         symbTx = symbTx[:, :, param.chIndex]
     if len(sigWDM) != len(symbTx) * param.SpS:
-        raise ValueError("The length of the signal does not match SpS samples per symbol.")
+        logg.error("The length of the signal does not match SpS samples per symbol.")
+        return None
 
     plots = RX_PLOTS if param.plots is True else (param.plots or ())
     if not set(plots) <= set(RX_PLOTS):
-        raise ValueError(f"param.plots should contain only {RX_PLOTS}.")
+        logg.error(f"param.plots should contain only {RX_PLOTS}.")
+        return None
     figs = {}
 
     def plotConstellation(name, title, symbols, R=1.5):
