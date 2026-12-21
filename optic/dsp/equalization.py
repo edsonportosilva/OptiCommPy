@@ -7,6 +7,7 @@ DSP algorithms for equalization (:mod:`optic.dsp.equalization`)
    :toctree: generated/
 
    edc                 -- Electronic chromatic dispersion compensation (EDC).
+   iqOrthogonalization -- Blind estimation and compensation of receiver IQ imbalance (GSOP, Löwdin and ellipse fitting).
    mimoAdaptEqualizer  -- General :math:`N \\times N` MIMO adaptive equalizer with several adaptive filtering algorithms available.
    manakovDBP          -- Manakov SSF digital backpropagation (DBP) algorithm.
    dfe                 -- Decision feedback adaptive equalizer (DFE) for SISO receivers.
@@ -19,12 +20,12 @@ import logging as logg
 
 import numpy as np
 import scipy.constants as const
-from numba import njit
 from numpy.fft import fft, fftfreq, ifft
 from tqdm.auto import tqdm
 
 from optic.comm.modulation import grayMapping
 from optic.dsp.adaptiveFiltering import (
+    _matchModes,
     complexValuedDFECore,
     complexValuedFFECore,    
     coreAdaptEqBlockTD,
@@ -34,6 +35,7 @@ from optic.dsp.adaptiveFiltering import (
     volterraCore,
 )
 from optic.dsp.core import anorm, blockwiseFFTConv, pnorm
+from optic.dsp.estimation import _iqCovariance, _iqEllipseFit, _zToIQParams
 from optic.models.manakovCore import backpropagateManakov
 
 # try:
@@ -158,6 +160,162 @@ def edc(sigIn, param):
     return sigOut
 
 
+def iqOrthogonalization(sigIn, param=None):
+    r"""
+    Estimate and compensate the receiver IQ imbalance of each mode by orthogonalization of its I and Q components.
+
+    Parameters
+    ----------
+    sigIn : np.array
+        Received complex-valued signal, with shape (nSamples,) or (nSamples, nModes),
+        taken at the output of the receiver front-end, *before* chromatic dispersion
+        compensation, equalization, frequency offset and phase compensation.
+    param : optic.utils.parameters object, optional
+        Parameter object containing the following attributes:
+
+        - param.alg : str, orthogonalization algorithm ('gsop', 'lowdin' or 'ellipse') [default: 'gsop']
+        - param.removeDC : bool, remove the DC component of I and Q [default: True]
+        - param.returnResults : bool, flag indicating whether to return the estimated parameters [default: False]
+
+    Returns
+    -------
+    sigOut : np.array
+        Signal with orthogonal I and Q components of the same power. The shape and the
+        average power of each mode (excluding the DC component, if removed) are preserved.
+    ampImb : np.array
+        Only if param.returnResults is True: amplitude imbalance of each mode [dB].
+    phaseImb : np.array
+        Only if param.returnResults is True: phase imbalance of each mode [rad].
+
+    Notes
+    -----
+    The estimated parameters follow the convention of :func:`optic.dsp.core.iqMixing`.
+    If the I and Q components of the ideal signal are uncorrelated and have the same
+    power, the ones of the received signal, :math:`r_I` and :math:`r_Q`, satisfy
+
+    .. math::
+        \frac{\sigma_Q}{\sigma_I} = \frac{1+\epsilon}{1-\epsilon}, \qquad
+        \rho = \frac{\mathbb{E}[r_I r_Q]}{\sigma_I\sigma_Q} = -\sin\phi, \tag{1}
+
+    where :math:`\epsilon` and :math:`\phi` are the amplitude and the phase imbalances,
+    and :math:`\sigma_I^2` and :math:`\sigma_Q^2` are the powers of :math:`r_I` and
+    :math:`r_Q`. The algorithms available are:
+
+    - 'gsop': Gram-Schmidt orthogonalization procedure [1]. The I component is taken as
+      reference and its projection is removed from the Q component,
+
+      .. math::
+          y_I = \frac{r_I}{\sigma_I}, \qquad
+          y_Q = \frac{1}{\sqrt{1-\rho^2}}\left(\frac{r_Q}{\sigma_Q} - \rho\frac{r_I}{\sigma_I}\right). \tag{2}
+
+    - 'lowdin': Löwdin symmetric orthogonalization [2],
+      :math:`\mathbf{y} = \mathbf{R}^{-1/2}\mathbf{r}`, where :math:`\mathbf{R}` is the
+      covariance matrix of :math:`\mathbf{r} = [r_I, r_Q]^T`. The output is the
+      orthogonal set closest to the input in the least-squares sense, so that the
+      quantization noise is evenly distributed between I and Q.
+
+    - 'ellipse': ellipse fitting [3]. The IQ imbalance transforms circles of the complex
+      plane into ellipses. The conic
+      :math:`a r_I^2 + b r_I r_Q + c r_Q^2 + d r_I + e r_Q = 1` is fitted to the samples
+      in the least-squares sense, its parameters replace the second-order statistics in
+      (1), and the ellipse is mapped back into a circle by means of (2).
+
+    The compensation is exact except for a constant phase rotation (of the order of
+    :math:`\phi/2`), which is removed by the carrier phase recovery.
+
+    The algorithms are blind and process each mode independently, requiring the ideal
+    signal to be circular. That is the case for QAM signals, or for any format in the
+    presence of enough phase rotation (frequency offset or phase noise). As opposed to
+    'gsop' and 'lowdin', 'ellipse' requires the samples to be spread over the IQ plane,
+    which is not the case, e.g., for QPSK at one sample per symbol with constant phase.
+
+    If the imbalance of a mode cannot be estimated (e.g. linearly dependent I and Q
+    components), an error is logged, the mode is returned without compensation and its
+    estimated parameters are set to NaN.
+
+    The time skew between I and Q is neither estimated nor compensated. If present, it
+    should be removed first (see :func:`optic.dsp.core.compensateIQSkew` and
+    :func:`optic.dsp.estimation.estimateIQSkewRef`).
+
+    References
+    ----------
+    [1] I. Fatadin, S. J. Savory, e D. Ives, “Compensation of quadrature imbalance in an optical QPSK coherent receiver”, IEEE Photonics Technology Letters, vol. 20, nº 20, p. 1733–1735, 2008.
+
+    [2] S. J. Savory, “Digital coherent optical receivers: Algorithms and subsystems”, IEEE Journal on Selected Topics in Quantum Electronics, vol. 16, nº 5, p. 1164–1179, set. 2010, doi: 10.1109/JSTQE.2010.2044751.
+
+    [3] A. Fitzgibbon, M. Pilu, e R. B. Fisher, “Direct least square fitting of ellipses”, IEEE Transactions on Pattern Analysis and Machine Intelligence, vol. 21, nº 5, p. 476–480, 1999.
+    """
+    if param is None:
+        param = []
+
+    # check input parameters
+    alg = getattr(param, "alg", "gsop")
+    removeDC = getattr(param, "removeDC", True)
+    returnResults = getattr(param, "returnResults", False)
+
+    if alg not in ("gsop", "lowdin", "ellipse"):
+        logg.error("param.alg should be 'gsop', 'lowdin' or 'ellipse'.")
+        return None
+    if not np.iscomplexobj(sigIn):
+        logg.error("sigIn should be a complex-valued signal.")
+        return None
+
+    input1D = sigIn.ndim == 1
+    if input1D:
+        sigIn = sigIn.reshape(-1, 1)
+    nModes = sigIn.shape[1]
+
+    sigOut = np.zeros(sigIn.shape, dtype=sigIn.dtype)
+    ampImb = np.zeros(nModes)
+    phaseImb = np.zeros(nModes)
+
+    for indMode in range(nModes):
+        x = sigIn[:, indMode]
+
+        # second-order statistics of the I and Q components
+        center, R = _iqEllipseFit(x) if alg == "ellipse" else _iqCovariance(x)
+        σI, σQ = np.sqrt(np.diag(R))
+        ρ = R[0, 1] / (σI * σQ) if σI * σQ > 0 else 1
+        if 1 - ρ**2 < 1e-9:
+            logg.error(
+                f"{alg} - mode {indMode} was not compensated: its I and Q components are "
+                "linearly dependent or do not describe an ellipse."
+            )
+            sigOut[:, indMode] = x
+            ampImb[indMode] = phaseImb[indMode] = np.nan
+            continue
+
+        # parameters of the IQ imbalance
+        ampImb[indMode], phaseImb[indMode] = _zToIQParams(σQ / σI, -np.arcsin(ρ))
+
+        # orthogonalization matrix
+        if alg == "lowdin":
+            λ, V = np.linalg.eigh(R)
+            W = (V / np.sqrt(λ)) @ V.T
+        else:
+            c = np.sqrt(1 - ρ**2)
+            W = np.array([[1 / σI, 0], [-ρ / (c * σI), 1 / (c * σQ)]])
+
+        if not removeDC:
+            center = np.zeros(2)
+        xI, xQ = x.real - center[0], x.imag - center[1]
+        y = (W[0, 0] * xI + W[0, 1] * xQ) + 1j * (W[1, 0] * xI + W[1, 1] * xQ)
+
+        # preserve the average power of the mode
+        sigOut[:, indMode] = y * np.sqrt(np.mean(xI**2 + xQ**2) / np.mean(np.abs(y) ** 2))
+
+        logg.info(
+            f"{alg} - mode {indMode}: amplitude imbalance = {ampImb[indMode]:.3f} dB, "
+            f"phase imbalance = {np.rad2deg(phaseImb[indMode]):.3f} deg."
+        )
+
+    if input1D:
+        # If the input was 1D, return a 1D array
+        sigOut = sigOut.flatten()
+
+    return (sigOut, ampImb, phaseImb) if returnResults else sigOut
+
+
 def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
     """
     General :math:`N \\times N` MIMO adaptive equalizer with several adaptive filtering algorithms available.
@@ -167,7 +325,9 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
     sigIn : np.array
         Input signal array.
     symbRef : np.array, optional
-        Reference symbol sequence synchronized to sigIn.
+        Reference symbol sequence synchronized to sigIn. Required by the data-aided
+        algorithms ('nlms', 'da-rde' and 'rls'). It should have the same average power of
+        the normalized reference constellation (i.e. unitary).
     param : optic.utils.parameters object, optional
         Parameter object containing the following attributes:
 
@@ -176,7 +336,7 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
         - param.mu : float or list of floats, step size parameter(s) [default: [1e-3]]
         - param.lambdaRLS : float, RLS forgetting factor [default: 0.99]
         - param.SpS : int, samples per symbol [default: 2]
-        - param.H : np.array, coefficient matrix [default: []]
+        - param.H : np.array, initial coefficient matrix [default: central spike initialization]
         - param.L : int or list of ints, length of the output of the training section [default: []]
         - param.Hiter : list, history of coefficient matrices [default: []]
         - param.storeCoeff : bool, flag indicating whether to store coefficient matrices [default: False]
@@ -205,6 +365,15 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
     Notes
     -----
     Algorithms available: 'cma', 'rde', 'nlms', 'dd-lms', 'da-rde', 'rls', 'dd-rls', 'static'.
+
+    Although data-aided, the cost function of 'da-rde' depends only on the squared modulus of
+    the equalizer output. Therefore, as in 'cma' and 'rde', it is not convex, and the algorithm
+    may be trapped in a local minimum if the output of a given mode is initially dominated by a
+    tributary different from the one in the corresponding column of symbRef. To avoid that, if
+    param.H is not provided and the first stage is 'da-rde', the modes are permuted in the
+    initialization of the filters according to the correlation between sigIn and symbRef.
+
+    The widely-linear mode (param.runWL) is not implemented for 'rls' and 'dd-rls'.
 
     References
     ----------
@@ -244,9 +413,31 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
     Nfft = getattr(param, "Nfft", 128)
     blockSize = getattr(param, "blockSize", 1)
 
-    # We want all the signal sequences to be disposed in columns:
+    # single-stage parameters may be passed as scalars
+    alg = [alg] if isinstance(alg, str) else list(alg)
+    L = [L] if np.ndim(L) == 0 else list(L)
+    mu = np.full(len(alg), mu) if np.ndim(mu) == 0 else mu
+
+    if domain not in ("time", "freq"):
+        logg.error("param.domain should be 'time' or 'freq'.")
+        return None
+    if domain == "freq" and Nfft < nTaps:
+        logg.error("param.Nfft should be greater than or equal to param.nTaps.")
+        return None
+
+    supported = ("cma", "rde", "nlms", "dd-lms", "da-rde", "rls", "dd-rls", "static")
+    if any(a not in supported for a in alg):
+        logg.error(f"Invalid param.alg: {alg}. Supported algorithms are: {supported}.")
+        return None
+
+    dataAided = [a for a in alg if a in ("nlms", "da-rde", "rls")]
     if not len(symbRef):
+        if dataAided:
+            logg.error(f"symbRef is required by the algorithm(s) {dataAided}.")
+            return None
         symbRef = sigIn.copy()
+
+    # We want all the signal sequences to be disposed in columns:
     try:
         if sigIn.shape[1] > sigIn.shape[0]:
             sigIn = sigIn.T
@@ -267,9 +458,8 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
     lambdaRLS = np.array([lambdaRLS]).astype(prec)[0]
 
     Lpad = int(np.floor(nTaps / 2))
-    zeroPad = np.zeros((Lpad, nModes), dtype=prec)
-    sigIn = np.concatenate(
-        (zeroPad, sigIn, zeroPad)
+    sigIn = np.pad(
+        sigIn, ((Lpad, nTaps - 1 - Lpad), (0, 0))
     )  # pad start and end of the signal with zeros
 
     # Defining training parameters:
@@ -287,169 +477,67 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
         L = [
             totalNumSymb
         ]  # Length of the output (1 sample/symbol) of the training section
-    if not H:  # if H is not defined
-        if domain in ["time"]:
-            H = np.zeros((nModes**2, nTaps), dtype=prec)
-            for initH in range(nModes):  # initialize filters' taps
-                H[initH + initH * nModes, int(np.floor(H.shape[1] / 2))] = (
-                    1 + 1j * 0  # Central spike initialization
-                )
-        elif domain in ["freq"]:
-            H = np.zeros((nModes**2, nTaps), dtype=prec)
-
-            for initH in range(nModes):  # initialize filters' taps
-                H[initH + initH * nModes, int(np.floor(H.shape[1] / 2))] = (
-                    1 + 1j * 0  # Central spike initialization
-                )
-            # H = fft(H, n=Nfft, axis=1)  # FFT of the filters' taps
-    if not H_:  # if H_ is not defined
+    if len(L) < len(alg) or len(mu) < len(alg):
+        logg.error("param.L and param.mu should have one value per algorithm.")
+        return None
+    if H is None or len(H) == 0:  # if H is not defined
+        H = np.zeros((nModes**2, nTaps), dtype=prec)
+        outMode = np.arange(nModes)
+        if alg[0] == "da-rde":
+            outMode = _matchModes(sigIn, symbRef[: L[0], :], SpS, nTaps)
+        for inMode in range(nModes):  # central spike initialization
+            H[outMode[inMode] + inMode * nModes, nTaps // 2] = 1
+    if H_ is None or len(H_) == 0:  # if H_ is not defined
         H_ = np.zeros((nModes**2, nTaps), dtype=prec)
+
+    if dataAided:
+        refPower = np.mean(np.abs(symbRef) ** 2, axis=0)
+        if np.any(np.abs(refPower - 1) > 0.1):
+            logg.warning(
+                "The average power of symbRef differs from the one of the reference constellation (unitary)."
+            )
+    if runWL and any(a in ("rls", "dd-rls") for a in alg):
+        logg.warning("Widely-linear mode is not implemented for 'rls' and 'dd-rls'.")
 
     logg.info(f"Running adaptive equalizer...")
     # Equalizer training:
-    if type(alg) == list:
-        sigOut = np.zeros((totalNumSymb, sigIn.shape[1]), dtype=prec)
-        errSq = np.zeros((totalNumSymb, sigIn.shape[1]), dtype=prec).T
+    sigOut = np.zeros((totalNumSymb, nModes), dtype=prec)
+    errSq = np.zeros((nModes, totalNumSymb))
 
-        nStart = 0
-        for indstage, runAlg in enumerate(alg):
-            logg.info(f"{runAlg} - training stage #%d", indstage)
-
-            nEnd = nStart + L[indstage]
-
-            if indstage == 0:
-                for indIter in tqdm(range(numIter), disable=not (prgsBar)):
-                    logg.info(
-                        f"{runAlg} pre-convergence training iteration #%d", indIter
-                    )
-                    if domain == "freq":
-                        sigOut[nStart:nEnd, :], H, H_, errSq[:, nStart:nEnd], Hiter = (
-                            coreAdaptEqBlockFD(
-                                sigIn[nStart * SpS : (nEnd + 2 * Lpad) * SpS, :],
-                                symbRef[nStart:nEnd, :],
-                                SpS,
-                                H,
-                                H_,
-                                L[indstage],
-                                mu[indstage],
-                                lambdaRLS,
-                                nTaps,
-                                storeCoeff,
-                                runWL,                                
-                                runAlg,
-                                constSymb,
-                                prec,
-                                Nfft,
-                            )
-                        )
-                    elif domain == "time":
-                        sigOut[nStart:nEnd, :], H, H_, errSq[:, nStart:nEnd], Hiter = (
-                            coreAdaptEqBlockTD(
-                                sigIn[nStart * SpS : (nEnd + 2 * Lpad) * SpS, :],
-                                symbRef[nStart:nEnd, :],
-                                SpS,
-                                H,
-                                H_,
-                                L[indstage],
-                                mu[indstage],
-                                lambdaRLS,
-                                nTaps,
-                                storeCoeff,
-                                runWL,
-                                runAlg,
-                                constSymb,
-                                prec,
-                                blockSize,
-                            )
-                        )
-                    logg.info(
-                        f"{runAlg} MSE = %.6f.", np.nanmean(errSq[:, nStart:nEnd]).real
-                    )
-            else:
-                if domain == "freq":
-                    sigOut[nStart:nEnd, :], H, H_, errSq[:, nStart:nEnd], Hiter = (
-                        coreAdaptEqBlockFD(
-                            sigIn[nStart * SpS : (nEnd + 2 * Lpad) * SpS, :],
-                            symbRef[nStart:nEnd, :],
-                            SpS,
-                            H,
-                            H_,
-                            L[indstage],
-                            mu[indstage],
-                            lambdaRLS,
-                            nTaps,                            
-                            storeCoeff,
-                            runWL,
-                            runAlg,
-                            constSymb,
-                            prec,
-                            Nfft,
-                        )
-                    )
-                elif domain == "time":
-                    sigOut[nStart:nEnd, :], H, H_, errSq[:, nStart:nEnd], Hiter = (
-                        coreAdaptEqBlockTD(
-                            sigIn[nStart * SpS : (nEnd + 2 * Lpad) * SpS, :],
-                            symbRef[nStart:nEnd, :],
-                            SpS,
-                            H,
-                            H_,
-                            L[indstage],
-                            mu[indstage],
-                            lambdaRLS,
-                            nTaps,
-                            storeCoeff,
-                            runWL,
-                            runAlg,
-                            constSymb,
-                            prec,
-                            blockSize,
-                        )
-                    )
-                logg.info(
-                        f"{runAlg} MSE = %.6f.", np.nanmean(errSq[:, nStart:nEnd]).real
-                    )
-            nStart = nEnd
+    if domain == "freq":
+        coreAdaptEq, blockParam = coreAdaptEqBlockFD, Nfft
     else:
-        for indIter in tqdm(range(numIter), disable=not (prgsBar)):
-            logg.info(f"{alg}training iteration #%d", indIter)
-            if domain == "freq":
-                sigOut, H, H_, errSq, Hiter = coreAdaptEqBlockFD(
-                    sigIn,
-                    symbRef,
-                    SpS,
-                    H,
-                    H_,
-                    L,
-                    mu,
-                    lambdaRLS,
-                    nTaps,                    
-                    storeCoeff,
-                    runWL,
-                    alg,
-                    constSymb,
-                    prec,
-                    Nfft,
-                )            
-            elif domain == "time":
-                sigOut, H, H_, errSq, Hiter = coreAdaptEqBlockTD(
-                    sigIn,
-                    symbRef,
-                    SpS,
-                    H,
-                    H_,
-                    L,
-                    mu,
-                    lambdaRLS,
-                    nTaps,
-                    storeCoeff,
-                    runWL,
-                    alg,
-                    constSymb,
-                    prec,
-                    blockSize,
-                )
-            logg.info(f"{alg}MSE = %.6f.", np.nanmean(errSq).real)
+        coreAdaptEq, blockParam = coreAdaptEqBlockTD, blockSize
+
+    nStart = 0
+    for indstage, runAlg in enumerate(alg):
+        logg.info(f"{runAlg} - training stage #%d", indstage)
+
+        nEnd = nStart + L[indstage]
+        nIter = numIter if indstage == 0 else 1  # pre-convergence only in the first stage
+
+        for indIter in tqdm(range(nIter), disable=not (prgsBar and indstage == 0)):
+            logg.info(f"{runAlg} training iteration #%d", indIter)
+            sigOut[nStart:nEnd, :], H, H_, errSq[:, nStart:nEnd], Hiter = coreAdaptEq(
+                sigIn[nStart * SpS : (nEnd + 2 * Lpad) * SpS, :],
+                symbRef[nStart:nEnd, :],
+                SpS,
+                H,
+                H_,
+                L[indstage],
+                mu[indstage],
+                lambdaRLS,
+                nTaps,
+                storeCoeff,
+                runWL,
+                runAlg,
+                constSymb,
+                prec,
+                blockParam,
+                px,
+            )
+            logg.info(f"{runAlg} MSE = %.6f.", np.nanmean(errSq[:, nStart:nEnd]))
+        nStart = nEnd
 
     if input1D:
         # If the input was 1D, return a 1D array

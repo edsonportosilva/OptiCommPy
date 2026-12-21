@@ -133,9 +133,9 @@ class TestPconst:
             overlapped = len(ax.get_lines()) if pType == "fast" else len(ax.images)
             assert overlapped == 2
 
-    def test_invalid_plot_type_is_rejected_before_creating_a_figure(self):
-        with pytest.raises(ValueError):
-            oplot.pconst(qamSymbols(), pType="slow")
+    def test_invalid_plot_type_is_rejected_before_creating_a_figure(self, caplog):
+        assert oplot.pconst(qamSymbols(), pType="slow") is None
+        assert "pType must be" in caplog.text
 
         assert plt.get_fignums() == []
 
@@ -246,9 +246,9 @@ class TestEyeDiagram:
 
         assert figs[0].dpi == 60
 
-    def test_invalid_plot_type_is_rejected_before_creating_a_figure(self):
-        with pytest.raises(ValueError):
-            oplot.eyediagram(self.wave, 1000, 4, 3, "slow")
+    def test_invalid_plot_type_is_rejected_before_creating_a_figure(self, caplog):
+        assert oplot.eyediagram(self.wave, 1000, 4, 3, "slow") is None
+        assert "ptype must be" in caplog.text
 
         assert plt.get_fignums() == []
 
@@ -312,11 +312,12 @@ class TestEyeDiagram:
         assert len(plt.get_fignums()) == 1
         assert axReal.get_lines() and axImag.get_lines()
 
-    def test_number_of_given_axes_must_match_the_number_of_eye_diagrams(self):
+    def test_number_of_given_axes_must_match_the_number_of_eye_diagrams(self, caplog):
         _, ax = plt.subplots()
 
-        with pytest.raises(ValueError):
-            oplot.eyediagram(self.wave + 1j * self.wave, 1500, 8, 2, "fast", ax=ax)
+        sig = self.wave + 1j * self.wave
+        assert oplot.eyediagram(sig, 1500, 8, 2, "fast", ax=ax) is None
+        assert "ax must hold 2 axes" in caplog.text
 
 
 class TestPSD:

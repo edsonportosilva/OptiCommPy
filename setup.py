@@ -12,11 +12,6 @@ MAINTAINER_EMAIL = "edsonporto88@gmail.com"
 URL = "https://github.com/edsonportosilva/OptiCommPy"
 LICENSE = "GPL-3.0 license"
 
-# This is a list of files to install, and where
-# (relative to the 'root' dir, where setup.py is)
-# You could be more specific.
-files = ["optic/*", "optic/comm/*", "optic/dsp/*", "optic/models/*"]
-
 setup(
     name=DISTNAME,
     maintainer=MAINTAINER,
@@ -53,10 +48,10 @@ setup(
             "ipython",  # syntax highlighting of the notebook code cells
         ],
     },
-    #'package' package must contain files (see list above)
-    # This dict maps the package name =to=> directories
-    # It says, package *needs* these files.
-    package_data={"optic": files},
+    # Data files to be installed: package name -> patterns relative to its folder.
+    # The LDPC tables (optic/comm/ALIST and optic/comm/fecParams) are not included
+    # because of their size.
+    package_data={"optic.models": ["ampParams/*.dat"]},
     #'runner' is in the root.
     scripts=["runner"],
     test_suite="tests",

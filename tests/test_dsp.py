@@ -264,9 +264,21 @@ class TestLowPassFIR:
 
         assert centroid == pytest.approx((N - 1) / 2, abs=0.01)
 
-    def test_unknown_filter_type_raises(self):
-        with pytest.raises(ValueError):
-            lowPassFIR(10.0, 100.0, 11, typeF="butter")
+    def test_unknown_filter_type_is_logged(self, caplog):
+        assert lowPassFIR(10.0, 100.0, 11, typeF="butter") is None
+        assert "typeF must be" in caplog.text
+
+    @pytest.mark.parametrize("order", [1, 4])
+    def test_bessel_filter_with_even_length_keeps_the_nyquist_magnitude(self, order):
+        from scipy import signal
+
+        fs, N = 1.0, 32
+        h = lowPassFIR(fs / 2, fs, N, typeF="bessel", order=order)
+        b, a = signal.bessel(order, 2 * np.pi * fs / 2, analog=True, norm="mag")
+        _, Ha = signal.freqs(b, a, worN=[np.pi * fs])
+
+        assert np.abs(np.fft.fft(h)[N // 2]) == pytest.approx(np.abs(Ha[0]), rel=1e-9)
+        assert np.abs(Ha[0]) == pytest.approx(1 / np.sqrt(2), rel=1e-6)
 
 
 class TestFrequencyShift:

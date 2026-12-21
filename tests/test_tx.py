@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from optic.comm.metrics import calcTDECQ
+from optic.comm.sources import ssprq
 from optic.models.tx import pamTransmitter
 from optic.utils import dBm2W, parameters
 
@@ -78,3 +79,32 @@ class TestPamTransmitter:
 
         assert sigTxo.shape == (param.nBits // 2 * param.SpS,)
         assert param.txFilterTaps == 16 * param.SpS + 1
+
+    def test_ssprq_pattern_repeats_the_ieee_test_pattern(self):
+        param = pamParams(pattern="ssprq", nBits=2 * (2 * 65535 + 100))
+        _, symbTx = pamTransmitter(param)
+        np.testing.assert_allclose(symbTx[:, 0], np.resize(ssprq(), 2 * 65535 + 100))
+
+    def test_ssprq_pattern_defaults_to_one_period(self):
+        param = parameters()
+        param.pattern = "ssprq"
+        param.SpS = 4
+        sigTxo, symbTx = pamTransmitter(param)
+        assert symbTx.shape == (65535, 1)
+        assert sigTxo.shape == (65535 * 4,)
+
+    def test_tdecq_of_an_ssprq_transmitter_uses_the_prescribed_outer_runs(self, caplog):
+        param = pamParams(pattern="ssprq", nBits=2 * 65535, txBW=21e9)
+        sigTxo, symbTx = pamTransmitter(param)
+        paramTDECQ = parameters()
+        paramTDECQ.SpS = param.SpS
+        paramTDECQ.Rs = param.Rs
+        with caplog.at_level("WARNING"):
+            TDECQ = calcTDECQ(sigTxo, symbTx.ravel(), paramTDECQ)[0]
+        assert "longest runs" not in caplog.text
+        assert 1 < TDECQ < 4
+
+    @pytest.mark.parametrize("kwargs", [dict(pattern="prbs"), dict(pattern="ssprq", M=8, nBits=3 * 1000)])
+    def test_invalid_patterns_are_logged(self, kwargs, caplog):
+        assert pamTransmitter(pamParams(**kwargs)) is None
+        assert "pattern" in caplog.text

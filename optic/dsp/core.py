@@ -30,6 +30,7 @@ Core digital signal processing utilities (:mod:`optic.dsp.core`)
    blockwiseFFTConv        -- Calculates convolutions in the frequency domain.
    freqShift               -- Applies a frequency shift to a signal.
    iqMixing                -- Add IQ mixing (IQ imbalance and skew) to a signal.
+   compensateIQSkew        -- Compensate the time skew of the Q component of each mode with respect to I.
    calcMZM                 -- Fast function to be used in the Mach-Zehnder modulator (MZM) model.
    calcPM                  -- Fast function to be used in the phase modulator (PM) model.
    levinson                -- Solve the Toeplitz system of equations using the Levinson-Durbin algorithm.
@@ -40,11 +41,11 @@ Core digital signal processing utilities (:mod:`optic.dsp.core`)
 """Digital signal processing utilities."""
 import logging as logg
 
-import matplotlib.pyplot as plt
 import numpy as np
 from numba import njit, prange
 from scipy import signal
 from scipy.fftpack import fft, fftfreq, fftshift, ifft
+from scipy.optimize import linear_sum_assignment
 
 from optic.utils import parameters
 
@@ -557,7 +558,8 @@ def lowPassFIR(fc, fs, N, typeF="rect", order=4):
       (almost constant) group delay of the filter is compensated and the main lobe of
       the impulse response is centered at :math:`n = d`. The number of coefficients
       :math:`N` must be large enough to contain the impulse response, which lasts a
-      few times :math:`1/f_c`.
+      few times :math:`1/f_c`. For even :math:`N`, the sample at :math:`f_s/2`, which
+      must be real, keeps the magnitude :math:`|H(j\pi f_s)|` of the prototype.
 
     In all cases the coefficients are then normalized to unit sum (unit gain at DC).
 
@@ -587,9 +589,15 @@ def lowPassFIR(fc, fs, N, typeF="rect", order=4):
         f = np.fft.fftfreq(N, d=1 / fs)
         _, H = signal.freqs(b, a, worN=2 * np.pi * f)
         H = H * np.exp(1j * 2 * np.pi * f * (τg - d / fs))
+        if N % 2 == 0:
+            # the Nyquist bin has no conjugate partner and must be real for a real
+            # filter: keep its magnitude (the closest real value, up to the sign)
+            k = N // 2
+            H[k] = np.abs(H[k]) * (1 if np.real(H[k]) >= 0 else -1)
         h = np.real(np.fft.ifft(H))
     else:
-        raise ValueError("typeF must be 'rect', 'gauss' or 'bessel'.")
+        logg.error("typeF must be 'rect', 'gauss' or 'bessel'.")
+        return None
     h = h / np.sum(h)  # Normalize the filter coefficients
 
     return h
@@ -816,6 +824,15 @@ def symbolSync(rx, tx, SpS, mode="amp"):
     tx : np.array
         Transmitted sequence synchronized to rx.
 
+    Notes
+    -----
+    Each received mode is associated with the transmitted sequence (and delay) it is
+    most correlated with. Under strong mode mixing, two received modes may be dominated
+    by the same transmitted tributary. In that case, the reference sequences are
+    reassigned such that each received mode gets a distinct tributary, as required by
+    data-aided MIMO equalization. Tributaries carrying delayed copies of the same symbol
+    sequence are distinguished by their delays.
+
     """
     try:
         rx.shape[1]
@@ -831,8 +848,6 @@ def symbolSync(rx, tx, SpS, mode="amp"):
         # If tx is a 1D array, reshape it to a 2D array
         tx = tx.reshape(len(tx), 1)
 
-    nModes = rx.shape[1]
-
     if SpS > 1:
         # decimate received signal
         paramDec = parameters()
@@ -841,84 +856,170 @@ def symbolSync(rx, tx, SpS, mode="amp"):
 
         rx = decimate(rx, paramDec)
 
-    # calculate time delay
-    delay = np.zeros(nModes)
-
-    corrMatrix = np.zeros((nModes, nModes))
-    rot = np.ones((nModes, nModes), dtype=np.complex64)
-
-    if mode == "amp":
-        for n in range(nModes):
-            for m in range(nModes):
-                abs_tx = np.abs(tx[:, m])
-                abs_tx -= np.mean(abs_tx)
-
-                abs_rx = np.abs(rx[:, n])
-                abs_rx -= np.mean(abs_rx)
-                corrMatrix[m, n] = np.max(np.abs(signal.correlate(abs_tx, abs_rx)))
-
-        swap = np.argmax(corrMatrix, axis=0)
-
-        tx = tx[:, swap]
-
-        for k in range(nModes):
-            abs_tx = np.abs(tx[:, k])
-            abs_tx -= np.mean(abs_tx)
-            abs_rx = np.abs(rx[:, k])
-            abs_rx -= np.mean(abs_rx)
-            delay[k] = finddelay(abs_tx, abs_rx)
-
-    elif mode == "real":
-        for n in range(nModes):
-            for m in range(nModes):
-                crr = signal.correlate(np.real(tx[:, m]), np.real(rx[:, n]))
-                cir = signal.correlate(np.imag(tx[:, m]), np.real(rx[:, n]))
-
-                crr_peak = crr[np.argmax(np.abs(crr))]
-                cir_peak = cir[np.argmax(np.abs(cir))]
-
-                crr_peak_abs = np.abs(crr_peak)
-                cir_peak_abs = np.abs(cir_peak)
-
-                corrMatrix[m, n] = np.max([crr_peak_abs, cir_peak_abs])
-
-                # handle pi/2 rotations
-                if crr_peak_abs > cir_peak_abs:
-                    if crr_peak > 0:
-                        rot[m, n] = 1
-                    else:
-                        rot[m, n] = -1
-                else:
-                    if cir_peak > 0:
-                        rot[m, n] = -1j
-                    else:
-                        rot[m, n] = 1j
-
-        swap = np.argmax(corrMatrix, axis=0)
-        tx = tx[:, swap]
-
-        for k in range(nModes):
-            # apply rotation
-            tx[:, k] = rot[k, swap[k]] * tx[:, k]
-
-            # calculate delay
-            delay[k] = finddelay(np.real(tx[:, k]), np.real(rx[:, k]))
-
-            # check if conjugation is needed
-            cii = signal.correlate(np.imag(tx[:, k]), np.imag(rx[:, k]))
-            cii_peak = cii[np.argmax(np.abs(cii))]
-
-            if cii_peak < 0:
-                tx[:, k] = tx[:, k].conj()
-
-    # compensate time delay
-    for k in range(nModes):
-        tx[:, k] = np.roll(tx[:, k], -int(delay[k]))
+    swap, rot, conj, delay = _symbolSyncParams(rx, tx, mode)
+    tx = _applySymbolSync(tx, swap, rot, conj, delay)
 
     if input1D:
         # If the output is 1D, return it as a 1D array
         tx = tx.flatten()
 
+    return tx
+
+
+def _symbolSyncParams(rx, tx, mode="amp", guard=2):
+    """
+    Estimate the operations that synchronize tx to rx (both 2D, at the same rate).
+
+    Returns the mode permutation `swap` (output mode k is taken from tx mode
+    swap[k]), the rotation `rot[k]` and the conjugation flag `conj[k]` applied to
+    each output mode, and the circular delay `delay[k]` (samples) to be removed.
+    Delays differing by up to `guard` samples are assumed to belong to the same
+    transmitted tributary (see :func:`_assignTributaries`).
+    """
+    nModes = rx.shape[1]
+    rot = np.ones(nModes, dtype=complex)
+    conj = np.zeros(nModes, dtype=bool)
+
+    if mode == "amp":
+        featRx = np.abs(rx) - np.mean(np.abs(rx), axis=0)
+        featTx = [np.abs(tx) - np.mean(np.abs(tx), axis=0)]
+    elif mode == "real":
+        featRx = np.real(rx)
+        featTx = [np.real(tx), np.imag(tx)]
+    else:
+        logg.error("Synchronization mode should be 'amp' or 'real'.")
+
+    # find the transmitted sequence and the time delay associated to each received mode
+    swap, delay = _assignTributaries(featRx, featTx, guard)
+
+    if mode == "real":
+        for k in range(nModes):
+            txk = tx[:, swap[k]]
+            indLag = delay[k] + rx.shape[0] - 1
+
+            # handle pi/2 rotations
+            crr = signal.correlate(np.real(txk), np.real(rx[:, k]))[indLag]
+            cir = signal.correlate(np.imag(txk), np.real(rx[:, k]))[indLag]
+
+            if np.abs(crr) >= np.abs(cir):
+                rot[k] = 1 if crr > 0 else -1
+            else:
+                rot[k] = -1j if cir > 0 else 1j
+
+            # check if conjugation is needed
+            cii = signal.correlate(np.imag(rot[k] * txk), np.imag(rx[:, k]))[indLag]
+            conj[k] = cii < 0
+
+    return swap, rot, conj, delay
+
+
+def _assignTributaries(featRx, featTx, guard=2):
+    """
+    Associate each received mode with a transmitted sequence and a time delay.
+
+    Parameters
+    ----------
+    featRx : np.array
+        Real-valued features of the received modes, one per column.
+    featTx : list of np.array
+        Real-valued features of the transmitted modes, one per column. The correlation
+        between two modes is the largest one among the features in the list.
+    guard : int, optional
+        Delays differing by up to `guard` samples are assumed to belong to the same tributary.
+
+    Returns
+    -------
+    swap : np.array
+        Index of the transmitted mode associated to each received mode.
+    delay : np.array
+        Delay between transmitted and received modes, in samples.
+    """
+    nRx, nTx = featRx.shape[1], featTx[0].shape[1]
+    Lrx, Ltx = featRx.shape[0], featTx[0].shape[0]
+
+    def xcorr(x, y):
+        return np.max([np.abs(signal.correlate(f, y)) for f in x], axis=0)
+
+    # corr[n, m, :]: correlation between received mode n and transmitted mode m
+    corr = np.array(
+        [
+            [xcorr([f[:, m] for f in featTx], featRx[:, n]) for m in range(nTx)]
+            for n in range(nRx)
+        ]
+    )
+    energy = np.sqrt(np.sum(featRx**2, axis=0))
+    corr /= np.where(energy > 0, energy, 1)[:, None, None]
+    lags = np.arange(corr.shape[-1]) - (Lrx - 1)
+
+    best = [np.unravel_index(np.argmax(corr[n]), corr[n].shape) for n in range(nRx)]
+    swap = np.array([m for m, _ in best])
+    delay = np.array([lags[ind] for _, ind in best])
+
+    if nRx == 1:
+        return swap, delay
+
+    specTx = [np.fft.fft(f, axis=0) for f in featTx]
+    normTx = np.sqrt(np.sum(featTx[0] ** 2, axis=0))
+
+    def sameTributary(i, lag):
+        # entries of corr[n] corresponding to the sequence i delayed by lag. Copies of
+        # it are searched in all the transmitted modes and, since the reference may be
+        # periodic or oversampled, in all delays, with the circular cross-correlation
+        mask = np.zeros(corr.shape[1:], dtype=bool)
+        for m in range(nTx):
+            cmi = np.max(
+                [np.abs(np.fft.ifft(X[:, m] * specTx[0][:, i].conj())) for X in specTx],
+                axis=0,
+            )
+            same = cmi > 0.5 * normTx[m] * normTx[i]
+            near = same.copy()
+            for d in range(1, guard + 1):
+                near |= np.roll(same, d) | np.roll(same, -d)
+            mask[m] = near[np.mod(lags - lag, Ltx)]
+        return mask
+
+    masks = [sameTributary(m, lags[ind]) for m, ind in best]
+    if not any(masks[k][best[n]] for n in range(nRx) for k in range(n)):
+        return swap, delay
+
+    # at least two received modes are dominated by the same tributary: search for
+    # nRx distinct tributaries, from the strongest to the weakest
+    noiseLevel = 6 * np.sqrt(np.mean(corr**2))
+    available = np.ones(corr.shape[1:], dtype=bool)
+    peaks = np.max(corr, axis=0)
+    masks = []
+    for _ in range(nRx):
+        m, ind = np.unravel_index(np.argmax(peaks * available), peaks.shape)
+        if not available[m, ind] or peaks[m, ind] < noiseLevel:
+            logg.warning(
+                "symbolSync: different received modes were synchronized to the same transmitted tributary."
+            )
+            return swap, delay
+        masks.append(sameTributary(m, lags[ind]) & available)
+        available &= ~masks[-1]
+
+    # one-to-one assignment maximizing the total correlation
+    gain = np.array([[np.max(corr[n] * mask) for mask in masks] for n in range(nRx)])
+    _, assigned = linear_sum_assignment(gain, maximize=True)
+    for n, k in enumerate(assigned):
+        m, ind = np.unravel_index(np.argmax(corr[n] * masks[k]), corr[n].shape)
+        swap[n], delay[n] = m, lags[ind]
+
+    return swap, delay
+
+
+def _applySymbolSync(tx, swap, rot, conj, delay):
+    """Apply the operations estimated by _symbolSyncParams to tx (2D)."""
+    tx = tx[:, swap]
+    if np.any(rot != 1) or np.any(conj):
+        tx = tx.astype(complex)
+    for k in range(tx.shape[1]):
+        if rot[k] != 1:
+            tx[:, k] = rot[k] * tx[:, k]
+        if conj[k]:
+            tx[:, k] = tx[:, k].conj()
+        # compensate time delay
+        tx[:, k] = np.roll(tx[:, k], -int(delay[k]))
     return tx
 
 
@@ -952,7 +1053,7 @@ def finddelay(x, y):
     the sequences.
     """
     xcorr = np.abs(signal.correlate(x, y))
-    delay = np.argmax(xcorr) - x.shape[0] + 1
+    delay = np.argmax(xcorr) - y.shape[0] + 1
 
     return delay
 
@@ -1336,6 +1437,74 @@ def iqMixing(sig, param):
     return sI + 1j * sQ
 
 
+def compensateIQSkew(sigIn, timeSkew, Fs=1):
+    r"""
+    Compensate the time skew of the Q component of each mode, taking the I component as reference.
+
+    Parameters
+    ----------
+    sigIn : np.array
+        Input signal, with shape (nSamples,) or (nSamples, nModes).
+    timeSkew : float or np.array
+        Delay of the Q component with respect to the I component of each mode, in
+        seconds (or in samples if `Fs` = 1). A positive value means that Q lags I.
+        A scalar is applied to all modes.
+    Fs : float, optional
+        Sampling frequency of the signal [Hz]. Default is 1.
+
+    Returns
+    -------
+    sigOut : np.array
+        Signal with the I components unchanged and the Q components advanced by
+        `timeSkew`, with the same shape as `sigIn`.
+
+    Notes
+    -----
+    For each mode, the output is
+
+    .. math::
+        y(t) = s_I(t) + j\, s_Q(t + \tau), \tag{1}
+
+    where :math:`\tau` is the time skew of that mode. The integer part of the skew
+    (in samples) is applied by shifting the samples, and the fractional part with
+    :func:`delaySignal`, so that arbitrarily large skews can be handled. The last
+    (or first, for negative skews) :math:`\lceil|\tau| F_s\rceil` samples of the Q
+    component are not available and are filled with zeros. With the convention of
+    :func:`iqMixing`, compensating a skew equal to its `timeSkew` parameter aligns
+    the Q component to the I component.
+    """
+    input1D = sigIn.ndim == 1
+    sig = sigIn.reshape(-1, 1) if input1D else sigIn
+    nSamples, nModes = sig.shape
+
+    timeSkew = np.broadcast_to(np.atleast_1d(np.asarray(timeSkew, dtype=float)), (nModes,))
+
+    sigOut = np.array(sig, dtype=complex, copy=True)
+
+    for k in range(nModes):
+        d = timeSkew[k] * Fs  # skew in samples
+        dInt = int(np.round(d))
+        dFrac = d - dInt
+
+        sQ = np.imag(sig[:, k]).astype(float)
+        sQ_ = np.zeros(nSamples)
+        # integer part: sQ_[n] = sQ[n + dInt]
+        if dInt >= 0:
+            sQ_[: nSamples - dInt] = sQ[dInt:]
+        else:
+            sQ_[-dInt:] = sQ[: nSamples + dInt]
+        # fractional part: advance by dFrac samples
+        if dFrac != 0:
+            sQ_ = delaySignal(sQ_, -dFrac, 1).real
+
+        sigOut[:, k] = np.real(sig[:, k]) + 1j * sQ_
+
+    if input1D:
+        sigOut = sigOut.flatten()
+
+    return sigOut
+
+
 def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False):
     r"""
     Blockwise convolution in the frequency domain using the overlap-and-save FFT method.
@@ -1358,11 +1527,6 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False):
     -------
     y : np.array
         The filtered output signal.
-
-    Raises
-    ------
-    ValueError
-        If NFFT is not greater than the length of the filter `h`.
 
     Notes
     -----

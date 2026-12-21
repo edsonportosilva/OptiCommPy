@@ -13,6 +13,8 @@ OFDM utilities (:mod:`optic.comm.ofdm`)
    demodulateOFDM           -- OFDM symbols demodulator
 """
 
+import logging as logg
+
 import numpy as np
 from numpy.fft import fft, fftshift, ifft
 from scipy.interpolate import interp1d
@@ -200,9 +202,10 @@ def modulateOFDM(symb, param=None):
     numSymb = len(symb)
 
     if numSymb % Ni != 0:
-        raise ValueError(
+        logg.error(
             f"Number of symbols ({numSymb}) is not divisible by number of data carriers per OFDM frame ({Ni})."
         )
+        return None
 
     numOFDMframes = numSymb // Ni
 
@@ -309,9 +312,10 @@ def demodulateOFDM(sig, param=None):
     numSymb = len(sig)
 
     if numSymb % (Nfft + G) != 0:
-        raise ValueError(
+        logg.error(
             f"Number of received symbols ({numSymb}) is not divisible by Nfft + G ({Nfft + G})."
         )
+        return None
 
     numOFDMframes = numSymb // (Nfft + G)
 

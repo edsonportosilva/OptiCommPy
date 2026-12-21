@@ -16,6 +16,10 @@ Digital Signal Processing (DSP)
     :exclude-members: 
     :noindex:
 
+.. automodule:: optic.dsp.estimation
+    :members:
+    :noindex:
+
 .. automodule:: optic.dsp.coreGPU
     :members:
     :noindex:

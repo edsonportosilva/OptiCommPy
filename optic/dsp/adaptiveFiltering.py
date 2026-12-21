@@ -21,6 +21,7 @@ import logging as logg
 import numpy as np
 from numba import njit
 from numpy.fft import fft, ifft
+from scipy.optimize import linear_sum_assignment
 
 
 
@@ -41,6 +42,7 @@ def coreAdaptEqBlockTD(
     constSymb,
     prec,
     blockLen=1,
+    px=None,
 ):
     """
     Adaptive equalizer core processing function (block-wise, time-domain).
@@ -77,6 +79,8 @@ def coreAdaptEqBlockTD(
         Precision of the computations.
     blockLen : int
         Length of the processing block.
+    px : np.array, optional
+        Probability mass function of the constellation symbols (uniform if None).
 
     Returns
     -------
@@ -109,12 +113,16 @@ def coreAdaptEqBlockTD(
 
     Sd = np.eye(nTaps, dtype=prec)
     aux = Sd.copy()
-    for _ in range(nTaps - 1):
+    for _ in range(nModes - 1):
         Sd = np.concatenate((Sd, aux))
 
     # Raios cma, rde
+    if px is None:
+        pmf = np.ones(len(constSymb)) / len(constSymb)
+    else:
+        pmf = px.astype(np.float64) / np.sum(px)
     Rcma = (
-        np.mean(np.abs(constSymb) ** 4) / np.mean(np.abs(constSymb) ** 2)
+        np.sum(pmf * np.abs(constSymb) ** 4) / np.sum(pmf * np.abs(constSymb) ** 2)
     ) * np.ones((1, nModes)).astype(prec)
     Rrde = np.unique(np.abs(constSymb)).astype(prec)
 
@@ -145,7 +153,7 @@ def coreAdaptEqBlockTD(
         # compute equalizer output for the block
         outBlock = np.zeros((Lb, nModes), dtype=prec)
         for N in range(nModes):
-            inEqBlock = sigInBlock[:, :, N]  # (Lb, nTaps)
+            inEqBlock = np.ascontiguousarray(sigInBlock[:, :, N])  # (Lb, nTaps)
             outBlock += inEqBlock @ Hb[indMode + N * nModes, :].T
             if runWL:
                 outBlock += inEqBlock.conjugate() @ Hb_[indMode + N * nModes, :].T
@@ -259,6 +267,9 @@ def nlmsUpBlock(sigInBlock, symbRefBlock, outEqBlock, mu, H, H_, nModes, runWL, 
 
         # normalização NLMS amostra a amostra (igual à versão original)
         normPerSample = np.sum(np.abs(inBlockN) ** 2, axis=1)  # (Lb,)
+        for k in range(Lb):
+            if normPerSample[k] == 0:  # no input energy: null update
+                normPerSample[k] = 1
         inAdaptNorm = (inBlockN.T / normPerSample).T.astype(prec)  # (Lb, nTaps)
 
         grad = err.T.astype(prec) @ inAdaptNorm.conjugate()  # (nModes, nTaps)
@@ -1268,6 +1279,7 @@ def coreAdaptEqBlockFD(
     constSymb,
     prec,
     Nfft,
+    px=None,
 ):
     """
     Adaptive equalizer core processing function (block-wise, frequency-domain)
@@ -1308,6 +1320,8 @@ def coreAdaptEqBlockFD(
         efficiency. Larger `Nfft` amortizes the FFT cost over more valid
         output samples per block, at the cost of a longer coefficient
         "freeze" interval (see Notes).
+    px : np.array, optional
+        Probability mass function of the constellation symbols (uniform if None).
  
     Returns
     -------
@@ -1395,17 +1409,22 @@ def coreAdaptEqBlockFD(
     # RLS inverse-correlation matrix, one nTaps x nTaps identity block per
     # input mode (see rlsUpBlock/ddrlsUpBlock); vectorized with np.tile
     # instead of a concatenation loop.
-    Sd = np.tile(np.eye(nTaps, dtype=prec), (nTaps, 1))
+    Sd = np.tile(np.eye(nTaps, dtype=prec), (nModes, 1))
  
     # CMA / RDE targets: the Godard radius, and the set of constellation
     # amplitudes ("rings") used as decision radii.
+    if px is None:
+        pmf = np.ones(len(constSymb)) / len(constSymb)
+    else:
+        pmf = px.astype(np.float64) / np.sum(px)
     Rcma = (
-        np.mean(np.abs(constSymb) ** 4) / np.mean(np.abs(constSymb) ** 2)
+        np.sum(pmf * np.abs(constSymb) ** 4) / np.sum(pmf * np.abs(constSymb) ** 2)
     ) * np.ones((1, nModes)).astype(prec)
     Rrde = np.unique(np.abs(constSymb)).astype(prec)
  
     if Nfft < nTaps:
-        raise ValueError("Nfft must be >= nTaps for overlap-and-save filtering.")
+        logg.error("Nfft must be >= nTaps for overlap-and-save filtering.")
+        return None
  
     Nvalid = Nfft - nTaps + 1  # valid full-rate convolution samples per FFT block
     Lb = max(1, Nvalid // SpS)  # symbols per block, derived from Nfft
@@ -1509,10 +1528,14 @@ def coreAdaptEqBlockFD(
                 # normalized error can't be shared across N. A sliding-window
                 # sum of |x|^2 via cumsum avoids rebuilding sigInBlock.
                 power = np.abs(xWin) ** 2  # (Nfft, nModes)
-                cumPower = np.vstack([np.zeros(nModes), np.cumsum(power, axis=0)])
+                cumPower = np.vstack([np.zeros(nModes), np.cumsum(power, axis=0, dtype=np.float64)])
                 k = np.arange(LbCur)
                 normPerSample = cumPower[k * SpS + nTaps, :] - cumPower[k * SpS, :]
                 # (LbCur, nModes) -> one norm curve per input mode N
+
+                # no input energy (up to the cumsum rounding errors): null update
+                minNorm = 1e-9 * cumPower[-1, :]
+                normPerSample = np.where(normPerSample > minNorm, normPerSample, np.inf)
  
                 for N in range(nModes):
                     En = np.zeros((nModes, Nfft), dtype=prec)
@@ -1564,9 +1587,10 @@ def coreAdaptEqBlockFD(
             errBlock = np.tile(prevErr[:, None], (1, LbCur))
  
         else:
-            raise ValueError(
+            logg.error(
                 "Equalization algorithm not specified (or incorrectly specified)."
             )
+            return None
  
         errSq[:, bStart:bEnd] = errBlock
  
@@ -1600,3 +1624,49 @@ def _nearestNeighborIndex(values, alphabet):
     """
     dist = np.abs(values[..., None] - alphabet[(None,) * values.ndim + (slice(None),)])
     return np.argmin(dist, axis=-1)
+
+
+def _matchModes(sigIn, symbRef, SpS, nTaps):
+    """
+    Match input modes and reference sequences by means of their power correlation.
+
+    Parameters
+    ----------
+    sigIn : np.array
+        Input signal, padded such that the filter window of the k-th symbol starts at k*SpS.
+    symbRef : np.array
+        Reference symbol sequence.
+    SpS : int
+        Samples per symbol.
+    nTaps : int
+        Number of filter taps.
+
+    Returns
+    -------
+    outMode : np.array
+        Reference (output) mode associated with each input mode.
+    """
+    nModes = sigIn.shape[1]
+    identity = np.arange(nModes)
+    L = min(symbRef.shape[0], (sigIn.shape[0] - nTaps) // SpS + 1)
+    if nModes == 1 or L < 2:
+        return identity
+
+    def standardize(x):
+        x = np.abs(x).astype(np.float64) ** 2
+        std = np.std(x, axis=0)
+        # constant modulus sequences carry no information
+        return (x - np.mean(x, axis=0)) * np.where(std > 1e-3, 1 / (std + 1e-12), 0)
+
+    ref = standardize(symbRef[:L, :])
+    corr = np.zeros((nModes, nModes))  # (input mode, reference mode)
+    scale = np.sqrt(np.mean(np.abs(sigIn) ** 2))
+    for t in range(nTaps):
+        x = standardize(sigIn[t : t + L * SpS : SpS, :][:L] / (scale + 1e-30))
+        corr = np.maximum(corr, np.abs(x.T @ ref) / L)
+
+    _, outMode = linear_sum_assignment(corr, maximize=True)
+
+    # keep the direct association unless there is clear evidence for a permutation
+    gain = corr[identity, outMode].sum() - corr[identity, identity].sum()
+    return outMode if gain > 6 / np.sqrt(L) else identity

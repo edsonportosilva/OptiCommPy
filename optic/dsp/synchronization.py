@@ -16,14 +16,17 @@ import numpy as np
 
 from optic.comm.modulation import detector, grayMapping
 from optic.dsp.core import (
+    _applySymbolSync,
+    _symbolSyncParams,
+    compensateIQSkew,
     decimate,
     firFilter,
     pnorm,
     pulseShape,
     resample,
-    symbolSync,
     upsample,
 )
+from optic.dsp.estimation import estimateIQSkewRef
 from optic.utils import parameters
 
 
@@ -48,6 +51,8 @@ def syncDataSequences(rx, tx, param):
         - param.nFilterTaps : number of filter coefficients. [default: 1024]
         - param.constType : type of constellation [Default: 'pam']
         - param.M : modulation order. [default: 4]
+        - param.deskewIQ : estimate and compensate the time skew between the Q and I components of each received mode before synchronization (I is taken as reference). [default: False]
+        - param.maxSkew : maximum absolute IQ skew searched when param.deskewIQ is True, in samples. If None, skews up to half the length of the transmitted sequence are accepted. [default: None]
 
     Returns
     -------
@@ -55,12 +60,33 @@ def syncDataSequences(rx, tx, param):
         Synchronized transmitted signal.
     symb : np.array
         Detected transmitted symbols.
+    rx_ : np.array
+        Only if param.deskewIQ is True: received signal with the IQ skew of each mode
+        compensated (I is kept as reference), to which `tx_` and `symb` are
+        synchronized. It has the same shape (and dtype) as `rx`. In the last (or
+        first, for negative skews) ceil(|skew|) samples of each mode, the
+        skew-compensated Q component is not available and is set to zero.
+    skew : np.array
+        Only if param.deskewIQ is True: estimated delay of the Q component with
+        respect to the I component of each received mode, in samples (positive: Q
+        lags I). Divide by the sampling frequency to obtain the skew in seconds.
 
     Notes
     -----
         - Signals rx and tx must have the same number of columns (modes).
 
         - If param.reference is set to 'signal', rx and tx should be sampled at the same rate.
+
+        - A time skew between the I and Q components of the received signal (e.g.,
+          caused by the acquisition of the I and Q channels by an oscilloscope)
+          changes the amplitude of the received samples, so that the amplitude-based
+          synchronization fails for skews of a fraction of a symbol period or more.
+          With param.deskewIQ set to True, the skew of each mode is first estimated
+          with :func:`optic.dsp.estimation.estimateIQSkewRef`, which uses the
+          instantaneous power of the reference and is insensitive to frequency offset,
+          phase noise, polarization rotation and conjugation of the received modes, and is then compensated with
+          :func:`optic.dsp.core.compensateIQSkew`. Skews of any size are supported,
+          with sub-sample precision for SpS >= 2.
 
     """
     SpS = getattr(param, "SpS", 1)
@@ -71,6 +97,7 @@ def syncDataSequences(rx, tx, param):
     nFilterTaps = getattr(param, "nFilterTaps", 1024)
     constType = getattr(param, "constType", "pam")
     M = getattr(param, "M", 4)
+    deskewIQ = getattr(param, "deskewIQ", False)
 
     # generate pulse shaping filter
     paramPS = parameters()
@@ -97,10 +124,28 @@ def syncDataSequences(rx, tx, param):
     if reference == "symbols":
         # Upsample transmitted signal
         tx = upsample(tx, SpS)
+        # periodic pulse-shaped waveform of the transmitted sequence, whose
+        # instantaneous power varies for any modulation format and is used as
+        # reference for synchronization and skew estimation
+        P = tx.shape[0]
+        txWave = firFilter(pulse, np.tile(tx, (3, 1)))[P : 2 * P, :]
     else:
         logg.warning(
             "Reference type is set to 'signal'. rx and tx should be sampled at the same rate."
         )
+    if deskewIQ:
+        # estimate and compensate the IQ skew of each received mode (I as reference)
+        paramSkew = parameters()
+        paramSkew.SpS = SpS
+        paramSkew.rollOff = rollOff
+        paramSkew.maxSkew = getattr(param, "maxSkew", None)
+        txRef = txWave if reference == "symbols" else tx
+        skew = estimateIQSkewRef(rx, txRef, paramSkew)
+        # same shape and dtype as the input; the Q samples that are not available
+        # at the edges (about |skew| samples) are filled with zeros
+        rx = compensateIQSkew(rx, skew).astype(rx.dtype, copy=False)
+        rxDeskew = rx.copy()
+
     # find repetitions of the transmitted signal to match length of received signal"
     repeats = np.ceil(rx.shape[0] / tx.shape[0])
     tx_ = np.tile(tx, (int(repeats), 1))
@@ -113,8 +158,18 @@ def syncDataSequences(rx, tx, param):
         rx = np.pad(rx, ((0, padL), (0, 0)))
 
     # synchronize signals
-    tx_ = symbolSync(rx, tx_, 1, mode=syncMode)
-    tx_ = tx_[0 : rx.shape[0] - padL, :]
+    guard = int(np.ceil(2 * SpS))  # two symbol periods, in samples
+    if reference == "symbols":
+        # estimate the synchronization with the pulse-shaped waveform (correlating
+        # with the upsampled symbols is ambiguous by one sample), and apply the same
+        # operations to the upsampled symbols and to the waveform
+        txWave_ = np.tile(txWave, (int(repeats), 1))
+        syncOps = _symbolSyncParams(rx, txWave_, mode=syncMode, guard=guard)
+        tx_ = _applySymbolSync(tx_, *syncOps)[0 : rx.shape[0] - padL, :]
+        txWave_ = _applySymbolSync(txWave_, *syncOps)[0 : rx.shape[0] - padL, :]
+    else:
+        syncOps = _symbolSyncParams(rx, tx_, mode=syncMode, guard=guard)
+        tx_ = _applySymbolSync(tx_, *syncOps)[0 : rx.shape[0] - padL, :]
 
     if reference == "symbols":
         nSymb = int(np.ceil(tx_.shape[0] // SpS) + 1)
@@ -124,9 +179,8 @@ def syncDataSequences(rx, tx, param):
             outSymb = tx_[tx_[:, ind] != 0, ind]
             symb[0 : len(outSymb), ind] = pnorm(outSymb)  # extract transmitted symbols
 
-        # generate waveform from synchronized symbols
-        tx_ = firFilter(pulse, tx_)
-        tx_ = pnorm(tx_)
+        # synchronized transmitted waveform
+        tx_ = pnorm(txWave_)
     elif reference == "signal":
         # resample to 41 samples per symbol
         paramRes = parameters()
@@ -152,5 +206,10 @@ def syncDataSequences(rx, tx, param):
 
     if input1D:
         tx_ = tx_.flatten()
+
+    if deskewIQ:
+        if input1D:
+            rxDeskew = rxDeskew.flatten()
+        return tx_, symb, rxDeskew, skew
 
     return tx_, symb
