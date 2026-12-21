@@ -14,7 +14,7 @@ import numpy as np
 from tqdm.auto import tqdm
 
 from optic.comm.modulation import grayMapping
-from optic.comm.sources import symbolSource
+from optic.comm.sources import ssprq, symbolSource
 from optic.dsp.core import (
     lowPassFIR,
     phaseNoise,
@@ -261,8 +261,9 @@ def pamTransmitter(param):
         - param.SpS : samples per symbol [default: 16].
         - param.probDist : pmf type of the symbol source, either 'uniform' or 'maxwell-boltzmann' [default: 'uniform'].
         - param.shapingFactor : shaping factor of the symbols [default: 0].
+        - param.pattern : symbol sequence, either 'random' (random symbols drawn by :func:`optic.comm.sources.symbolSource`) or 'ssprq' (IEEE 802.3 SSPRQ test pattern, see :func:`optic.comm.sources.ssprq`; 4-PAM only) [default: 'random'].
         - param.seed : seed for the random number generator [default: None].
-        - param.nBits : total number of bits [default: 40000].
+        - param.nBits : total number of bits [default: 40000, or one period of the pattern (131070 bits) if pattern is 'ssprq'].
         - param.pulseType : pulse shape ['nrz', 'rrc'][default: 'rrc'].
         - param.nFilterTaps : number of coefficients of the rrc filter [default: 4096].
         - param.pulseRollOff : rolloff do rrc filter [default: 0.01].
@@ -311,6 +312,11 @@ def pamTransmitter(param):
     function of the MZM (level compression for large ``mzmScale``), this reproduces the
     main impairments that degrade the eye of a 4-PAM transmitter, as quantified by the
     TDECQ (see :func:`optic.comm.metrics.calcTDECQ`).
+
+    With ``pattern = 'ssprq'`` the transmitted symbols are the SSPRQ test pattern
+    specified by IEEE 802.3 for TDECQ measurements, repeated cyclically to fill
+    ``nBits``. Since the TDECQ analysis assumes a cyclic pattern, ``nBits`` should be a
+    multiple of the pattern period (131070 bits, i.e., 65535 symbols).
     """
     # check input parameters
     param.M = getattr(param, "M", 4)
@@ -318,8 +324,9 @@ def pamTransmitter(param):
     param.SpS = getattr(param, "SpS", 16)
     param.probDist = getattr(param, "probDist", "uniform")
     param.shapingFactor = getattr(param, "shapingFactor", 0)
+    param.pattern = getattr(param, "pattern", "random")
     param.seed = getattr(param, "seed", None)
-    param.nBits = getattr(param, "nBits", 40000)
+    param.nBits = getattr(param, "nBits", 2 * 65535 if param.pattern == "ssprq" else 40000)
     param.pulseType = getattr(param, "pulseType", "nrz")
     param.nFilterTaps = getattr(param, "nFilterTaps", 256)
     param.pulseRollOff = getattr(param, "pulseRollOff", 0.01)
@@ -334,6 +341,13 @@ def pamTransmitter(param):
     param.txFilterOrder = getattr(param, "txFilterOrder", 4)
     param.txFilterTaps = getattr(param, "txFilterTaps", 16 * param.SpS + 1)
     param.returnParam = getattr(param, "returnParam", False)
+
+    if param.pattern not in ("random", "ssprq"):
+        logg.error("pattern must be 'random' or 'ssprq'.")
+        return None
+    if param.pattern == "ssprq" and param.M != 4:
+        logg.error("The SSPRQ pattern is defined only for 4-PAM (M = 4).")
+        return None
 
     # Symbol source parameters
     paramSymb = parameters()
@@ -373,7 +387,10 @@ def pamTransmitter(param):
 
         # generate pseudo-random bit sequence
         paramSymb.seed = seed
-        symbTx_ = symbolSource(paramSymb)
+        if param.pattern == "ssprq":
+            symbTx_ = np.resize(ssprq(), paramSymb.nSymbols)  # cyclic repetition
+        else:
+            symbTx_ = symbolSource(paramSymb)
 
         # upsampling
         symbolsUp = upsample(symbTx_, param.SpS)

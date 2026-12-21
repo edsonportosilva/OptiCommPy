@@ -558,7 +558,8 @@ def lowPassFIR(fc, fs, N, typeF="rect", order=4):
       (almost constant) group delay of the filter is compensated and the main lobe of
       the impulse response is centered at :math:`n = d`. The number of coefficients
       :math:`N` must be large enough to contain the impulse response, which lasts a
-      few times :math:`1/f_c`.
+      few times :math:`1/f_c`. For even :math:`N`, the sample at :math:`f_s/2`, which
+      must be real, keeps the magnitude :math:`|H(j\pi f_s)|` of the prototype.
 
     In all cases the coefficients are then normalized to unit sum (unit gain at DC).
 
@@ -588,6 +589,11 @@ def lowPassFIR(fc, fs, N, typeF="rect", order=4):
         f = np.fft.fftfreq(N, d=1 / fs)
         _, H = signal.freqs(b, a, worN=2 * np.pi * f)
         H = H * np.exp(1j * 2 * np.pi * f * (τg - d / fs))
+        if N % 2 == 0:
+            # the Nyquist bin has no conjugate partner and must be real for a real
+            # filter: keep its magnitude (the closest real value, up to the sign)
+            k = N // 2
+            H[k] = np.abs(H[k]) * (1 if np.real(H[k]) >= 0 else -1)
         h = np.real(np.fft.ifft(H))
     else:
         logg.error("typeF must be 'rect', 'gauss' or 'bessel'.")

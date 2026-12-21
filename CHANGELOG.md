@@ -7,6 +7,7 @@ All notable changes to OptiCommPy are documented in this file.
 ### Added
 - **Metrics:** `calcTDECQ` computes the transmitter and dispersion eye closure quaternary (TDECQ) of optical or photodetected 4-PAM signals with the IEEE 802.3 reference receiver (4th-order Bessel-Thomson filter and regularized MMSE T-spaced equalizer), returning the TDECQ, the equalizer taps, the noise enhancement coefficient Ceq and the equalized signal. The eye is analyzed after band-limited interpolation, with the time center taken from the crossings of the outer transitions, and its kernels run on Numba.
 - **Transmitter models:** `pamTransmitter` accepts the optional parameters `txBW`, `txFilterType`, `txFilterOrder` and `txFilterTaps` to model the limited bandwidth of the driver and modulator (4th-order Bessel response by default) before the MZM. Without `txBW` (default) the output is unchanged.
+- **Sources:** `ssprq` generates one period (65535 symbols) of the SSPRQ 4-PAM test pattern of IEEE 802.3 (clause 120.5.11.2.3), with the PRBS31 seeds used as the generator state. `pamTransmitter` can transmit it with `pattern='ssprq'` (default `'random'`, unchanged).
 - **DSP:** `lowPassFIR` designs Bessel(-Thomson) filters of any order (`typeF="bessel"`, `order`), with the 3 dB cutoff at `fc` and the group delay compensated.
 
 ### Changed
@@ -14,7 +15,7 @@ All notable changes to OptiCommPy are documented in this file.
 
 ### Fixed
 - `Qfunc` is computed with `erfc`, so it no longer returns zero for arguments above about 8.3.
-- `lowPassFIR` raises `ValueError` for an unknown `typeF` instead of failing with an undefined variable.
+- `lowPassFIR` logs an error and returns `None` for an unknown `typeF` instead of failing with an undefined variable.
 
 ## [v0.11.0] - 2026-10-15
 
