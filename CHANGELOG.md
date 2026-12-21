@@ -14,6 +14,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- The Giles parameter files used by `edfaSM` (`optic/models/ampParams`) are now installed with the package.
 - `Qfunc` is computed with `erfc`, so it no longer returns zero for arguments above about 8.3.
 - `lowPassFIR` logs an error and returns `None` for an unknown `typeF` instead of failing with an undefined variable.
 
