@@ -64,28 +64,18 @@ def ramanPowerProfile(param):
     ----------
     param : parameters
         A parameters object containing the following attributes:
-        L : float
-            Fiber length (km)
-        alphaSignal : float
-            Signal attenuation coefficient (dB/km)
-        alphaPump : float
-            Pump attenuation coefficient (dB/km)
-        gr : float
-            Raman gain efficiency (1/(W.km))
-        totalPumpPower : float
-            Pump power (dBm)
-        Pin : float
-            Signal power (dBm)
-        step : float
-            Step size for discretizing the fiber length (km)
-        config : string
-            Pumping configuration ('backward', 'forward', 'bidirectional')
-        ratio : float
-            Ratio of backward pump power to total pump power (0 <= ratio <= 1)
-        T : float
-            Temperature (K)
-        Fc : float
-            Center frequency (Hz)
+
+        - L : float, fiber length (km)
+        - alphaSignal : float, signal attenuation coefficient (dB/km)
+        - alphaPump : float, pump attenuation coefficient (dB/km)
+        - gr : float, Raman gain efficiency (1/(W.km))
+        - totalPumpPower : float, pump power (dBm)
+        - Pin : float, signal power (dBm)
+        - step : float, step size for discretizing the fiber length (km)
+        - config : string, pumping configuration ('backward', 'forward', 'bidirectional')
+        - ratio : float, ratio of backward pump power to total pump power (0 <= ratio <= 1)
+        - T : float, temperature (K)
+        - Fc : float, center frequency (Hz)
 
     Returns
     -------
@@ -182,26 +172,17 @@ def calcRamanPumpPower(gain, paramRaman, maxPump=30):
     paramRaman : parameters
         A parameters object, which is not modified, containing the following
         attributes (totalPumpPower is ignored):
-        L : float
-            Fiber length (km)
-        alphaSignal : float
-            Signal attenuation coefficient (dB/km)
-        alphaPump : float
-            Pump attenuation coefficient (dB/km)
-        gr : float
-            Raman gain efficiency (1/(W.km))
-        Pin : float
-            Signal power (dBm)
-        step : float
-            Step size for discretizing the fiber length (km)
-        config : string
-            Pumping configuration ('backward', 'forward', 'bidirectional')
-        ratio : float
-            Ratio of backward pump power to total pump power (0 <= ratio <= 1)
-        T : float
-            Temperature (K)
-        Fc : float
-            Center frequency (Hz)
+
+        - L : float, fiber length (km)
+        - alphaSignal : float, signal attenuation coefficient (dB/km)
+        - alphaPump : float, pump attenuation coefficient (dB/km)
+        - gr : float, Raman gain efficiency (1/(W.km))
+        - Pin : float, signal power (dBm)
+        - step : float, step size for discretizing the fiber length (km)
+        - config : string, pumping configuration ('backward', 'forward', 'bidirectional')
+        - ratio : float, ratio of backward pump power to total pump power (0 <= ratio <= 1)
+        - T : float, temperature (K)
+        - Fc : float, center frequency (Hz)
     maxPump : float
         Maximum pump power (dBm)
 

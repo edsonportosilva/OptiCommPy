@@ -22,7 +22,6 @@ Welcome to OptiCommPy's documentation!
     
     getting_started
     test_WDM_transmission
-    test_IQ_imbalance_estimation
 
 .. toctree::
     :maxdepth: 2

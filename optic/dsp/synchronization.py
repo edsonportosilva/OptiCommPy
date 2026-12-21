@@ -64,7 +64,7 @@ def syncDataSequences(rx, tx, param):
         Only if param.deskewIQ is True: received signal with the IQ skew of each mode
         compensated (I is kept as reference), to which `tx_` and `symb` are
         synchronized. It has the same shape (and dtype) as `rx`. In the last (or
-        first, for negative skews) ceil(|skew|) samples of each mode, the
+        first, for negative skews) ``ceil(abs(skew))`` samples of each mode, the
         skew-compensated Q component is not available and is set to zero.
     skew : np.array
         Only if param.deskewIQ is True: estimated delay of the Q component with
