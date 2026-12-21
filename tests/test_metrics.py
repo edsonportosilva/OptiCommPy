@@ -417,6 +417,13 @@ class TestCalcTDECQ:
         eye[wrong] = 3 / np.sqrt(5)
         assert _tdecqEyeClosure(*eyeClosureArgs(eye, labels)) == np.inf
 
+    @pytest.mark.parametrize("OMA", [0.0, -1e-17, -0.5])
+    def test_eye_closure_is_infinite_without_a_positive_outer_oma(self, OMA):
+        eye, labels = noisyEye()
+        args = list(eyeClosureArgs(eye, labels))
+        args[2] = OMA
+        assert _tdecqEyeClosure(*args) == np.inf
+
     def test_eye_closure_memory_does_not_grow_with_outlier_excursion(self):
         # a single sample 1e9 OMAs away would need ~1e10 dense bins
         eye, labels = noisyEye()

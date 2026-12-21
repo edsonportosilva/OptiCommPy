@@ -2047,8 +2047,12 @@ def _tdecqEyeClosure(eye, labels, OMA, Ceq, Qt, targetSER, bins, histRange, σmi
     -------
     float
         TDECQ in dB, or ``np.inf`` if the target SER cannot be attained (error floor of
-        the eye without noise above the target SER).
+        the eye without noise above the target SER, or `OMA` not positive).
     """
+    # closed eye: the outer levels are not separated (OMA zero, up to rounding errors)
+    if OMA <= 0:
+        return np.inf
+
     nSymb, nSamp = eye.shape
 
     # mean of each level and decision thresholds
@@ -2360,7 +2364,8 @@ def calcTDECQ(sigRx, sigTx, param=None):
     -------
     TDECQ : float
         TDECQ in dB, or ``np.inf`` if the target SER cannot be attained by any trial
-        (the error floor of the equalized eye without noise exceeds the target SER).
+        (the error floor of the equalized eye without noise exceeds the target SER, or
+        the outer OMA is not positive).
     heq : np.array
         Taps of the reference equalizer that minimizes the TDECQ (sum equal to one).
     Ceq : float
@@ -2564,7 +2569,8 @@ def calcTDECQ(sigRx, sigTx, param=None):
     if np.isinf(TDECQbest):
         logg.warning(
             "calcTDECQ: the target SER cannot be attained (the error floor of the "
-            "equalized eye without noise exceeds the target SER): TDECQ = inf."
+            "equalized eye without noise exceeds the target SER, or the outer OMA is not "
+            "positive): TDECQ = inf."
         )
     if printResults:
         print(f"TDECQ = {TDECQbest:.2f} dB, Ceq = {CeqBest:.2f} dB")
