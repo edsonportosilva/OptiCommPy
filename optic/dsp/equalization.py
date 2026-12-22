@@ -317,8 +317,8 @@ def iqOrthogonalization(sigIn, param=None):
 
 
 def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
-    """
-    General :math:`N \\times N` MIMO adaptive equalizer with several adaptive filtering algorithms available.
+    r"""
+    Run a general :math:`N \times N` MIMO adaptive equalizer, with several adaptive filtering algorithms available.
 
     Parameters
     ----------
@@ -340,7 +340,7 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
         - param.L : int or list of ints, length of the output of the training section [default: []]
         - param.Hiter : list, history of coefficient matrices [default: []]
         - param.storeCoeff : bool, flag indicating whether to store coefficient matrices [default: False]
-        - param.runWL: bool, flag indicating whether to run the equalizer in the widely-linear mode [default: False]
+        - param.runWL : bool, flag indicating whether to run the equalizer in the widely-linear mode [default: False]
         - param.alg : str or list of strs, specifying the equalizer algorithm(s) [default: ['nlms']]
         - param.constType : str, constellation type [default: 'qam']
         - param.M : int, modulation order [default: 4]
@@ -354,17 +354,52 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
     Returns
     -------
     sigOut : np.array
-        Equalized output array.
+        Equalized output array. The other outputs are only returned if param.returnResults
+        is True. In the widely-linear mode, the augmented coefficient matrix is returned
+        after H.
     H : np.array
         Coefficient matrix.
     errSq : np.array
         Squared absolute error array.
-    Hiter : list
+    Hiter : np.array
         History of coefficient matrices.
 
     Notes
     -----
-    Algorithms available: 'cma', 'rde', 'nlms', 'dd-lms', 'da-rde', 'rls', 'dd-rls', 'static'.
+    The equalizer compensates the residual linear impairments of the channel, such as
+    polarization mixing, polarization mode dispersion and residual chromatic dispersion, and
+    decimates the signal to one sample per symbol. Its output is
+
+    .. math::
+        y_m[k] = \sum_{n=1}^{N}\left(\mathbf{h}_{mn}^T\,\mathbf{x}_n[k]
+        + \bar{\mathbf{h}}_{mn}^T\,\mathbf{x}_n^*[k]\right), \tag{1}
+
+    where :math:`\mathbf{x}_n[k]` has the `nTaps` samples of the input mode :math:`n` centered at
+    the symbol :math:`k`, and the filters :math:`\bar{\mathbf{h}}_{mn}` are only used in the
+    widely-linear mode, which also compensates IQ impairments of the receiver [4]. The
+    algorithms of the LMS family update the coefficients as
+
+    .. math::
+        \mathbf{h}_{mn} \leftarrow \mathbf{h}_{mn}
+        + \mu\,\epsilon_m[k]\,\mathbf{x}_n^*[k], \tag{2}
+
+    where the error term :math:`\epsilon_m` depends on the algorithm:
+
+    - 'nlms' : :math:`(d_m - y_m)/\|\mathbf{x}_n\|^2`, with the reference symbols :math:`d_m`.
+    - 'dd-lms' : :math:`\hat{s}_m - y_m`, with the constellation symbols :math:`\hat{s}_m` closest to :math:`y_m`.
+    - 'cma' : :math:`(R_2 - |y_m|^2)y_m`, with :math:`R_2 = \mathbb{E}[|s|^4]/\mathbb{E}[|s|^2]`.
+    - 'rde' : :math:`(\hat{R}_m^2 - |y_m|^2)y_m`, with the amplitude of the constellation :math:`\hat{R}_m` closest to :math:`|y_m|`.
+    - 'da-rde' : :math:`(|d_m|^2 - |y_m|^2)y_m`.
+
+    The algorithms 'rls' and 'dd-rls' minimize the exponentially weighted sum of the squared
+    errors, with the forgetting factor `lambdaRLS`. They converge faster, with a higher
+    computational cost. In 'static', the coefficients are not updated. The algorithms are
+    described in :mod:`optic.dsp.adaptiveFiltering`.
+
+    If `alg` is a list, the algorithms are applied in sequence, each one to the number of
+    symbols given in `L`, starting with the coefficients obtained by the previous one. The
+    coefficients are updated once per block of symbols, whose length is `blockSize` in the
+    time domain and ``(Nfft - nTaps + 1) // SpS`` in the frequency domain.
 
     Although data-aided, the cost function of 'da-rde' depends only on the squared modulus of
     the equalizer output. Therefore, as in 'cma' and 'rde', it is not convex, and the algorithm
@@ -572,13 +607,13 @@ def manakovDBP(Ei, param):
         - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
         - param.Fs : simulation sampling frequency [samples/second][default: None]
         - param.prec : numerical precision [default: np.complex128]
-        - param.amp : 'edfa', 'ideal', or 'None. [default:'edfa']
+        - param.amp : 'edfa', 'ideal', or None. [default:'edfa']
         - param.maxIter : max number of iter. in the trap. integration [default: 10]
         - param.tol : convergence tol. of the trap. integration.[default: 1e-5]
         - param.nlprMethod : adap step-size based on nonl. phase rot. [default: True]
         - param.maxNlinPhaseRot : max nonl. phase rot. tolerance [rad][default: 2e-2]
-        - param.prgsBar : display progress bar? bolean variable [default:True]
-        - param.saveSpanN : specify the span indexes to be outputted [default:[]]
+        - param.prgsBar : display progress bar? boolean variable [default:True]
+        - param.saveSpanN : specify the span indexes to be outputted [default: last span]
         - param.returnParameters : bool, return channel parameters [default: False]
 
 
@@ -586,7 +621,7 @@ def manakovDBP(Ei, param):
     -------
     Ech : np.array
         Optical signal after nonlinear backward propagation.
-    param : parameter object  (struct)
+    param : optic.utils.parameters object
         Object with physical/simulation parameters used in the split-step alg.
 
     Notes
@@ -611,7 +646,6 @@ def manakovDBP(Ei, param):
     [1] E. Ip e J. M. Kahn, “Compensation of dispersion and nonlinear impairments using digital backpropagation”, Journal of Lightwave Technology, vol. 26, nº 20, p. 3416–3425, 2008, doi: 10.1109/JLT.2008.927791.
 
     [2] E. Ip, “Nonlinear compensation using backpropagation for polarization-multiplexed transmission”, Journal of Lightwave Technology, vol. 28, nº 6, p. 939–951, mar. 2010, doi: 10.1109/JLT.2010.2040135.
-
     """
     Ech = backpropagateManakov(Ei, param)
 
@@ -619,8 +653,8 @@ def manakovDBP(Ei, param):
 
 
 def dfe(sigIn, symbRef, param):
-    """
-    Decision feedback adaptive equalizer (DFE) for SISO receivers.
+    r"""
+    Equalize a signal with an adaptive decision feedback equalizer (DFE) for SISO receivers.
 
     Parameters
     ----------
@@ -636,7 +670,7 @@ def dfe(sigIn, symbRef, param):
         - param.SpS : samples per symbol [default: 1]
         - param.mu : step size [default: 0.0001]
         - param.nTrain : number of training symbols [default: 1000]
-        - param.prec : precision [default: np.float32]
+        - param.prec : precision [default: data type of sigIn]
         - param.M : modulation order [default: 4]
         - param.constType : constellation type ('pam', 'qam', etc.) [default: 'pam']
         - param.f : initial feedforward coeffs [default: None]
@@ -652,16 +686,40 @@ def dfe(sigIn, symbRef, param):
         Final feedforward filter coefficients.
     b : np.array
         Final feedback filter coefficients.
+    mse : np.array
+        Squared error of each symbol.
 
     Notes
     -----
+    The output of the equalizer is the sum of a feedforward filter :math:`\mathbf{f}`, applied to
+    the received samples, and of a feedback filter :math:`\mathbf{b}`, applied to the previous
+    decisions, which cancels the intersymbol interference caused by the past symbols without
+    enhancing the noise,
+
+    .. math::
+        y[k] = \mathbf{f}^T\mathbf{x}[k] + \mathbf{b}^T\mathbf{d}[k], \tag{1}
+
+    where :math:`\mathbf{x}[k]` has the `nTapsFF` samples around the symbol :math:`k` and
+    :math:`\mathbf{d}[k] = \left[d[k-1], \ldots, d[k-N_{FB}]\right]^T`. The coefficients are
+    updated with the LMS algorithm,
+
+    .. math::
+        e[k] = d[k] - y[k], \qquad
+        \mathbf{f} \leftarrow \mathbf{f} + \mu\,e[k]\,\mathbf{x}^*[k], \qquad
+        \mathbf{b} \leftarrow \mathbf{b} + \mu\,e[k]\,\mathbf{d}^*[k], \tag{2}
+
+    where :math:`d[k]` is the reference symbol during the training and the constellation symbol
+    closest to :math:`y[k]` afterwards. For real-valued signals
+    (`constType` = 'pam'), the conjugations are omitted.
+
+    The received signal and the reference are normalized to unit average power.
+
     - Training mode 'data-aided' uses the known training symbols for adaptation, while 'fulltime' continues to adapt using decision-directed mode even after the training phase.
     - Pre-convergence iterations can help the algorithm to converge better by restarting the adaptation process after the initial training phase.
 
     References
     ----------
-    [1] Proakis, J. G., & Salehi, M. (2008). Digital Communications (5th Edition). McGraw-Hill Education.
-
+    [1] J. G. Proakis e M. Salehi, Digital Communications, 5th Edition. McGraw-Hill Education, 2008.
     """
     nTapsFF = getattr(param, "nTapsFF", 5)  # number of feedforward taps
     nTapsFB = getattr(param, "nTapsFB", 5)  # number of feedback taps
@@ -686,7 +744,7 @@ def dfe(sigIn, symbRef, param):
     sigIn = sigIn.copy()
     symbRef = symbRef.copy()
 
-    # normalize imput signal
+    # normalize input signal
     sigIn = pnorm(sigIn)  # power-normalize input signal
     symbRef = pnorm(symbRef)  # power-normalize desired signal
 
@@ -744,8 +802,8 @@ def dfe(sigIn, symbRef, param):
 
 
 def ffe(sigIn, symbRef, param):
-    """
-    Decision-directed feedforward adaptive equalizer (FFE) for SISO receivers.
+    r"""
+    Equalize a signal with an adaptive feedforward equalizer (FFE) for SISO receivers.
 
     Parameters
     ----------
@@ -760,7 +818,7 @@ def ffe(sigIn, symbRef, param):
         - param.mu : step size [default: 0.0001]
         - param.SpS : samples per symbol [default: 1]
         - param.nTrain : number of training symbols [default: 1000]
-        - param.prec : precision [default: np.float32]
+        - param.prec : precision [default: data type of sigIn]
         - param.M : modulation order [default: 4]
         - param.constType : constellation type ('pam', 'qam', etc.) [default: 'pam']
         - param.f : initial feedforward coeffs [default: None]
@@ -773,16 +831,35 @@ def ffe(sigIn, symbRef, param):
         Equalized output signal.
     f : np.array
         Final feedforward filter coefficients.
+    mse : np.array
+        Squared error of each symbol.
 
     Notes
     -----
+    The output of the equalizer is
+
+    .. math::
+        y[k] = \mathbf{f}^T\mathbf{x}[k], \tag{1}
+
+    where :math:`\mathbf{x}[k]` has the `nTaps` samples around the symbol :math:`k`. The
+    coefficients are updated with the LMS algorithm,
+
+    .. math::
+        e[k] = d[k] - y[k], \qquad
+        \mathbf{f} \leftarrow \mathbf{f} + \mu\,e[k]\,\mathbf{x}^*[k], \tag{2}
+
+    where :math:`d[k]` is the reference symbol during the training and the constellation symbol
+    closest to :math:`y[k]` afterwards. For real-valued signals
+    (`constType` = 'pam'), the conjugations are omitted.
+
+    The received signal and the reference are normalized to unit average power.
+
     - Training mode 'data-aided' uses the known training symbols for adaptation, while 'fulltime' continues to adapt using decision-directed mode even after the training phase.
     - Pre-convergence iterations can help the algorithm to converge better by restarting the adaptation process after the initial training phase.
 
     References
     ----------
     [1] S. Haykin, "Adaptive Filter Theory," 5th ed., Pearson, 2013.
-
     """
     nTaps = getattr(param, "nTaps", 5)  # number of feedforward taps
     mu = getattr(param, "mu", 0.0001)  # step size
@@ -854,8 +931,8 @@ def ffe(sigIn, symbRef, param):
 
 
 def volterra(sigIn, symbRef, param):
-    """
-    Decision-directed Volterra equalizer implementation up to 3rd order for SISO receivers
+    r"""
+    Equalize a signal with an adaptive Volterra equalizer up to the 3rd order for SISO receivers.
 
     Parameters
     ----------
@@ -886,16 +963,39 @@ def volterra(sigIn, symbRef, param):
         Equalized output signal.
     h : list of np.array
         Final Volterra filter coefficients [h1, h2, h3].
+    mse : np.array
+        Squared error of each symbol.
 
     Notes
     -----
+    The Volterra series describes nonlinear systems with memory. The output of the
+    equalizer is the sum of a linear, a quadratic and (if `order` is 3) a cubic filter,
+
+    .. math::
+        y[k] = \sum_i h_1[i]\,x_i + \sum_{i,j} h_2[i,j]\,x_ix_j
+        + \sum_{i,j,l} h_3[i,j,l]\,x_ix_jx_l, \tag{1}
+
+    where :math:`x_i` are the received samples around the symbol :math:`k`. The coefficients
+    are updated with the LMS algorithm, with a smaller step size in the nonlinear terms,
+
+    .. math::
+        h_1[i] \leftarrow h_1[i] + \mu\,e[k]\,x_i, \quad
+        h_2[i,j] \leftarrow h_2[i,j] + \frac{\mu}{2}e[k]\,x_ix_j, \quad
+        h_3[i,j,l] \leftarrow h_3[i,j,l] + \frac{\mu}{7}e[k]\,x_ix_jx_l, \tag{2}
+
+    with the error :math:`e[k] = d[k] - y[k]`,
+    where :math:`d[k]` is the reference symbol during the training and the constellation symbol
+    closest to :math:`y[k]` afterwards.
+
+    The received signal is normalized to unit peak amplitude, and the reference and the
+    output to unit average power.
+
     - Training mode 'data-aided' uses the known training symbols for adaptation, while 'fulltime' continues to adapt using decision-directed mode even after the training phase.
     - Pre-convergence iterations can help the algorithm to converge better by restarting the adaptation process after the initial training phase.
 
     References
     ----------
-    [1] Diniz, P. R., da Silva, E. A. B., & Netto, S. L. (2010). Adaptive Filtering: Algorithms and Practical Implementation. Springer Science & Business Media.
-
+    [1] P. S. R. Diniz, Adaptive Filtering: Algorithms and Practical Implementation. Springer US, 2012.
     """
     n1Taps = getattr(param, "n1Taps", 5)  # number of taps of linear part
     n2Taps = getattr(param, "n2Taps", 3)  # number of taps of quadratic part

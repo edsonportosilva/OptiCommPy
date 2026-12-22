@@ -162,10 +162,10 @@ def ssfm(Ei, param=None):
         - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
         - param.Fs : simulation sampling frequency [samples/second][default: None]
         - param.prec : numerical precision [default: np.complex128]
-        - param.amp : 'edfa', 'ideal', or 'None. [default:'edfa']
+        - param.amp : 'edfa', 'ideal', or None. [default:'edfa']
         - param.NF : edfa noise figure [dB] [default: 4.5 dB]
         - param.seed : seed for the random number generator [default: None]
-        - param.prgsBar : display progress bar? bolean variable [default:True]
+        - param.prgsBar : display progress bar? boolean variable [default:True]
         - param.returnParameters : bool, return channel parameters [default: False]
 
     Returns
@@ -339,7 +339,7 @@ def manakovSSF(Ei, param):
         - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
         - param.Fs : simulation sampling frequency [samples/second][default: None]
         - param.prec : numerical precision [default: np.complex128]
-        - param.amp : 'edfa', 'ideal', or 'None. [default:'edfa']
+        - param.amp : 'edfa', 'ideal', or None. [default:'edfa']
         - param.edfaGain : edfa gain [dB] [default: None, i.e. alpha*Lspan + extraLoss]
         - param.NF : edfa noise figure [dB] [default: 4.5 dB]
         - param.extraLoss : extra loss per span, half before and half after the amplifier [dB] [default: 0 dB]
@@ -347,8 +347,8 @@ def manakovSSF(Ei, param):
         - param.tol : convergence tol. of the trap. integration.[default: 1e-5]
         - param.nlprMethod : adap step-size based on nonl. phase rot. [default: True]
         - param.maxNlinPhaseRot : max nonl. phase rot. tolerance [rad][default: 2e-2]
-        - param.prgsBar : display progress bar? bolean variable [default:True]
-        - param.saveSpanN : specify the span indexes to be outputted [default:[]]
+        - param.prgsBar : display progress bar? boolean variable [default:True]
+        - param.saveSpanN : specify the span indexes to be outputted [default: last span]
         - param.seed : seed for the random number generator [default: None]
         - param.returnParameters : bool, return channel parameters [default: False]
 
@@ -397,7 +397,6 @@ def manakovSSF(Ei, param):
     [2] P. Serena, C. Lasagni, S. Musetti, e A. Bononi, “On Numerical Simulations of Ultra-Wideband Long-Haul Optical Communication Systems”, Journal of Lightwave Technology, vol. 38, nº 5, p. 1019–1031, 2020, doi: 10.1109/JLT.2019.2938580.
 
     [3] O. V. Sinkin, R. Holzlöhner, J. Zweck, e C. R. Menyuk, “Optimization of the split-step Fourier method in modeling optical-fiber communications systems”, Journal of Lightwave Technology, vol. 21, nº 1, p. 61–68, jan. 2003, doi: 10.1109/JLT.2003.808628.
-
     """
     setDefaultParameters(param)
 

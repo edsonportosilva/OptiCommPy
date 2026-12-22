@@ -8,7 +8,7 @@ Metrics for signal and performance characterization (:mod:`optic.comm.metrics`)
 
    bert                     -- Calculate BER and Q-factor for optical communication using On-Off Keying (OOK).
    fastBERcalc              -- Monte Carlo BER/SER/SNR calculation
-   calcLLR                  -- LLR calculation assuming a circular AGWN channel model
+   calcLLR                  -- LLR calculation assuming a circular AWGN channel model
    calcExtrLLR              -- Calculate the extrinsic bit LLRs assuming an auxiliary Gaussian channel model
    monteCarloGMI            -- Monte Carlo based generalized mutual information (GMI) estimation
    monteCarloMI             -- Monte Carlo based mutual information (MI) estimation
@@ -20,6 +20,9 @@ Metrics for signal and performance characterization (:mod:`optic.comm.metrics`)
    theoryGMI                -- Calculate generalized mutual information for the DCMC AWGN channel
    calcLinOSNR              -- Calculate the OSNR evolution in a multi-span fiber transmission system
    calcOSNRfromPSD          -- Calculate the OSNR from power spectral density (PSD) data
+   GN_Model_NyquistWDM      -- Calculate the nonlinear interference power of a Nyquist WDM link with the GN model
+   ASE_NyquistWDM           -- Calculate the accumulated ASE noise power in a multi-span EDFA link
+   GNmodel_OSNR             -- Calculate the OSNR of a Nyquist WDM link as a function of the launch power
    calcTDECQ                -- Calculate the TDECQ (transmitter and dispersion eye closure quaternary) of a 4-PAM signal
 """
 
@@ -253,7 +256,7 @@ def fastBERcalc(rx, tx, M, constType, px=None):
 @njit(parallel=True, cache=True)
 def calcLLR(rxSymb, σ2, constSymb, bitMap, px, maxLog=False):
     r"""
-    LLR calculation assuming a circular AGWN channel model.
+    Calculate the bit log-likelihood ratios (LLRs) assuming a circular AWGN channel model.
 
     Parameters
     ----------
@@ -264,7 +267,7 @@ def calcLLR(rxSymb, σ2, constSymb, bitMap, px, maxLog=False):
     constSymb : (M, 1) np.array
         Constellation symbols.
     bitMap : (M, log2(M)) np.array
-            Bit-to-symbol mapping.
+        Bit-to-symbol mapping.
     px : (M, 1) np.array
         Prior symbol probabilities.
     maxLog : bool, optional
@@ -273,7 +276,7 @@ def calcLLR(rxSymb, σ2, constSymb, bitMap, px, maxLog=False):
     Returns
     -------
     LLRs : np.array
-        sequence of calculated LLRs.
+        Sequence of calculated LLRs.
 
     Notes
     -----
@@ -303,7 +306,6 @@ def calcLLR(rxSymb, σ2, constSymb, bitMap, px, maxLog=False):
     References
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
-
     """
     M = len(constSymb)
     b = int(np.log2(M))
@@ -341,32 +343,68 @@ def calcLLR(rxSymb, σ2, constSymb, bitMap, px, maxLog=False):
 
 @njit(parallel=True, cache=True)
 def calcExtrLLR(bitLLR, x, xMu, xNu, M, constSymb, bitMap, px=None, prec=np.float32):
-    """
+    r"""
     Calculate the extrinsic LLRs assuming an auxiliary Gaussian channel model.
 
     Parameters
-    -----------
+    ----------
     bitLLR : np.array of shape (q*numSymb,)
-        received bit LLRs
+        A priori LLRs of the bits.
     x : np.array of shape (numSymb,)
-        received symbols
+        Estimates of the transmitted symbols.
     xMu : np.array of shape (numSymb,)
-        mean of the received symbols
+        Gain of the auxiliary channel of each symbol.
     xNu : np.array of shape (numSymb,)
-        variance of the received symbols
+        Noise variance of the auxiliary channel of each symbol.
     M : int
-        modulation order
+        Modulation order.
     constSymb : np.array of shape (M,)
-        constellation symbols
+        Constellation symbols.
     bitMap : np.array of shape (M, q)
-        bit mapping of the constellation symbols
+        Bit mapping of the constellation symbols.
     px : np.array of shape (M,), optional
-        prior probabilities of the constellation symbols, if None, uniform distribution is used
+        Prior probabilities of the constellation symbols. If None, a uniform distribution is
+        used.
+    prec : data type, optional
+        Precision of the calculations. The default is np.float32.
 
     Returns
     -------
     LLRe : np.array of shape (q*numSymb,)
-        extrinsic LLRs for each bit
+        Extrinsic LLRs of each bit.
+
+    Notes
+    -----
+    In iterative (turbo) receivers, the estimate :math:`\hat{x}` of each symbol at the output
+    of the equalizer is modeled as the output of an auxiliary Gaussian channel,
+    :math:`\hat{x} = \mu s + n`, where :math:`s` is the transmitted symbol and :math:`n` is
+    circular Gaussian noise of variance :math:`\nu`. The likelihood of each constellation
+    symbol :math:`s_m` is
+
+    .. math::
+        p(\hat{x} \mid s_m) = \frac{1}{\pi\nu}
+        \exp\left(-\frac{|\hat{x} - \mu s_m|^2}{\nu}\right). \tag{1}
+
+    The extrinsic LLR of the :math:`i`-th bit uses the a priori information of all the other
+    bits of the symbol, but not its own,
+
+    .. math::
+        \Lambda_i^e = \ln\frac{\sum_{s_m \in \mathcal{X}_i^0} p(\hat{x} \mid s_m)\,p(s_m)
+        \prod_{l \neq i} P\left(b_l = b_{m,l}\right)}
+        {\sum_{s_m \in \mathcal{X}_i^1} p(\hat{x} \mid s_m)\,p(s_m)
+        \prod_{l \neq i} P\left(b_l = b_{m,l}\right)}, \tag{2}
+
+    where :math:`\mathcal{X}_i^b` is the subset of symbols whose :math:`i`-th bit is :math:`b`,
+    :math:`b_{m,l}` is the :math:`l`-th bit of the label of :math:`s_m`, and the bit
+    probabilities are calculated from the a priori LLRs (see :func:`optic.utils.llr2bitProb`).
+    The probabilities are limited to the interval :math:`[10^{-4}, 1 - 10^{-4}]` for numerical
+    stability, which also bounds the magnitude of the LLRs.
+
+    References
+    ----------
+    [1] X. Wang e H. V. Poor, “Iterative (turbo) soft interference cancellation and decoding for coded CDMA”, IEEE Transactions on Communications, vol. 47, nº 7, p. 1046–1061, jul. 1999, doi: 10.1109/26.774855.
+
+    [2] M. Tüchler, R. Koetter, e A. C. Singer, “Turbo equalization: principles and new results”, IEEE Transactions on Communications, vol. 50, nº 5, p. 754–767, maio 2002, doi: 10.1109/TCOMM.2002.1006557.
     """
     numFloor = 1e-3  # minimum variance to avoid division by zero
     probFloor = 1e-4  # minimum probability to avoid log(0)
@@ -558,7 +596,7 @@ def monteCarloGMI(rx, tx, M, constType, px=None, bitMap=None):
 
 def monteCarloMI(rx, tx, M, constType, px=None):
     r"""
-    Monte Carlo based mutual information (MI) estimation.
+    Estimate the mutual information (MI) with the Monte Carlo method.
 
     Parameters
     ----------
@@ -571,7 +609,8 @@ def monteCarloMI(rx, tx, M, constType, px=None):
     constType : string
         Modulation type: 'qam' or 'psk'
     px : (M, 1) np.array
-        p.m.f. of the constellation symbols. The default is [].
+        p.m.f. of the constellation symbols. The default is None (uniform
+        distribution).
 
     Returns
     -------
@@ -585,13 +624,20 @@ def monteCarloMI(rx, tx, M, constType, px=None):
     distribution :math:`p(x)` with symbol-wise decoding. After aligning and
     normalizing the received symbols with respect to the transmitted ones, the noise
     variance :math:`\sigma^2` is estimated from the data, and :math:`I(X;Y)` is
-    estimated by assuming an AWGN channel with this noise variance (see
+    estimated by assuming an AWGN channel with this noise variance,
+
+    .. math::
+        I(X;Y) \approx H(X) + \frac{1}{N}\sum_{k=1}^{N}
+        \log_2\frac{p(y_k \mid x_k)\,p(x_k)}
+        {\sum_{x \in \mathcal{X}} p(y_k \mid x)\,p(x)}, \tag{1}
+
+    where :math:`H(X)` is the entropy of the constellation :math:`\mathcal{X}` and
+    :math:`(x_k, y_k)` are the :math:`N` pairs of transmitted and received symbols (see
     :func:`calcMI`).
 
     References
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
-
     """
     if px is None:
         px = []
@@ -961,12 +1007,12 @@ def QfuncScalar(x):
     Parameters
     ----------
     x : float
-        function input.
+        Function input.
 
     Returns
     -------
     float
-        value of :math:`Q(x) = \frac{1}{2}\mathrm{erfc}(x/\sqrt{2})`.
+        Value of :math:`Q(x) = \frac{1}{2}\mathrm{erfc}(x/\sqrt{2})`.
     """
     return 0.5 * math.erfc(x / math.sqrt(2.0))
 
@@ -974,7 +1020,7 @@ def QfuncScalar(x):
 @njit(cache=True)
 def grayPAMErrProb(L, x):
     r"""
-    Exact symbol and bit error probabilities of Gray-mapped L-PAM in AWGN.
+    Calculate the exact symbol and bit error probabilities of Gray-mapped L-PAM in AWGN.
 
     Parameters
     ----------
@@ -993,7 +1039,7 @@ def grayPAMErrProb(L, x):
 
     Notes
     -----
-    Implements eqs. (3a) and (3b) of :func:`theoryBER`, following [1].
+    This function implements Eqs. (3a) and (3b) of :func:`theoryBER`, following [1].
 
     References
     ----------
@@ -1016,7 +1062,7 @@ def grayPAMErrProb(L, x):
 @njit(cache=True)
 def grayHammingProfile(M):
     r"""
-    Average Hamming distance between Gray labels of M-PSK symbols m positions apart.
+    Calculate the average Hamming distance between Gray labels of M-PSK symbols m positions apart.
 
     Parameters
     ----------
@@ -1046,7 +1092,7 @@ def grayHammingProfile(M):
 @njit(cache=True)
 def pskPhaseTail(ψ, EsN0, nodes, weights):
     r"""
-    Probability that the M-PSK phase error falls in :math:`(\psi, \pi)`.
+    Calculate the probability that the M-PSK phase error falls in :math:`(\psi, \pi)`.
 
     Parameters
     ----------
@@ -1081,8 +1127,8 @@ def pskPhaseTail(ψ, EsN0, nodes, weights):
 
 @njit(cache=True)
 def grayPSKErrProb(M, EsN0, dH, nodes, weights):
-    r"""
-    Exact symbol and bit error probabilities of Gray-mapped M-PSK in AWGN.
+    """
+    Calculate the exact symbol and bit error probabilities of Gray-mapped M-PSK in AWGN.
 
     Parameters
     ----------
@@ -1104,7 +1150,7 @@ def grayPSKErrProb(M, EsN0, dH, nodes, weights):
 
     Notes
     -----
-    Implements eqs. (2b) and (2c) of :func:`theoryBER`.
+    This function implements Eqs. (2b) and (2c) of :func:`theoryBER`.
     """
     Δ = np.pi / M
     half = max(M // 2, 1)
@@ -1130,8 +1176,8 @@ def grayPSKErrProb(M, EsN0, dH, nodes, weights):
 
 @njit(cache=True, fastmath=True)
 def condEntropy(yI, yQ, const, pX, ind, σ):
-    """
-    Calculate conditional entropy :math:`H(X|Y=y)` for the DCMC AWGN channel.
+    r"""
+    Calculate the integrand of the conditional entropy :math:`H(X|Y)` for the DCMC AWGN channel.
 
     Parameters
     ----------
@@ -1149,7 +1195,23 @@ def condEntropy(yI, yQ, const, pX, ind, σ):
     Returns
     -------
     float
-        conditional entropy :math:`H(X|Y=y)` for the DCMC AWGN channel.
+        Integrand of the conditional entropy :math:`H(X|Y)` for the DCMC AWGN channel.
+
+    Notes
+    -----
+    The conditional entropy is the sum of the integrals of this function over the complex plane,
+    for all the symbols :math:`x_m` of the constellation,
+
+    .. math::
+        H(X \mid Y) = -\sum_{m} p(x_m)\int p(y \mid x_m)
+        \log_2\frac{p(y \mid x_m)\,p(x_m)}{p(y)}\,dy, \qquad
+        p(y) = \sum_{m} p(y \mid x_m)\,p(x_m), \tag{1}
+
+    where, for the AWGN channel with noise variance :math:`\sigma^2` per real dimension,
+
+    .. math::
+        p(y \mid x) = \frac{1}{2\pi\sigma^2}
+        \exp\left(-\frac{|y - x|^2}{2\sigma^2}\right). \tag{2}
 
     References
     ----------
@@ -1441,8 +1503,8 @@ def theoryGMI(M, constType, SNR, bitMap=None, pX=None, lim=None, tol=1e-3):
 
 @njit(cache=True)
 def condEntropyBit2D(yI, yQ, const, bitMap, pX, i, σ):
-    """
-    Calculate conditional bit entropy :math:`H(B_i|Y=y)` for the DCMC AWGN channel
+    r"""
+    Calculate the integrand of the conditional bit entropy :math:`H(B_i|Y)` for the DCMC AWGN channel (2D case).
 
     Parameters
     ----------
@@ -1462,7 +1524,30 @@ def condEntropyBit2D(yI, yQ, const, bitMap, pX, i, σ):
     Returns
     -------
     float
-        conditional bit entropy :math:`H(B_i|Y=y)` for the given bit channel.
+        Integrand of the conditional bit entropy :math:`H(B_i|Y)` for the given bit channel.
+
+    Notes
+    -----
+    The conditional entropy of the :math:`i`-th bit is the integral of this function over the
+    complex plane,
+
+    .. math::
+        H(B_i \mid Y) = -\sum_{b \in \{0, 1\}} P(b)\int p(y \mid B_i = b)
+        \log_2\frac{p(y \mid B_i = b)\,P(b)}{p(y)}\,dy, \tag{1}
+
+    where
+
+    .. math::
+        P(b) = \sum_{x \in \mathcal{X}_i^b} p(x), \qquad
+        p(y \mid B_i = b) = \frac{1}{P(b)}\sum_{x \in \mathcal{X}_i^b} p(y \mid x)\,p(x), \tag{2}
+
+    :math:`\mathcal{X}_i^b` is the subset of symbols whose :math:`i`-th bit is :math:`b` and
+    :math:`p(y \mid x)` is a circular Gaussian distribution of mean :math:`x` and variance
+    :math:`\sigma^2` per real dimension.
+
+    References
+    ----------
+    [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
     π = np.pi
     M = len(const)
@@ -1527,8 +1612,8 @@ def condEntropyBit2D(yI, yQ, const, bitMap, pX, i, σ):
 
 @njit(cache=True)
 def condEntropyBit1D(y, const, bitMap, pX, i, σ):
-    """
-    Calculate conditional bit entropy :math:`H(B_i|Y=y)` for the DCMC AWGN channel (1D case).
+    r"""
+    Calculate the integrand of the conditional bit entropy :math:`H(B_i|Y)` for the DCMC AWGN channel (1D case).
 
     Parameters
     ----------
@@ -1548,7 +1633,30 @@ def condEntropyBit1D(y, const, bitMap, pX, i, σ):
     Returns
     -------
     float
-        conditional bit entropy :math:`H(B_i|Y=y)` for the given bit channel (1D case).
+        Integrand of the conditional bit entropy :math:`H(B_i|Y)` for the given bit channel (1D case).
+
+    Notes
+    -----
+    The conditional entropy of the :math:`i`-th bit is the integral of this function over the
+    real line,
+
+    .. math::
+        H(B_i \mid Y) = -\sum_{b \in \{0, 1\}} P(b)\int p(y \mid B_i = b)
+        \log_2\frac{p(y \mid B_i = b)\,P(b)}{p(y)}\,dy, \tag{1}
+
+    where
+
+    .. math::
+        P(b) = \sum_{x \in \mathcal{X}_i^b} p(x), \qquad
+        p(y \mid B_i = b) = \frac{1}{P(b)}\sum_{x \in \mathcal{X}_i^b} p(y \mid x)\,p(x), \tag{2}
+
+    :math:`\mathcal{X}_i^b` is the subset of symbols whose :math:`i`-th bit is :math:`b` and
+    :math:`p(y \mid x)` is a real-valued Gaussian distribution of mean :math:`x` and variance
+    :math:`\sigma^2`.
+
+    References
+    ----------
+    [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
     π = np.pi
     M = len(const)
@@ -1564,7 +1672,7 @@ def condEntropyBit1D(y, const, bitMap, pX, i, σ):
     for ii in prange(M):
         x = const[ii]
 
-        # PDF Gaussiana 1D
+        # joint probability p(y, x) = p(y|x) * p(x)
         p_y_x = normFactor * np.exp(-((y - x) ** 2) / (2 * σ**2)) * pX[ii]
 
         if bitMap[ii, i] == 0:
@@ -1596,8 +1704,8 @@ def condEntropyBit1D(y, const, bitMap, pX, i, σ):
 
 
 def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
-    """
-    Calculate the NLIN variance of a Nyquist WDM link with the GN model.
+    r"""
+    Calculate the nonlinear interference power of a Nyquist WDM link with the GN model.
 
     Parameters
     ----------
@@ -1630,11 +1738,40 @@ def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
         Power of the nonlinear interference noise [W] in the bandwidth Bref,
         accumulated over Ns spans.
 
+    Notes
+    -----
+    In uncompensated links, the nonlinear interference (NLI) behaves approximately as additive
+    Gaussian noise. For :math:`N_{ch}` channels with rectangular spectra of bandwidth
+    :math:`B_{ch}`, launch power :math:`P` and spacing :math:`\Delta f`, the power of the NLI
+    generated in one span, in the center channel and in the bandwidth :math:`B_{ref}`, is
+    ([1], Eq. (15))
+
+    .. math::
+        P_{NLI}^{(1)} = \frac{8}{27}\gamma^2L_{eff}^2\left(\frac{P}{B_{ch}}\right)^3
+        \frac{\mathrm{asinh}\left(\frac{\pi^2}{2}|\beta_2|L_{eff,a}B_{ch}^2
+        N_{ch}^{2B_{ch}/\Delta f}\right)}{\pi|\beta_2|L_{eff,a}}B_{ref}, \tag{1}
+
+    where, with the power attenuation coefficient :math:`\alpha` in 1/km,
+
+    .. math::
+        L_{eff} = \frac{1 - e^{-\alpha L_s}}{\alpha}, \qquad
+        L_{eff,a} = \frac{1}{\alpha}, \qquad
+        \beta_2 = -\frac{D\lambda^2}{2\pi c}. \tag{2}
+
+    The NLI accumulates along the :math:`N_s` spans as
+
+    .. math::
+        P_{NLI} = N_s^{1 + \epsilon}P_{NLI}^{(1)}, \qquad
+        \epsilon = \frac{3}{10}\ln\left[1 + \frac{6}{L_s}\frac{L_{eff,a}}
+        {\mathrm{asinh}\left(\frac{\pi^2}{2}|\beta_2|L_{eff,a}B_{ch}^2
+        N_{ch}^{2B_{ch}/\Delta f}\right)}\right], \tag{3}
+
+    where the exponent :math:`\epsilon` takes into account the partially coherent accumulation of
+    the NLI generated in the different spans.
+
     References
     ----------
-    [1] P. Poggiolini, "The GN Model of Non-Linear Propagation in Uncompensated
-    Coherent Optical Systems," J. Lightwave Technol., vol. 30, no. 24,
-    pp. 3857-3879, 2012.
+    [1] P. Poggiolini, “The GN Model of Non-Linear Propagation in Uncompensated Coherent Optical Systems”, Journal of Lightwave Technology, vol. 30, nº 24, p. 3857–3879, dez. 2012, doi: 10.1109/JLT.2012.2217729.
     """
     # Reference: [1] P. Poggiolini, "The GN Model of Non-Linear Propagation in
     # Uncompensated Coherent Optical Systems," in Journal of Lightwave
@@ -1682,7 +1819,7 @@ def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
 
 
 def ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
-    """
+    r"""
     Calculate the accumulated ASE noise power in a multi-span EDFA link.
 
     Parameters
@@ -1710,10 +1847,23 @@ def ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
         ASE noise power [W] in the bandwidth Bref, in two polarizations,
         accumulated over Ns spans.
 
+    Notes
+    -----
+    The gain of each amplifier compensates the losses of the span and the extra losses, i.e.
+    :math:`G_{dB} = \alpha L_s + A_{in} + A_{out}`. The total noise power, in the two
+    polarizations and in the bandwidth :math:`B_{ref}`, is ([1], Eq. (54))
+
+    .. math::
+        P_{ASE} = 2N_s(G - 1)n_{sp}h\nu B_{ref}, \qquad
+        n_{sp} = \frac{G\,NF - 1}{2(G - 1)}, \tag{1}
+
+    where :math:`G` and :math:`NF` are the gain and the noise figure in linear scale,
+    :math:`n_{sp}` is the spontaneous emission factor and :math:`h\nu` is the energy of the
+    photon at the frequency `Fc`.
+
     References
     ----------
-    [1] R.-J. Essiambre et al., "Capacity Limits of Optical Fiber Networks,"
-    J. Lightwave Technol., vol. 28, no. 4, pp. 662-701, 2010, Eq. (54).
+    [1] R.-J. Essiambre, G. Kramer, P. J. Winzer, G. J. Foschini, e B. Goebel, “Capacity Limits of Optical Fiber Networks”, Journal of Lightwave Technology, vol. 28, nº 4, p. 662–701, fev. 2010, doi: 10.1109/JLT.2009.2039464.
     """
     # ASE noise power calculation:
     G = α * Ls + lossIn + lossOut  # amplifier gain (dB)
@@ -1741,7 +1891,7 @@ def GNmodel_OSNR(
     lossIn=0,
     lossOut=0,
 ):
-    """
+    r"""
     Calculate the OSNR of a Nyquist WDM link as a function of launch power.
 
     Parameters
@@ -1754,16 +1904,16 @@ def GNmodel_OSNR(
         Channel spacing [Hz].
     Ptx : np.array
         Launch powers per channel [dBm].
-    paramCh : core.parameters, optional
+    paramCh : optic.utils.parameters object, optional
         Channel parameters:
 
-        - paramCh.Ltotal: total link length [km]. The default is 800.
-        - paramCh.Lspan: span length [km]. The default is 50.
-        - paramCh.alpha: fiber attenuation [dB/km]. The default is 0.2.
-        - paramCh.D: dispersion parameter [ps/nm/km]. The default is 16.
-        - paramCh.gamma: nonlinear coefficient [1/W/km]. The default is 1.3.
-        - paramCh.Fc: central optical frequency [Hz]. The default is 193.1e12.
-        - paramCh.NF: amplifier noise figure [dB]. The default is 4.5.
+        - paramCh.Ltotal : total link length [km][default: 800 km]
+        - paramCh.Lspan : span length [km][default: 50 km]
+        - paramCh.alpha : fiber attenuation parameter [dB/km][default: 0.2 dB/km]
+        - paramCh.D : chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
+        - paramCh.gamma : fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
+        - paramCh.Fc : central optical frequency [Hz][default: 193.1e12 Hz]
+        - paramCh.NF : amplifier noise figure [dB][default: 4.5 dB]
     Bref : scalar, optional
         Reference noise bandwidth [Hz]. The default is 12.5e9.
     OSNRstart : scalar, optional
@@ -1781,6 +1931,28 @@ def GNmodel_OSNR(
         Nonlinear interference noise power [W] for each launch power.
     P_ase : np.array
         ASE noise power [W] for each launch power.
+
+    Notes
+    -----
+    The amplified spontaneous emission (ASE) and the nonlinear interference (NLI) are treated
+    as independent additive Gaussian noise sources. The OSNR at the output of the last
+    amplifier is
+
+    .. math::
+        \mathrm{OSNR} = \frac{A_{out}P}{A_{out}P_{NLI} + P_{ASE}
+        + A_{out}P/\mathrm{OSNR}_0}, \tag{1}
+
+    where :math:`P` is the launch power per channel, :math:`P_{NLI}` is given by
+    :func:`GN_Model_NyquistWDM`, :math:`P_{ASE}` is given by :func:`ASE_NyquistWDM`,
+    :math:`\mathrm{OSNR}_0` is the OSNR at the input of the link and :math:`A_{out}` is the
+    extra loss after the amplifiers (`lossOut`), in linear scale. As :math:`P_{NLI} \propto P^3`,
+    the OSNR has a maximum at the launch power for which :math:`P_{ASE} = 2A_{out}P_{NLI}`.
+
+    References
+    ----------
+    [1] P. Poggiolini, “The GN Model of Non-Linear Propagation in Uncompensated Coherent Optical Systems”, Journal of Lightwave Technology, vol. 30, nº 24, p. 3857–3879, dez. 2012, doi: 10.1109/JLT.2012.2217729.
+
+    [2] R.-J. Essiambre, G. Kramer, P. J. Winzer, G. J. Foschini, e B. Goebel, “Capacity Limits of Optical Fiber Networks”, Journal of Lightwave Technology, vol. 28, nº 4, p. 662–701, fev. 2010, doi: 10.1109/JLT.2009.2039464.
     """
     if paramCh is None:
         paramCh = []

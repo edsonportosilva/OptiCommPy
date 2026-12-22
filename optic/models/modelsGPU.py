@@ -6,12 +6,14 @@ Functions adapted to run with GPU (CuPy) processing (:mod:`optic.models.modelsGP
 .. autosummary::
    :toctree: generated/
 
-   ssfm           -- Nonlinear fiber optic channel model based on the NLSE equation [GPU].
-   manakovSSF     -- Nonlinear fiber optic channel model based on the Manakov equation [GPU].
-   manakovSSFwRaman -- Manakov model with distributed Raman + EDFA amplification [GPU].
-   manakovDBP     -- Manakov SSF digital backpropagation [GPU].
-   edfa           -- Simple EDFA model (gain + AWGN noise)[GPU].
-   ramanASEnoise  -- Add Raman ASE noise to the signal [GPU].
+   ssfm                 -- Nonlinear fiber optic channel model based on the NLSE equation [GPU].
+   manakovSSF           -- Nonlinear fiber optic channel model based on the Manakov equation [GPU].
+   manakovSSFwRaman     -- Manakov model with distributed Raman + EDFA amplification [GPU].
+   manakovDBP           -- Manakov SSF digital backpropagation [GPU].
+   edfa                 -- Simple EDFA model (gain + AWGN noise) [GPU].
+   ramanASEnoise        -- Add Raman ASE noise to the signal [GPU].
+   gaussianComplexNoise -- Generate complex circular Gaussian noise [GPU].
+   setPowerforParSSFM   -- Set the power of the channels to be propagated in parallel by the SSFM.
 """
 
 """Functions from models.py adapted to run with GPU (CuPy) processing."""
@@ -42,7 +44,7 @@ from optic.utils import parameters
 
 
 def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
-    """
+    r"""
     Generate complex circular Gaussian noise.
 
     Parameters
@@ -58,6 +60,11 @@ def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
     -------
     noise : np.array
         Generated complex circular Gaussian noise.
+
+    Notes
+    -----
+    The real and imaginary parts are independent zero-mean Gaussian variables with variance
+    :math:`\sigma^2/2`, such that :math:`\mathbb{E}\left[|n|^2\right] = \sigma^2`.
     """
     if seed is not None:
         cp.random.seed(seed)
@@ -156,10 +163,10 @@ def ssfm(Ei, param):
         - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
         - param.Fs : simulation sampling frequency [samples/second][default: None]
         - param.prec : numerical precision [default: cp.complex128]
-        - param.amp : 'edfa', 'ideal', or 'None. [default:'edfa']
+        - param.amp : 'edfa', 'ideal', or None. [default:'edfa']
         - param.NF : edfa noise figure [dB] [default: 4.5 dB]
         - param.seed : seed for the random number generator [default: None].
-        - param.prgsBar : display progress bar? bolean variable [default:True]
+        - param.prgsBar : display progress bar? boolean variable [default:True]
         - param.saveSpanN : specify the span indexes to be outputted [default: [last span]]
         - param.returnParameters : bool, return channel parameters [default: False]
 
@@ -334,7 +341,7 @@ def manakovSSF(Ei, param):
         - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
         - param.Fs : simulation sampling frequency [samples/second][default: None]
         - param.prec : numerical precision [default: cp.complex128]
-        - param.amp : 'edfa', 'ideal', or 'None. [default:'edfa']
+        - param.amp : 'edfa', 'ideal', or None. [default:'edfa']
         - param.edfaGain : edfa gain [dB] [default: None, i.e. alpha*Lspan + extraLoss]
         - param.NF : edfa noise figure [dB] [default: 4.5 dB]
         - param.extraLoss : extra loss per span, half before and half after the amplifier [dB] [default: 0 dB]
@@ -343,8 +350,8 @@ def manakovSSF(Ei, param):
         - param.nlprMethod : adap step-size based on nonl. phase rot. [default: True]
         - param.maxNlinPhaseRot : max nonl. phase rot. tolerance [rad][default: 2e-2]
         - param.seed : seed for the random number generator [default: None]
-        - param.prgsBar : display progress bar? bolean variable [default:True]
-        - param.saveSpanN : specify the span indexes to be outputted [default:[]]
+        - param.prgsBar : display progress bar? boolean variable [default:True]
+        - param.saveSpanN : specify the span indexes to be outputted [default: last span]
         - param.returnParameters : bool, return channel parameters [default: False]
 
     Returns
@@ -375,7 +382,6 @@ def manakovSSF(Ei, param):
     [2] P. Serena, C. Lasagni, S. Musetti, e A. Bononi, “On Numerical Simulations of Ultra-Wideband Long-Haul Optical Communication Systems”, Journal of Lightwave Technology, vol. 38, nº 5, p. 1019–1031, 2020, doi: 10.1109/JLT.2019.2938580.
 
     [3] O. V. Sinkin, R. Holzlöhner, J. Zweck, e C. R. Menyuk, “Optimization of the split-step Fourier method in modeling optical-fiber communications systems”, Journal of Lightwave Technology, vol. 21, nº 1, p. 61–68, jan. 2003, doi: 10.1109/JLT.2003.808628.
-
     """
     setDefaultParameters(param)
 
@@ -424,13 +430,13 @@ def manakovDBP(Ei, param):
         - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
         - param.Fs : simulation sampling frequency [samples/second][default: None]
         - param.prec : numerical precision [default: cp.complex128]
-        - param.amp : 'edfa', 'ideal', or 'None. [default:'edfa']
+        - param.amp : 'edfa', 'ideal', or None. [default:'edfa']
         - param.maxIter : max number of iter. in the trap. integration [default: 10]
         - param.tol : convergence tol. of the trap. integration.[default: 1e-5]
         - param.nlprMethod : adap step-size based on nonl. phase rot. [default: True]
         - param.maxNlinPhaseRot : max nonl. phase rot. tolerance [rad][default: 2e-2]
-        - param.prgsBar : display progress bar? bolean variable [default:True]
-        - param.saveSpanN : specify the span indexes to be outputted [default:[]]
+        - param.prgsBar : display progress bar? boolean variable [default:True]
+        - param.saveSpanN : specify the span indexes to be outputted [default: last span]
         - param.returnParameters : bool, return channel parameters [default: False]
 
 
@@ -461,7 +467,6 @@ def manakovDBP(Ei, param):
     [1] E. Ip e J. M. Kahn, “Compensation of dispersion and nonlinear impairments using digital backpropagation”, Journal of Lightwave Technology, vol. 26, nº 20, p. 3416–3425, 2008, doi: 10.1109/JLT.2008.927791.
 
     [2] E. Ip, “Nonlinear compensation using backpropagation for polarization-multiplexed transmission”, Journal of Lightwave Technology, vol. 28, nº 6, p. 939–951, mar. 2010, doi: 10.1109/JLT.2010.2040135.
-
     """
     Ech = backpropagateManakov(Ei, param, xp=cp)
 
@@ -469,7 +474,7 @@ def manakovDBP(Ei, param):
 
 
 def setPowerforParSSFM(sig, powers):
-    """
+    r"""
     Set the power of each mode of a signal to be propagated in parallel by the SSFM.
 
     Parameters
@@ -483,7 +488,17 @@ def setPowerforParSSFM(sig, powers):
     -------
     sig : np.array
         The same array, with each polarization scaled to half the power of its
-        channel.
+        channel. The input is modified in place.
+
+    Notes
+    -----
+    The two polarizations :math:`E_{k,x}` and :math:`E_{k,y}` of the :math:`k`-th channel are
+    scaled to have the same average power, given by half of the power :math:`P_k` of the
+    channel,
+
+    .. math::
+        E_{k,i} \leftarrow \sqrt{\frac{P_k/2}{\langle|E_{k,i}|^2\rangle}}\,E_{k,i},
+        \qquad i \in \{x, y\}. \tag{1}
     """
     powers_lin = 10 ** (powers / 10) * 1e-3
     powers_lin = powers_lin.repeat(2) / 2
@@ -501,7 +516,7 @@ def setPowerforParSSFM(sig, powers):
 
 
 def manakovSSFwRaman(Ei, param):
-    """
+    r"""
     Run the Manakov split-step Fourier model (symmetric, dual-pol.) with Raman+EDFA amplification.
 
     Parameters
@@ -536,8 +551,8 @@ def manakovSSFwRaman(Ei, param):
         - param.nlprMethod : adap step-size based on nonl. phase rot. [default: True]
         - param.maxNlinPhaseRot : max nonl. phase rot. tolerance [rad][default: 2e-2]
         - param.seed : seed for the random number generator [default: None]
-        - param.prgsBar : display progress bar? bolean variable [default:True]
-        - param.saveSpanN : specify the span indexes to be outputted [default:[]]
+        - param.prgsBar : display progress bar? boolean variable [default:True]
+        - param.saveSpanN : specify the span indexes to be outputted [default: last span]
         - param.returnParameters : bool, return channel parameters [default: False]
 
     Returns
@@ -547,6 +562,38 @@ def manakovSSFwRaman(Ei, param):
     param : optic.utils.parameters object
         Object with physical/simulation parameters used in the split-step alg.
 
+    Notes
+    -----
+    The Manakov equations (see :func:`optic.models.channels.manakovSSF`) are solved with a
+    symmetric split-step Fourier method, in which the attenuation coefficient depends on
+    the position along the span,
+
+    .. math::
+        \frac{\partial A_{x,y}}{\partial z} = -\frac{\alpha - g_RP_p(z)}{2}A_{x,y}
+        - j\frac{\beta_2}{2}\frac{\partial^2 A_{x,y}}{\partial t^2}
+        + j\frac{8}{9}\gamma\left(|A_x|^2 + |A_y|^2\right)A_{x,y} + n_{x,y}(z, t), \tag{1}
+
+    where :math:`g_R` is the Raman gain efficiency, :math:`P_p(z)` is the pump power profile
+    and :math:`n_{x,y}` is the ASE noise generated by the distributed amplification.
+
+    The model is applied as follows:
+
+    1. The pump power that results in the on-off gain ``ramanGain`` is calculated with
+       :func:`optic.models.raman.calcRamanPumpPower`, and the profiles of the signal power
+       and of the ASE noise along the span with
+       :func:`optic.models.raman.ramanPowerProfile`. Pump depletion is neglected, hence
+       the profiles are the same for all the spans and do not depend on the signal power.
+    2. In each step, the net attenuation is obtained from the signal power profile (see
+       :func:`optic.models.raman.calcStepAttenuation`), and the noise generated along the
+       step is added at its end (see :func:`optic.models.raman.calcStepNoise` and
+       :func:`ramanASEnoise`).
+    3. At the end of each span, an EDFA (or an ideal amplifier, or none, according to
+       ``amp``) provides the lumped gain. By default, the gain of the EDFA compensates the
+       part of the span loss that is not compensated by the Raman gain,
+
+    .. math::
+        G_{EDFA}^{dB} = \alpha_{dB} L_{span} + A_{extra} - G_{on/off}. \tag{2}
+
     References
     ----------
     [1] D. Marcuse, C. R. Menyuk, e P. K. A. Wai, “Application of the Manakov-PMD equation to studies of signal propagation in optical fibers with randomly varying birefringence”, Journal of Lightwave Technology, vol. 15, nº 9, p. 1735–1745, 1997, doi: 10.1109/50.622902.
@@ -555,6 +602,7 @@ def manakovSSFwRaman(Ei, param):
 
     [3] O. V. Sinkin, R. Holzlöhner, J. Zweck, e C. R. Menyuk, “Optimization of the split-step Fourier method in modeling optical-fiber communications systems”, Journal of Lightwave Technology, vol. 21, nº 1, p. 61–68, jan. 2003, doi: 10.1109/JLT.2003.808628.
 
+    [4] C. Headley e G. P. Agrawal, Raman Amplification in Fiber Optical Communication Systems. Academic Press, 2005.
     """
     setDefaultParameters(param)
 
@@ -617,7 +665,7 @@ def manakovSSFwRaman(Ei, param):
 
 
 def ramanASEnoise(Ei, N_ase, Fs, seed=None, prec=cp.complex128):
-    """
+    r"""
     Add Raman ASE noise to the input signal.
 
     Parameters
@@ -625,19 +673,33 @@ def ramanASEnoise(Ei, N_ase, Fs, seed=None, prec=cp.complex128):
     Ei : np.array
         Input optical signal field.
     N_ase : real scalar
-         ASE noise density [W/Hz].
+        Power spectral density of the ASE noise, per polarization [W/Hz].
     Fs : real scalar
         Sampling frequency [Hz].
     seed : int, optional
         Seed for the random number generator. The default is None.
-    prec : numpy dtype, optional
+    prec : cp.dtype, optional
         Numerical precision. The default is cp.complex128.
 
     Returns
     -------
-    Ei : np.array
+    np.array
         Input optical signal field with Raman ASE noise.
 
+    Notes
+    -----
+    The noise is a white circularly-symmetric complex Gaussian process, added to the field as
+
+    .. math::
+        E_{out}(t) = E_{in}(t) + n(t), \qquad \mathbb{E}\left[|n(t)|^2\right] = N_{ASE}F_s, \tag{1}
+
+    where :math:`N_{ASE}` is the power spectral density of the noise in each polarization
+    (see :func:`optic.models.raman.ramanPowerProfile`) and :math:`F_s` is the sampling
+    frequency, i.e. the bandwidth of the simulation.
+
+    References
+    ----------
+    [1] C. Headley e G. P. Agrawal, Raman Amplification in Fiber Optical Communication Systems. Academic Press, 2005.
     """
     p_noise = N_ase * Fs
 

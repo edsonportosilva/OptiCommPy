@@ -1,7 +1,7 @@
 """
-===============================================================================
-DSP algorithms for clock and timming recovery (:mod:`optic.dsp.clockRecovery`)
-===============================================================================
+=============================================================================
+DSP algorithms for clock and timing recovery (:mod:`optic.dsp.clockRecovery`)
+=============================================================================
 
 .. autosummary::
    :toctree: generated/
@@ -28,7 +28,7 @@ def gardnerTED(x):
 
     Parameters
     ----------
-    x : numpy.np.array
+    x : np.array
         Input array of size 3 representing a segment of the received signal.
 
     Returns
@@ -50,6 +50,10 @@ def gardnerTED(x):
     sampling instants are correct; otherwise, its sign relative to the slope of the
     transition indicates whether the sampling is early or late. The TED does not
     depend on symbol decisions and is insensitive to the carrier phase.
+
+    References
+    ----------
+    [1] F. M. Gardner, “A BPSK/QPSK Timing-Error Detector for Sampled Receivers”, IEEE Transactions on Communications, vol. 34, nº 5, p. 423–429, maio 1986, doi: 10.1109/TCOM.1986.1096561.
     """
     return np.real(np.conj(x[1]) * (x[2] - x[0]))
 
@@ -57,11 +61,11 @@ def gardnerTED(x):
 @njit
 def gardnerTEDnyquist(x):
     r"""
-    Modified Gardner timing error detector for Nyquist pulses.
+    Calculate the timing error using a modified Gardner detector for Nyquist pulses.
 
     Parameters
     ----------
-    x : numpy.np.array
+    x : np.array
         Input array of size 3 representing a segment of the received signal.
 
     Returns
@@ -80,6 +84,10 @@ def gardnerTEDnyquist(x):
 
     where :math:`y_{k-1}` and :math:`y_k` are consecutive symbol-spaced samples and
     :math:`y_{k-1/2}` is the sample halfway between them.
+
+    References
+    ----------
+    [1] F. M. Gardner, “A BPSK/QPSK Timing-Error Detector for Sampled Receivers”, IEEE Transactions on Communications, vol. 34, nº 5, p. 423–429, maio 1986, doi: 10.1109/TCOM.1986.1096561.
     """
     return np.abs(x[1]) ** 2 * (np.abs(x[0]) ** 2 - np.abs(x[2]) ** 2)
 
@@ -91,7 +99,7 @@ def interpolator(x, t):
 
     Parameters
     ----------
-    x : numpy.np.array
+    x : np.array
         Input array of size 4 representing the values for cubic interpolation.
     t : float
         Interpolation parameter.
@@ -129,6 +137,10 @@ def interpolator(x, t):
 
     In this form, the fractional delay :math:`t` can be changed at every output
     sample without recomputing filter coefficients.
+
+    References
+    ----------
+    [1] H. Meyr, M. Moeneclaey, e S. A. Fechtel, Digital Communication Receivers: Synchronization, Channel Estimation, and Signal Processing. Wiley, 1998.
     """
     return (
         x[0] * (-1 / 6 * t**3 + 1 / 6 * t)
@@ -144,17 +156,17 @@ def gardnerClockRecovery(sigIn, param=None):
 
     Parameters
     ----------
-    sigIn : numpy.np.array
+    sigIn : np.array
         Input array representing the received signal.
-    param : core.parameter
+    param : optic.utils.parameters object, optional
         Clock recovery parameters:
 
-            - param.kp : Proportional gain for the loop filter. [default: 1e-3]
-            - param.ki : Integral gain for the loop filter. [default: 1e-6]
-            - param.isNyquist : is the pulse shape a Nyquist pulse? [default: True]
-            - param.returnTiming : return estimated timing values. [default: False]
-            - param.lpad : length of zero padding at the end of the input vector. [default: 1]
-            - param.maxPPM : maximum clock rate expected deviation in PPM. [default: 500]
+        - param.kp : Proportional gain for the loop filter. [default: 1e-3]
+        - param.ki : Integral gain for the loop filter. [default: 1e-6]
+        - param.isNyquist : is the pulse shape a Nyquist pulse? [default: True]
+        - param.returnTiming : return estimated timing values. [default: False]
+        - param.lpad : length of zero padding at the end of the input vector. [default: 1]
+        - param.maxPPM : maximum clock rate expected deviation in PPM. [default: 500]
 
     Returns
     -------
@@ -184,6 +196,12 @@ def gardnerClockRecovery(sigIn, param=None):
     loop to track a clock frequency offset (drift) between the transmitter and the
     receiver. The integral term removes the steady-state timing error caused by such
     a drift.
+
+    References
+    ----------
+    [1] F. M. Gardner, “A BPSK/QPSK Timing-Error Detector for Sampled Receivers”, IEEE Transactions on Communications, vol. 34, nº 5, p. 423–429, maio 1986, doi: 10.1109/TCOM.1986.1096561.
+
+    [2] H. Meyr, M. Moeneclaey, e S. A. Fechtel, Digital Communication Receivers: Synchronization, Channel Estimation, and Signal Processing. Wiley, 1998.
     """
     # Check and set default values for input parameters
     kp = getattr(param, "kp", 1e-3)
@@ -272,18 +290,33 @@ def gardnerClockRecovery(sigIn, param=None):
 
 
 def calcClockDrift(t_nco_values):
-    """
-    Calculate the clock drift in parts per million (ppm) from t_nco values.
+    r"""
+    Calculate the clock drift in parts per million (ppm) from the delays of the NCO.
 
     Parameters
     ----------
     t_nco_values : np.array
-        An array containing the relative time delay values provided to the NCO.
+        Relative time delays provided by the NCO to the interpolator, in samples (see
+        :func:`gardnerClockRecovery`), with one column per mode.
 
     Returns
     -------
-    float
-        The clock deviation in parts per million (ppm).
+    ppm : np.array
+        Clock deviation of each mode in parts per million (ppm).
+
+    Notes
+    -----
+    If the clocks of the transmitter and of the receiver have different frequencies, the
+    delay :math:`\tau` that is tracked by the clock recovery varies linearly with time.
+    Whenever its magnitude exceeds one sample, it is wrapped back, producing a sawtooth
+    waveform. If :math:`\bar{T}` is the average number of samples between consecutive jumps,
+    the clock deviation is
+
+    .. math::
+        \Delta_{ppm} = \mathrm{sign}\left(\langle\tau\rangle\right)\frac{10^6}{\bar{T}}. \tag{1}
+
+    At least two jumps are required, i.e. the signal should be longer than
+    :math:`2 \times 10^6/|\Delta_{ppm}|` samples. Otherwise, the result is NaN.
     """
     try:
         t_nco_values.shape[1]

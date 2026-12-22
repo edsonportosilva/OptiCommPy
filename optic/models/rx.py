@@ -383,11 +383,7 @@ def _alignSymbols(symbRx, symbTx):
 
 def coherentWDMRx(sigWDM, symbTx, param=None):
     r"""
-    Coherent receiver for one channel of a polarization multiplexed WDM signal.
-
-    Implements the whole chain of a standard digital coherent receiver: optical
-    front-end, digital signal processing (DSP) and calculation of the performance
-    metrics.
+    Run a coherent receiver for one channel of a polarization multiplexed WDM signal.
 
     Parameters
     ----------
@@ -419,7 +415,9 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
 
     Notes
     -----
-    The signal is processed by the following blocks, each one with its own group of
+    This function implements the whole chain of a standard digital coherent receiver:
+    optical front-end, digital signal processing (DSP) and calculation of the performance
+    metrics. The signal is processed by the following blocks, each one with its own group of
     parameters:
 
     1. Optical front-end (``LO``, ``FE``, ``PD``): the channel ``chIndex`` is
@@ -434,6 +432,29 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
     5. Frequency offset and carrier phase recovery (``CPR``).
     6. Removal of the ambiguities of polarization, delay and phase left by the blind
        algorithms, and calculation of the metrics.
+
+    The signal at the output of the optical front-end, in each polarization
+    :math:`p \in \{x, y\}`, is
+
+    .. math::
+        r_p(t) = R\,E_p(t)E_{LO}^*(t) + n_p(t), \qquad
+        E_{LO}(t) = \sqrt{P_{LO}/2}\;e^{j\left[2\pi f_{LO}t + \phi_{LO}(t)\right]}, \tag{1}
+
+    where :math:`R` is the responsivity of the photodiodes, :math:`f_{LO}` is the frequency
+    of the channel plus the offset ``LO.freqOffset`` and :math:`\phi_{LO}` is the phase noise
+    of the local oscillator. The digital signal processing inverts the effects of the
+    channel and of the lasers. The recovered symbols are
+
+    .. math::
+        \hat{s}_p[k] = e^{j\theta_p[k]}\sum_{q \in \{x, y\}} \mathbf{h}_{pq}^T[k]\,\mathbf{r}'_q[k], \tag{2}
+
+    where :math:`\mathbf{r}'_q` are the samples after the matched filter and the dispersion
+    compensation, :math:`\mathbf{h}_{pq}` are the filters of the MIMO equalizer (see
+    :func:`optic.dsp.equalization.mimoAdaptEqualizer`) and :math:`\theta_p` is the phase
+    estimated by :func:`optic.dsp.carrierRecovery.cpr`, which includes the compensation of the
+    frequency offset. The metrics are calculated with :func:`optic.comm.metrics.fastBERcalc`,
+    :func:`optic.comm.metrics.calcEVM`, :func:`optic.comm.metrics.monteCarloGMI` and
+    :func:`optic.comm.metrics.monteCarloMI`.
 
     References
     ----------

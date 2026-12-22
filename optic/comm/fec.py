@@ -8,7 +8,7 @@ Forward error correction (FEC) utilities (:mod:`optic.comm.fec`)
 
    par2gen                  -- Parity-check matrix to generator matrix conversion.
    gaussElim                -- Gaussian elimination over GF(2).
-   encoder                  -- Performs linear block encoding.
+   encoder                  -- Perform linear block encoding.
    encodeDVBS2              -- Encode binary sequences using a DVB-S2 LDPC parity-check matrix.
    encodeTriang             -- Encode binary sequences using lower-triangular parity-check matrices.
    sumProductAlgorithm      -- Belief propagation decoding using the sum-product algorithm.
@@ -17,7 +17,7 @@ Forward error correction (FEC) utilities (:mod:`optic.comm.fec`)
    decodeLDPC               -- Decode multiple LDPC codewords using belief propagation.
    writeAlist               -- Save a binary parity-check matrix to ALIST format.
    readAlist                -- Read an ALIST file and reconstruct the binary parity-check matrix.
-   triangularize            -- Convert binary matrix to lower-triangular form.
+   triangularize            -- Convert a binary matrix to triangular form.
    triangP1P2               -- Extract matrices that compute parities from lower-triangular form H.
    inverseMatrixGF2         -- Invert a square binary matrix over GF(2).
    plotBinaryMatrix         -- Plot a binary matrix using matplotlib.
@@ -201,24 +201,20 @@ def encodeLDPC(bits, param):
     param : optic.utils.parameters object
         Object containing the following attributes:
 
-        - mode : Mode of operation ('DVBS2', 'IEEE_802.11nD2', or 'AR4JA')[default: 'DVBS2'].
-        - n : Codeword length :math:`n` [default: 64800].
-        - R : Code rate :math:`R` [default: '4/5'].
-        - H : Binary parity-check matrix :math:`H` of shape :math:`(n - k, n)` [default: None].
-        - G : Binary generator matrix :math:`G` of shape :math:`(k, n)` [default: None].
-        - systematic : boolean indicator if the generator matrix is assumed to be in systematic form. [default: True]
-        - P1 : Matrix of shape (m, k) used for encoding in triangular mode [default: None].
-        - P2 : Matrix of shape (m, m) used for encoding in triangular mode [default: None].
-        - path : Path to the folder containing ALIST files for the specified mode [default: None].
+        - param.mode : Mode of operation ('DVBS2', 'IEEE_802.11nD2', or 'AR4JA')[default: 'DVBS2'].
+        - param.n : Codeword length :math:`n` [default: 64800].
+        - param.R : Code rate :math:`R` [default: '4/5'].
+        - param.H : Binary parity-check matrix :math:`H` of shape :math:`(n - k, n)` [default: None].
+        - param.G : Binary generator matrix :math:`G` of shape :math:`(k, n)` [default: None].
+        - param.systematic : boolean indicator if the generator matrix is assumed to be in systematic form. [default: True]
+        - param.P1 : Matrix of shape (m, k) used for encoding in triangular mode [default: None].
+        - param.P2 : Matrix of shape (m, m) used for encoding in triangular mode [default: None].
+        - param.path : Path to the folder containing ALIST files for the specified mode [default: None].
 
     Returns
     -------
     codewords : np.array of shape (n, N)
         Binary encoded codewords. Each column is a codeword of length :math:`n` corresponding to the respective input bit sequence.
-
-    References
-    ----------
-    [1] T. J. Richardson and R. L. Urbanke, "Efficient encoding of low-density parity-check codes," IEEE Transactions on Information Theory, vol. 47, no. 2, pp. 638-656, Feb 2001.
 
     Notes
     -----
@@ -260,6 +256,10 @@ def encodeLDPC(bits, param):
     ``P1``, ``P2``) so that subsequent calls (and :func:`decodeLDPC`) reuse them. Note that
     ``par2gen`` and ``triangP1P2`` may permute the columns of :math:`H`; ``param.H`` is
     updated accordingly.
+
+    References
+    ----------
+    [1] T. J. Richardson and R. L. Urbanke, "Efficient encoding of low-density parity-check codes," IEEE Transactions on Information Theory, vol. 47, no. 2, pp. 638-656, Feb 2001.
     """
     # check input parameters
     mode = getattr(param, "mode", "DVBS2")
@@ -470,7 +470,7 @@ def encoder(G, bits, systematic=True):
 @njit(parallel=True, fastmath=True, cache=True)
 def sumProductAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
     r"""
-    Performs belief propagation decoding using the sum-product algorithm (SPA) for multiple codewords.
+    Perform belief propagation decoding using the sum-product algorithm (SPA) for multiple codewords.
 
     Parameters
     ----------
@@ -496,12 +496,6 @@ def sumProductAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
     frameDecodingFail : np.array of shape (numCodewords,)
         Array indicating whether decoding was successful (0) or failed (1) for each codeword.
         A value of 0 indicates successful decoding, while 1 indicates failure.
-
-    References
-    ----------
-    [1] F. R. Kschischang, B. J. Frey and H. . -A. Loeliger, "Factor graphs and the sum-product algorithm," IEEE Transactions on Information Theory, vol. 47, no. 2, pp. 498-519, Feb 2001.
-
-    [2] T. J. Richardson and R. L. Urbanke, "The capacity of low-density parity-check codes under message-passing decoding," IEEE Transactions on Information Theory, vol. 47, no. 2, pp. 599-618, Feb 2001.
 
     Notes
     -----
@@ -556,6 +550,12 @@ def sumProductAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
     and the complexity per iteration is :math:`O(E\,d_c)` with :math:`E` the number of edges
     and :math:`d_c` the check-node degree. This is the optimal BP check update, at the cost
     of transcendental functions; see :func:`minSumAlgorithm` for a cheaper approximation.
+
+    References
+    ----------
+    [1] F. R. Kschischang, B. J. Frey and H. . -A. Loeliger, "Factor graphs and the sum-product algorithm," IEEE Transactions on Information Theory, vol. 47, no. 2, pp. 498-519, Feb 2001.
+
+    [2] T. J. Richardson and R. L. Urbanke, "The capacity of low-density parity-check codes under message-passing decoding," IEEE Transactions on Information Theory, vol. 47, no. 2, pp. 599-618, Feb 2001.
     """
     m = len(checkNodes)
     n = len(varNodes)
@@ -682,8 +682,7 @@ def sumProductAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
 @njit(parallel=True, fastmath=True, cache=True)
 def minSumAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
     r"""
-    Performs belief propagation decoding using the Min-Sum Algorithm (MSA) for multiple codewords.
-    Optimized to use sparse edge-based message passing and O(d_c) check node updates.
+    Perform belief propagation decoding using the Min-Sum Algorithm (MSA) for multiple codewords.
 
     Parameters
     ----------
@@ -709,10 +708,6 @@ def minSumAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
     frameDecodingFail : np.array of shape (numCodewords,)
         Array indicating whether decoding was successful (0) or failed (1) for each codeword.
         A value of 0 indicates successful decoding, while 1 indicates failure.
-
-    References
-    ----------
-    [1] M. P. C. Fossorier, M. Mihaljevic and H. Imai, "Reduced complexity iterative decoding of low-density parity check codes based on belief propagation," IEEE Transactions on Communications, vol. 47, no. 5, pp. 673-680, May 1999
 
     Notes
     -----
@@ -743,6 +738,13 @@ def minSumAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
     relative to the sum-product algorithm. Since the min-sum rule is homogeneous
     (scaling all LLRs scales all messages), it does not require knowledge of the noise
     variance.
+
+    The implementation uses sparse edge-based message passing, with a cost of
+    :math:`\mathcal{O}(d_c)` operations per check node of degree :math:`d_c`.
+
+    References
+    ----------
+    [1] M. P. C. Fossorier, M. Mihaljevic and H. Imai, "Reduced complexity iterative decoding of low-density parity check codes based on belief propagation," IEEE Transactions on Communications, vol. 47, no. 5, pp. 673-680, May 1999
     """
     m = len(checkNodes)
     n = len(varNodes)
@@ -900,10 +902,10 @@ def decodeLDPC(llrs, param):
     param : optic.utils.parameters object
         Object containing the following attributes:
 
-        - H : Sparse binary parity-check matrix of shape (m, n) [default: None].
-        - maxIter : Maximum number of iterations for belief propagation [default: 25].
-        - alg : Decoding algorithm to use ('SPA' for sum-product or 'MSA' for min-sum) [default: 'SPA'].
-        - prec : Numerical precision to use in computations (default is np.float32) [default: np.float32].
+        - param.H : Sparse binary parity-check matrix of shape (m, n) [default: None].
+        - param.maxIter : Maximum number of iterations for belief propagation [default: 25].
+        - param.alg : Decoding algorithm to use ('SPA' for sum-product or 'MSA' for min-sum) [default: 'SPA'].
+        - param.prec : Numerical precision to use in computations (default is np.float32) [default: np.float32].
 
     Returns
     -------
@@ -1004,7 +1006,7 @@ def decodeLDPC(llrs, param):
 
 def writeAlist(H, filename):
     """
-    Save a binary parity-check matrix H (numpy array) to ALIST format.
+    Save a binary parity-check matrix H to ALIST format.
 
     Parameters
     ----------
@@ -1089,7 +1091,7 @@ def readAlist(filename):
 
 @njit(cache=True)
 def inverseMatrixGF2(A):
-    """
+    r"""
     Invert a square binary matrix over GF(2) using Gauss-Jordan elimination.
 
     Parameters
@@ -1100,9 +1102,22 @@ def inverseMatrixGF2(A):
     Returns
     -------
     Ainv : np.array of shape (n, n), dtype=np.uint8
-        Inverse of A over GF(2), if invertible. If not invertible, returns the identity matrix.
+        Inverse of A over GF(2), if invertible. The result is only valid if success
+        is True.
     success : bool
         True if A is invertible, False otherwise.
+
+    Notes
+    -----
+    The matrix is augmented with the identity, and elementary row operations over GF(2) (row
+    swaps and XORs) are applied to both until the first block is reduced to the identity,
+
+    .. math::
+        \left[A \,|\, I\right] \rightarrow \left[I \,|\, A^{-1}\right], \qquad
+        A^{-1}A = I \pmod 2. \tag{1}
+
+    If no pivot is found in one of the columns, the matrix is singular. The cost is
+    :math:`\mathcal{O}(n^3)` bit operations.
     """
     n = A.shape[0]
     A = A.copy()
@@ -1141,8 +1156,8 @@ def inverseMatrixGF2(A):
 
 @njit(cache=True)
 def triangularize(H):
-    """
-    Convert binary matrix H into lower-triangular form using only row and column permutations.
+    r"""
+    Convert a binary matrix into a triangular form over GF(2).
 
     Parameters
     ----------
@@ -1154,9 +1169,20 @@ def triangularize(H):
     triangH : np.array of shape (m, n), dtype=np.uint8
         Triangularized matrix.
     rowPerm : np.array of shape (m,), dtype=np.int32
-        Row permutation indices.
+        Permutation of the rows.
     colPerm : np.array of shape (n,), dtype=np.int32
-        Column permutation indices.
+        Permutation of the columns.
+
+    Notes
+    -----
+    For each :math:`i = 1, \ldots, m`, a nonzero element among the remaining rows and columns is
+    moved to the position :math:`(i, i)` by swapping rows and columns, and the row :math:`i` is
+    added (XOR) to the rows below it that have a 1 in the column :math:`i`. As a result, the
+    first :math:`m` columns form an upper-triangular matrix, i.e. :math:`H'_{ri} = 0` for
+    :math:`r > i`.
+
+    The row operations do not change the code defined by :math:`H`, while the permutation of the
+    columns, given by `colPerm`, reorders the bits of the codewords.
 
     References
     ----------
@@ -1219,10 +1245,6 @@ def triangP1P2(H):
     triangH : np.array of shape (m, n)
         Triangularized H matrix.
 
-    References
-    ----------
-    [1] T. J. Richardson and R. L. Urbanke, "Efficient encoding of low-density parity-check codes," IEEE Transactions on Information Theory, vol. 47, no. 2, pp. 638-656, Feb 2001.
-
     Notes
     -----
     Following [1], row and column permutations (which do not change the code, up to a
@@ -1263,6 +1285,10 @@ def triangP1P2(H):
     :math:`m-g` rows) so that parities are obtained by matrix products (see
     :func:`encodeTriang`). If :math:`T` or :math:`\tilde{D}` is singular, ``None`` is
     returned and a generator-matrix encoder should be used instead.
+
+    References
+    ----------
+    [1] T. J. Richardson and R. L. Urbanke, "Efficient encoding of low-density parity-check codes," IEEE Transactions on Information Theory, vol. 47, no. 2, pp. 638-656, Feb 2001.
     """
     H = csr_matrix.todense(H).astype(np.uint8)
 
@@ -1325,10 +1351,6 @@ def encodeTriang(bits, P1, P2):
     codewords : np.array of shape (k + m1 + m2, N)
         Encoded codewords, one per column.
 
-    References
-    ----------
-    [1] T. J. Richardson and R. L. Urbanke, "Efficient encoding of low-density parity-check codes," IEEE Transactions on Information Theory, vol. 47, no. 2, pp. 638-656, Feb 2001.
-
     Notes
     -----
     With :math:`P_1` and :math:`P_2` computed by :func:`triangP1P2` from the
@@ -1342,6 +1364,10 @@ def encodeTriang(bits, P1, P2):
     which satisfies :math:`H\mathbf{c}^T=0`. Matrix-vector products over GF(2) use AND for
     multiplication and XOR for accumulation. The codeword is returned in the column order
     of the triangularized :math:`H` produced by :func:`triangP1P2`.
+
+    References
+    ----------
+    [1] T. J. Richardson and R. L. Urbanke, "Efficient encoding of low-density parity-check codes," IEEE Transactions on Information Theory, vol. 47, no. 2, pp. 638-656, Feb 2001.
     """
     bits = bits.astype(np.uint8)
     m1 = P1.shape[0]
@@ -1496,8 +1522,8 @@ def summarizeAlistFolder(folderPath):
 
 
 def hammingParityCheckMatrix(m, extended=False):
-    """
-    Generate the parity-check matrix H for a Hamming code with m check bits .
+    r"""
+    Generate the parity-check matrix H for a Hamming code with m check bits.
 
     Parameters
     ----------
@@ -1516,6 +1542,21 @@ def hammingParityCheckMatrix(m, extended=False):
     -----
     - For standard Hamming codes, the code parameters are :math:`n = 2^m - 1` and :math:`k = n - m`.
     - For extended Hamming codes, the code parameters are :math:`n = 2^m` and :math:`k = n - m - 1`.
+
+    The columns of the parity-check matrix of the Hamming code are the binary representations of
+    the integers from 1 to :math:`2^m - 1`. For instance, for :math:`m = 3`,
+
+    .. math::
+        H = \begin{bmatrix}
+        1 & 0 & 1 & 0 & 1 & 0 & 1 \\
+        0 & 1 & 1 & 0 & 0 & 1 & 1 \\
+        0 & 0 & 0 & 1 & 1 & 1 & 1
+        \end{bmatrix}. \tag{1}
+
+    As all the columns are distinct and nonzero, the minimum distance of the code is 3, and any
+    single error is corrected: the syndrome :math:`\mathbf{s} = H\mathbf{r}^T \pmod 2` is the
+    position of the error in binary. The extended code has an overall parity bit, which increases
+    the minimum distance to 4 and allows the detection of double errors.
 
     References
     ----------
@@ -1576,7 +1617,7 @@ def hammingParityCheckMatrix(m, extended=False):
 
 
 def encodeHamming(bits, param):
-    """
+    r"""
     Encode binary sequences using a Hamming code.
 
     Parameters
@@ -1586,14 +1627,27 @@ def encodeHamming(bits, param):
     param : optic.utils.parameters object
         Object containing the following attributes:
 
-        - m : Number of check bits for the Hamming code [default: 3].
-        - extended : boolean indication of whether to use the extended Hamming code [default: False].
+        - param.m : number of check bits for the Hamming code [default: 3].
+        - param.extended : boolean indication of whether to use the extended Hamming code [default: False].
 
     Returns
     -------
     codewords : np.array of shape (n, N)
         Encoded binary codewords. Each column corresponds to a codeword of length :math:`n` resulting
         from applying the Hamming encoding to the respective input bit sequence.
+
+    Notes
+    -----
+    The generator matrix :math:`G` is obtained from the parity-check matrix :math:`H` of the
+    Hamming code (see :func:`hammingParityCheckMatrix` and :func:`par2gen`), and each sequence
+    :math:`\mathbf{u}` of :math:`k` bits is encoded as
+
+    .. math::
+        \mathbf{c} = \mathbf{u}G \pmod 2, \qquad H\mathbf{c}^T = \mathbf{0} \pmod 2. \tag{1}
+
+    The attributes ``param.H`` (parity-check matrix in the column order of the codewords),
+    ``param.n`` (code length) and ``param.R`` (code rate) are added to `param`, to be used by the
+    decoder.
 
     References
     ----------

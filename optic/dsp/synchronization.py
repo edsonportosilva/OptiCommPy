@@ -31,7 +31,7 @@ from optic.utils import parameters
 
 
 def syncDataSequences(rx, tx, param):
-    """
+    r"""
     Synchronize data sequences with a given reference sequence.
 
     Parameters
@@ -40,16 +40,16 @@ def syncDataSequences(rx, tx, param):
         Received signal.
     tx : np.array
         Reference signal (or symbols).
-    param : optic.utils.parameters object, optional
+    param : optic.utils.parameters object
         Parameters of the synchronization process.
 
         - param.SpS : samples per symbol of the received signal. [default: 1]
         - param.reference : type of reference used for synchronization ('signal','symbols') [default: 'signal']
-        - param.syncMode : use either the real part or the amplitude of the signal to syncronize [detault: 'amp']
+        - param.syncMode : use either the real part or the amplitude of the signal to synchronize [default: 'amp']
         - param.pulseType : type of pulse shaping filter. [default: 'rrc']
         - param.rollOff : rolloff of RRC filter. [default: 0.01]
         - param.nFilterTaps : number of filter coefficients. [default: 1024]
-        - param.constType : type of constellation [Default: 'pam']
+        - param.constType : type of constellation [default: 'pam']
         - param.M : modulation order. [default: 4]
         - param.deskewIQ : estimate and compensate the time skew between the Q and I components of each received mode before synchronization (I is taken as reference). [default: False]
         - param.maxSkew : maximum absolute IQ skew searched when param.deskewIQ is True, in samples. If None, skews up to half the length of the transmitted sequence are accepted. [default: None]
@@ -73,21 +73,33 @@ def syncDataSequences(rx, tx, param):
 
     Notes
     -----
-        - Signals rx and tx must have the same number of columns (modes).
+    The transmitted sequence is repeated to match the length of the received signal, and its
+    circular delay with respect to each received mode :math:`r_n` is estimated from the peak
+    of the cross-correlation,
 
-        - If param.reference is set to 'signal', rx and tx should be sampled at the same rate.
+    .. math::
+        \left(\hat{m}_n, \hat{\tau}_n\right) = \arg\max_{m,\tau}\left|\sum_k
+        f(x_m[k + \tau])\,f(r_n[k])\right|, \tag{1}
 
-        - A time skew between the I and Q components of the received signal (e.g.,
-          caused by the acquisition of the I and Q channels by an oscilloscope)
-          changes the amplitude of the received samples, so that the amplitude-based
-          synchronization fails for skews of a fraction of a symbol period or more.
-          With param.deskewIQ set to True, the skew of each mode is first estimated
-          with :func:`optic.dsp.estimation.estimateIQSkewRef`, which uses the
-          instantaneous power of the reference and is insensitive to frequency offset,
-          phase noise, polarization rotation and conjugation of the received modes, and is then compensated with
-          :func:`optic.dsp.core.compensateIQSkew`. Skews of any size are supported,
-          with sub-sample precision for SpS >= 2.
+    where :math:`x_m` is the transmitted signal of the mode :math:`m` and :math:`f(\cdot)` is its
+    amplitude without the mean value or its real part, according to `syncMode` (see
+    :func:`optic.dsp.core.symbolSync`). If `reference` is 'symbols', :math:`x_m` is obtained from
+    the transmitted symbols with the pulse shaping filter defined in `param`.
 
+    - Signals rx and tx must have the same number of columns (modes).
+
+    - If param.reference is set to 'signal', rx and tx should be sampled at the same rate.
+
+    - A time skew between the I and Q components of the received signal (e.g.,
+      caused by the acquisition of the I and Q channels by an oscilloscope)
+      changes the amplitude of the received samples, so that the amplitude-based
+      synchronization fails for skews of a fraction of a symbol period or more.
+      With param.deskewIQ set to True, the skew of each mode is first estimated
+      with :func:`optic.dsp.estimation.estimateIQSkewRef`, which uses the
+      instantaneous power of the reference and is insensitive to frequency offset,
+      phase noise, polarization rotation and conjugation of the received modes, and is then compensated with
+      :func:`optic.dsp.core.compensateIQSkew`. Skews of any size are supported,
+      with sub-sample precision for SpS >= 2.
     """
     SpS = getattr(param, "SpS", 1)
     reference = getattr(param, "reference", "signal")

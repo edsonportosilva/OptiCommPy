@@ -7,7 +7,8 @@ Functions adapted to run with GPU (CuPy) processing (:mod:`optic.dsp.carrierReco
    :toctree: generated/
    :nosignatures:
 
-   bpsGPU -- Blind phase search (BPS) carrier phase recovery algorithm.
+   bpsGPU  -- Blind phase search (BPS) carrier phase recovery algorithm.
+   ceilDiv -- Divide two integers and round the result up.
 """
 
 import cupy as cp
@@ -94,13 +95,27 @@ extern "C" __global__ void bestPhase(
 
 
 def ceilDiv(a, b):
-    """Divide two integers and round the result up."""
+    """
+    Divide two integers and round the result up.
+
+    Parameters
+    ----------
+    a : int
+        Dividend.
+    b : int
+        Divisor.
+
+    Returns
+    -------
+    int
+        Smallest integer greater than or equal to :math:`a/b`.
+    """
     return -(-a // b)
 
 
 def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
     r"""
-    Blind phase search (BPS) algorithm
+    Run the blind phase search (BPS) carrier phase recovery algorithm on the GPU.
 
     Parameters
     ----------
@@ -111,9 +126,9 @@ def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
     constSymb : complex-valued np.array
         Complex-valued constellation.
     B : int
-        number of test phases.
+        Number of test phases.
     symmetry : int, optional
-        order of the rotational symmetry of the constellation (see
+        Order of the rotational symmetry of the constellation (see
         :func:`optic.dsp.carrierRecovery.rotationalSymmetry`). [default: 4]
 
     Returns
@@ -123,13 +138,20 @@ def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
 
     Notes
     -----
-    This is the GPU (CuPy) implementation of the blind phase search algorithm: for
-    :math:`B` test phases :math:`\varphi_b = \frac{b}{B}\frac{2\pi}{k}`, where
-    :math:`k` is the order of the rotational symmetry of the constellation, the
-    squared distances between the rotated symbols :math:`y[n]e^{j\varphi_b}` and the
-    closest constellation points are summed over a window of :math:`2N+1` symbols,
-    and the test phase with the smallest sum is selected. See
-    :func:`optic.dsp.carrierRecovery.bps` for the description of the algorithm.
+    This is the GPU (CuPy) implementation of the blind phase search algorithm (see
+    :func:`optic.dsp.carrierRecovery.bps`). The received symbols :math:`y` are rotated by
+    :math:`B` test phases, the squared distances to the closest constellation points are
+    summed over a window of :math:`2N+1` symbols, and the test phase with the smallest sum is
+    selected,
+
+    .. math::
+        \theta[n] = \arg\min_{\varphi_b}\sum_{l=-N}^{N}\min_{x \in \mathcal{X}}
+        \left|y[n+l]\,e^{j\varphi_b} - x\right|^2, \qquad
+        \varphi_b = \frac{b}{B}\frac{2\pi}{K}, \quad b = 0, \ldots, B-1, \tag{1}
+
+    where :math:`\mathcal{X}` is the constellation and :math:`K` is the order of its rotational
+    symmetry. If :math:`\mathcal{X}` is a rectangular grid, such as square QAM, the distances
+    are calculated independently for the real and imaginary parts.
 
     The signal is processed in blocks of fixed size, so that the memory used in the
     GPU for the distances does not depend on the length of the signal. The distances

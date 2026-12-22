@@ -7,15 +7,16 @@ Models for optical amplifiers (:mod:`optic.models.amplification`)
    :toctree: generated/
 
    OSA                  -- Plot the optical spectrum of the signal in X and Y polarizations.
-   get_spectrum         -- Calculates the optical spectrum of the signal.
-   gilesSpectrum        -- Routine used to solve the EDFA rate and propagation equations, considering the spectral Giles algorithm.
-   gilesSpatial         -- Routine used to solve the EDFA rate and propagation equations, considering the spatial Giles algorithm.
-   getN2Pop             -- Determines the number of carriers at the metastable level, considering the spectral and spatial Giles algorithm.
-   getOverlapInt        -- Determines the overlap integral between the field envelope and the doping profile.
-   get_mode_radius      -- Determines the mode radius of the fiber.
-   edfParams            -- Returns the EDFA parameters.
-   edfaArgs             -- Returns the EDFA arguments.
-   edfaSM               -- Returns the EDFA state matrix.
+   get_spectrum         -- Calculate the optical spectrum of the signal.
+   gilesSpectrum        -- Calculate the power derivatives along the EDF with the spectral Giles model.
+   gilesSpatial         -- Calculate the power derivatives along the EDF with the spatial Giles model.
+   getN2Pop             -- Calculate the fraction of erbium ions in the metastable level.
+   getOverlapInt        -- Calculate the overlap integral between the optical modes and the excited ions.
+   get_mode_radius      -- Calculate the mode radius of the fiber.
+   updtCnst             -- Update the constants of the spectral Giles model.
+   edfParams            -- Calculate the mode profile and the absorption and gain parameters of the EDF.
+   edfaArgs             -- Set the default values of the parameters of the EDFA model.
+   edfaSM               -- EDFA model based on the rate and propagation equations.
 """
 
 import copy
@@ -30,29 +31,11 @@ from scipy import interpolate, signal
 from scipy.constants import Planck, c
 from scipy.integrate import solve_ivp, trapezoid
 
-# import pandas as pd
 from scipy.special import jv, kv
 from simple_pid import PID
 
 from optic.dsp.core import signalPower as power_meter
 from optic.utils import parameters
-
-# def power_meter(x):
-#     """
-#     Calculate the total power of x.
-
-#     Parameters
-#     ----------
-#     x : np.array
-#         Signal.
-
-#     Returns
-#     -------
-#     scalar
-#         Total signal power of x: P = sum(abs(x)**2).
-
-#     """
-#     return np.sum(np.mean(x * np.conj(x), axis=0).real)
 
 
 def OSA(x, Fs, Fc=193.1e12):
@@ -62,16 +45,22 @@ def OSA(x, Fs, Fc=193.1e12):
     Parameters
     ----------
     x : np.array
-        Signal
+        Optical signal, with one column per polarization.
     Fs : scalar
-        Sampling frequency in Hz.
+        Sampling frequency [Hz].
     Fc : scalar, optional
-        Central optical frequency. The default is 193.1e12.
+        Central optical frequency [Hz]. The default is 193.1e12.
 
     Returns
     -------
-    plot
+    ax : matplotlib axes object
+        Axes of the plot, with the power of each spectral component [dBm] as a function of
+        the wavelength [nm].
 
+    Notes
+    -----
+    The spectrum is calculated with :func:`get_spectrum`. The resolution bandwidth is the
+    frequency spacing of the FFT, :math:`F_s/N`, where :math:`N` is the length of the signal.
     """
     freqs, ZX = get_spectrum(x[:, 0], Fs, Fc)
     yMin = -70
@@ -95,36 +84,48 @@ def OSA(x, Fs, Fc=193.1e12):
 def get_spectrum(
     x, Fs, Fc, xunits="m", yunits="dBm", window=mlab.window_none, sides="twosided"
 ):
-    """
-    Calculates the optical spectrum of the signal.
+    r"""
+    Calculate the optical spectrum of the signal.
 
     Parameters
     ----------
     x : np.array
-        Signal
+        Signal of a single polarization.
     Fs : scalar
-        Sampling frequency in Hz.
-    Fc : scalar, optional
-        Central optical frequency. The default is 193.1e12.
+        Sampling frequency [Hz].
+    Fc : scalar
+        Central optical frequency [Hz].
     xunits : str, optional
-        Units for the frequency axis: 'm' for wavelength in meters or 'Hz' for
-        frequency in Hz. The default is 'm'.
+        Units of the frequency axis: 'm' for wavelength in meters or 'Hz' for frequency in
+        Hz. The default is 'm'.
     yunits : str, optional
-        Units for the power spectral density: 'dBm' or linear. The default is 'dBm'.
+        Units of the spectrum: 'dBm', or any other value for a linear scale [W]. The
+        default is 'dBm'.
     window : callable, optional
         Windowing function applied before computing the spectrum.
         The default is mlab.window_none.
     sides : str, optional
-        Specifies which sides of the spectrum to return: 'twosided' or
-        'onesided'. The default is 'twosided'.
+        Specifies which sides of the spectrum to return: 'twosided' or 'onesided'. The
+        default is 'twosided'.
 
     Returns
     -------
+    frequency : np.array
+        Optical frequency [Hz] or wavelength [m] of each spectral component.
     spectrum : np.array
-        Signal's FFT
-    frequency: np.array
-        Frequency array @ Fc.
+        Power of each spectral component [dBm] or [W].
 
+    Notes
+    -----
+    The spectrum is the squared magnitude of the discrete Fourier transform of the
+    :math:`N` samples of the signal, multiplied by the window :math:`w[n]`,
+
+    .. math::
+        S[k] = \left|\frac{\sum_{n=0}^{N-1} w[n]\,x[n]\,e^{-j2\pi kn/N}}
+        {\sum_{n=0}^{N-1} w[n]}\right|^2, \qquad f_k = F_c + \frac{kF_s}{N}, \tag{1}
+
+    such that, without windowing, the sum of the linear spectrum is equal to the average
+    power of the signal. The wavelength axis is :math:`\lambda_k = c/f_k`.
     """
     spectrum, frequency = mlab.magnitude_spectrum(x, Fs=Fs, window=window, sides=sides)
     frequency = c / (frequency + Fc) if (xunits == "m") else frequency + Fc
@@ -136,22 +137,46 @@ def get_spectrum(
 
 
 def gilesSpectrum(z, P, properties):
-    """
-    Routine used to solve the EDFA rate and propagation equations, considering the spectral Giles algorithm.
+    r"""
+    Calculate the power derivatives along the EDF with the spectral Giles model.
 
     Parameters
     ----------
+    z : scalar
+        Position along the erbium-doped fiber [m].
     P : np.array
-        Signal power (signal + pump + ASE).
-    z : scalar (float)
-        Position - erbium doped fiber [0 - edf length].
-    properties : object with constants and edfa parameters.
+        Power of each optical beam (signal, pump and ASE) [W].
+    properties : optic.utils.parameters object
+        Parameters of the EDFA, including the direction of propagation of the beams (uk),
+        the ASE flags (ASE) and the constants calculated by :func:`updtCnst`.
 
     Returns
     -------
-    Eo : np.array
-        Increment of the amplified optical signal.
+    np.array
+        Derivative :math:`dP_k/dz` of the power of each beam [W/m].
 
+    Notes
+    -----
+    Along the erbium-doped fiber (EDF), the power :math:`P_k(z)` of each optical beam
+    :math:`k` (signal, pump or ASE), of frequency :math:`\nu_k`, evolves as [1]
+
+    .. math::
+        \frac{dP_k}{dz} = u_k\left[(\alpha_k + g_k^*)\frac{\bar{n}_2}{\bar{n}_t}P_k
+        + g_k^*\frac{\bar{n}_2}{\bar{n}_t}h\nu_k\Delta\nu
+        - (\alpha_k + l_k)P_k\right], \tag{1}
+
+    where :math:`u_k = \pm 1` indicates the direction of propagation (forward or
+    backward), :math:`\alpha_k` and :math:`g_k^*` are the absorption and gain (Giles)
+    coefficients [1/m], :math:`l_k` is the background loss of the fiber [1/m] and
+    :math:`\bar{n}_2/\bar{n}_t` is the fraction of ions in the metastable level (see
+    :func:`getN2Pop`). The second term, which is only present in the ASE beams, is the
+    spontaneous emission in the bandwidth :math:`\Delta\nu` and in one polarization mode.
+
+    This function has the format required by :func:`scipy.integrate.solve_ivp`.
+
+    References
+    ----------
+    [1] C. R. Giles e E. Desurvire, “Modeling erbium-doped fiber amplifiers”, Journal of Lightwave Technology, vol. 9, nº 2, p. 271–283, fev. 1991, doi: 10.1109/50.65886.
     """
     n2_norm = getN2Pop(P, properties)
     xi_k = n2_norm * properties.const3 - properties.const4
@@ -160,23 +185,47 @@ def gilesSpectrum(z, P, properties):
 
 
 def gilesSpatial(z, P, properties, param_edf):
-    """
-    Routine used to solve the EDFA rate and propagation equations, considering the spatial Giles algorithm.
+    r"""
+    Calculate the power derivatives along the EDF with the spatial Giles model.
 
     Parameters
     ----------
+    z : scalar
+        Position along the erbium-doped fiber [m].
     P : np.array
-        Signal power (signal + pump + ASE).
-    z : scalar (float)
-        Position - erbium doped fiber [0 - edf length].
-    properties : object with constants and edfa parameters.
-    param_edf  : object with constants and edf parameters.
+        Power of each optical beam (signal, pump and ASE) [W].
+    properties : optic.utils.parameters object
+        Parameters of the EDFA, including the direction of propagation of the beams (uk),
+        the ASE flags (ASE), the absorption and gain coefficients (absCoef, gainCoef) and
+        the overlap factors (gamma).
+    param_edf : optic.utils.parameters object
+        Parameters of the EDF, as returned by :func:`edfParams`.
 
     Returns
     -------
-    Eo : np.array
-        Increment of the amplified optical signal.
+    np.array
+        Derivative :math:`dP_k/dz` of the power of each beam [W/m].
 
+    Notes
+    -----
+    In contrast to :func:`gilesSpectrum`, the dependence of the population inversion on the
+    radial position in the fiber is taken into account,
+
+    .. math::
+        \frac{dP_k}{dz} = u_k\left[\frac{\alpha_k + g_k^*}{\Gamma_k}\eta_kP_k
+        + \frac{g_k^*}{\Gamma_k}\eta_k h\nu_k\Delta\nu
+        - (\alpha_k + l_k)P_k\right], \tag{1}
+
+    where :math:`\eta_k` is the overlap integral between the intensity profile of the
+    beam and the ions in the metastable level (see :func:`getOverlapInt`),
+    :math:`\Gamma_k` is the overlap factor between the beam and the doped region, and the
+    other symbols are defined in :func:`gilesSpectrum`. If the inversion does not depend on
+    the radial position, :math:`\eta_k = \Gamma_k\bar{n}_2/\bar{n}_t` and both models are
+    equivalent.
+
+    References
+    ----------
+    [1] C. R. Giles e E. Desurvire, “Modeling erbium-doped fiber amplifiers”, Journal of Lightwave Technology, vol. 9, nº 2, p. 271–283, fev. 1991, doi: 10.1109/50.65886.
     """
     n2_norm = getN2Pop(P, properties)
     intOL = getOverlapInt(n2_norm, properties, param_edf)
@@ -194,20 +243,53 @@ def gilesSpatial(z, P, properties, param_edf):
 
 
 def getN2Pop(P, properties):
-    """
-    Determines the number of carriers at the metastable level, considering the spectral and spatial Giles algorithm.
+    r"""
+    Calculate the fraction of erbium ions in the metastable level.
 
     Parameters
     ----------
     P : np.array
-        Signal power (signal + pump + ASE).
-    properties : object with constants and edfa parameters.
+        Power of each optical beam (signal, pump and ASE) [W].
+    properties : optic.utils.parameters object
+        Parameters of the EDFA, including the algorithm (algo) and the constants that it
+        requires.
 
     Returns
     -------
-    norm2 : np.array
-        Number of carriers at the metastable level.
+    np.array
+        Fraction of the ions in the metastable level: a scalar for 'Giles_spectrum', or an
+        array with the value at each radial position for 'Giles_spatial'.
 
+    Notes
+    -----
+    The erbium ions are modeled as a two-level system. In the steady state, the balance
+    between absorption, stimulated emission and spontaneous emission results in the
+    fraction of ions in the metastable level [1]
+
+    .. math::
+        \frac{\bar{n}_2}{\bar{n}_t} = \frac{\sum_k \dfrac{P_k\alpha_k}{h\nu_k\zeta}}
+        {1 + \sum_k \dfrac{P_k(\alpha_k + g_k^*)}{h\nu_k\zeta}}, \qquad
+        \zeta = \frac{\pi b^2\rho}{\tau}, \tag{1}
+
+    where the sums include all the beams, :math:`\alpha_k` and :math:`g_k^*` are the
+    absorption and gain coefficients, :math:`\zeta` is the saturation parameter,
+    :math:`b` is the radius of the doped region, :math:`\rho` is the ion density and
+    :math:`\tau` is the lifetime of the metastable level. This is the expression used by
+    the spectral algorithm.
+
+    The spatial algorithm calculates the fraction at each radial position :math:`r`,
+
+    .. math::
+        \frac{n_2(r)}{n_t} = \frac{\sum_k \dfrac{\tau\sigma_{a,k}}{h\nu_k}P_k\,i_k(r)}
+        {1 + \sum_k \dfrac{\tau(\sigma_{a,k} + \sigma_{e,k})}{h\nu_k}P_k\,i_k(r)}, \tag{2}
+
+    where :math:`\sigma_{a,k}` and :math:`\sigma_{e,k}` are the absorption and emission
+    cross-sections, and :math:`i_k(r)` is the normalized intensity profile of the mode
+    [1/m²].
+
+    References
+    ----------
+    [1] C. R. Giles e E. Desurvire, “Modeling erbium-doped fiber amplifiers”, Journal of Lightwave Technology, vol. 9, nº 2, p. 271–283, fev. 1991, doi: 10.1109/50.65886.
     """
     if properties.algo == "Giles_spectrum":
         n2_normT1 = np.dot(P, properties.const1)
@@ -226,23 +308,38 @@ def getN2Pop(P, properties):
 
 
 def getOverlapInt(n2_norm, properties, param_edf):
-    """
-    Determines the overlap integral between the field envelope and the doping profile.
+    r"""
+    Calculate the overlap integral between the optical modes and the excited ions.
 
     Parameters
     ----------
     n2_norm : np.array
-        Number of carriers at the metastable level.
-    properties : object
-        With constants and edfa parameters.
-    param_edf  : object
-        With edf parameters.
+        Fraction of the ions in the metastable level at each radial position.
+    properties : optic.utils.parameters object
+        Parameters of the EDFA, including the intensity profiles of the modes (i_k).
+    param_edf : optic.utils.parameters object
+        Parameters of the EDF, including the radial grid (r, dr).
 
     Returns
     -------
-    overlapIntegral : np.array
-        Overlap integral between the field envelope and the doping profile.
+    np.array
+        Overlap integral of each beam.
 
+    Notes
+    -----
+    The overlap integral of the :math:`k`-th beam is
+
+    .. math::
+        \eta_k = 2\pi\int_0^a \frac{n_2(r)}{n_t}\,i_k(r)\,r\,dr, \tag{1}
+
+    where :math:`i_k(r)` is the normalized intensity profile of the mode, :math:`n_2(r)/n_t`
+    is the fraction of ions in the metastable level (see :func:`getN2Pop`) and :math:`a` is
+    the core radius. Therefore, the ions are assumed to be uniformly distributed over the
+    whole core.
+
+    References
+    ----------
+    [1] C. R. Giles e E. Desurvire, “Modeling erbium-doped fiber amplifiers”, Journal of Lightwave Technology, vol. 9, nº 2, p. 271–283, fev. 1991, doi: 10.1109/50.65886.
     """
     dopPrf = (
         np.tile(2 * np.pi * param_edf.r * n2_norm, (np.shape(properties.i_k)[1], 1))
@@ -252,14 +349,13 @@ def getOverlapInt(n2_norm, properties, param_edf):
 
 
 def get_mode_radius(model, radius, V, v, u):
-    """
-    Determine the mode radius of the fiber for a given mode-field model.
+    r"""
+    Calculate the mode radius of the fiber for a given mode-field model.
 
     Parameters
     ----------
     model : str
-        Mode-field model: 'Bessel', 'Marcuse', 'Whitley', 'Desurvire' or
-        'Myslinski'.
+        Mode-field model: 'Bessel', 'Marcuse', 'Whitley', 'Desurvire' or 'Myslinski'.
     radius : scalar
         Fiber core radius [m].
     V : np.array
@@ -271,12 +367,44 @@ def get_mode_radius(model, radius, V, v, u):
 
     Returns
     -------
-    w_gauss : np.array
+    np.array
         Mode radius of the Gaussian-approximated field [m].
 
     Notes
     -----
+    The intensity of the fundamental mode is approximated by a Gaussian function,
+    :math:`i(r) \propto \exp(-2r^2/w^2)`. The mode radius :math:`w` is given by polynomials of
+    the normalized frequency, fitted to the exact solution,
+
+    .. math::
+        \frac{w}{a} = c_0 + \frac{c_1}{V^{1.5}} + \frac{c_2}{V^6}, \tag{1}
+
+    where :math:`a` is the core radius and the coefficients of each model are
+
+    - 'Marcuse' [1]: :math:`c_0 = 0.650`, :math:`c_1 = 1.619`, :math:`c_2 = 2.879`.
+    - 'Whitley' [2]: :math:`c_0 = 0.616`, :math:`c_1 = 1.660`, :math:`c_2 = 0.987`.
+    - 'Desurvire' [3]: :math:`c_0 = 0.759`, :math:`c_1 = 1.289`, :math:`c_2 = 1.041`.
+    - 'Myslinski' [4]: :math:`c_0 = 0.761`, :math:`c_1 = 1.237`, :math:`c_2 = 1.429`.
+
+    The model 'Bessel' uses the solution of the step-index fiber,
+
+    .. math::
+        \frac{w}{a} = \frac{V}{u}\frac{K_1(v)}{K_0(v)}J_0(u), \tag{2}
+
+    where :math:`J_n` and :math:`K_n` are the Bessel functions of the first kind and the
+    modified Bessel functions of the second kind.
+
     If model is not one of the supported models, an error is logged and None is returned.
+
+    References
+    ----------
+    [1] D. Marcuse, “Loss Analysis of Single-Mode Fiber Splices”, Bell System Technical Journal, vol. 56, nº 5, p. 703–718, 1977, doi: 10.1002/j.1538-7305.1977.tb00534.x.
+
+    [2] T. J. Whitley e R. Wyatt, “Alternative Gaussian spot size polynomial for use with doped fiber amplifiers”, IEEE Photonics Technology Letters, vol. 5, nº 11, p. 1325–1327, nov. 1993, doi: 10.1109/68.250058.
+
+    [3] E. Desurvire, Erbium-Doped Fiber Amplifiers: Principles and Applications. Wiley, 1994.
+
+    [4] P. Myslinski e J. Chrostowski, “Gaussian-mode radius polynomials for modeling doped fiber amplifiers and lasers”, Microwave and Optical Technology Letters, vol. 11, nº 2, p. 61–64, fev. 1996.
     """
     if model == "Bessel":
         w_gauss = radius * V / u * kv(1, v) / kv(0, v) * jv(0, u)
@@ -297,19 +425,34 @@ def get_mode_radius(model, radius, V, v, u):
 
 
 def updtCnst(param):
-    """
-    Update the constants used by the EDFA rate and propagation equations.
+    r"""
+    Update the constants of the spectral Giles model.
 
     Parameters
     ----------
-    param : core.parameters
-        EDFA parameters, including the fields b, rho, tal, absCoef, gainCoef,
+    param : optic.utils.parameters object
+        Parameters of the EDFA, including the attributes b, rho, tal, absCoef, gainCoef,
         freq, lossS and noiseBand.
 
     Returns
     -------
-    param : core.parameters
-        The same object with the fields const1 to const5 updated.
+    param : optic.utils.parameters object
+        The same object with the attributes const1 to const5 updated.
+
+    Notes
+    -----
+    The factors of the equations of :func:`getN2Pop` and :func:`gilesSpectrum` that do not
+    depend on the powers are calculated only once,
+
+    .. math::
+        c_1 = \frac{\alpha_k}{h\nu_k\zeta}, \quad
+        c_2 = \frac{\alpha_k + g_k^*}{h\nu_k\zeta}, \quad
+        c_3 = \alpha_k + g_k^*, \quad
+        c_4 = \alpha_k + l_k, \quad
+        c_5 = g_k^*h\nu_k\Delta\nu, \tag{1}
+
+    where :math:`\zeta = \pi b^2\rho/\tau` is the saturation parameter. The other symbols are
+    defined in :func:`gilesSpectrum` and :func:`getN2Pop`.
     """
     xi = np.pi * param.b**2 * param.rho / param.tal
     param.const1 = (1 / (Planck * xi)) * (param.absCoef / param.freq)
@@ -320,31 +463,70 @@ def updtCnst(param):
     return param
 
 
-# Calculates gamma, field profile (ik), absorption and emission cross-section (or
-# absorption and gain coeficients)
 def edfParams(param_edfa):
-    """
-    Calculate the EDF mode profile and the absorption and gain parameters.
+    r"""
+    Calculate the mode profile and the absorption and gain parameters of the EDF.
 
     Parameters
     ----------
-    param_edfa : core.parameters
-        EDFA parameters, including the Giles parameter file (file, fileunit),
-        fiber geometry (a, b, na, rho, longSteps), mode model (gmtc) and
-        algorithm (algo).
+    param_edfa : optic.utils.parameters object
+        Parameters of the EDFA (see :func:`edfaArgs`), including the Giles parameter file
+        (file, fileunit), the geometry of the fiber (a, b, na, rho, longSteps), the mode
+        model (gmtc) and the algorithm (algo).
 
     Returns
     -------
-    param_edf : core.parameters
-        EDF parameters: wavelengths (lbFl), radial grid (dr, r), overlap factor
-        (gamma), field profile (i_k, for 'Giles_spatial'), absorption and
-        emission cross-sections (absCross, emiCross) and absorption and gain
-        coefficients (absCoef, gainCoef).
+    param_edf : optic.utils.parameters object
+        Parameters of the EDF, with the attributes:
+
+        - param_edf.lbFl : wavelengths of the parameter file [m].
+        - param_edf.r, param_edf.dr : radial grid and its step [m].
+        - param_edf.absCoef, param_edf.gainCoef : absorption and gain coefficients [1/m].
+        - param_edf.absCross, param_edf.emiCross : absorption and emission cross-sections [m²].
+        - param_edf.gamma : overlap factor (only for algo = 'Giles_spatial').
+        - param_edf.i_k : intensity profile of the mode [1/m²] (only for algo = 'Giles_spatial').
 
     Notes
     -----
-    If param_edfa.fileunit is not 'nm', 'm', 'Hz' or 'THz', or if param_edfa.gmtc is not
-    a supported mode model, an error is logged and None is returned.
+    The columns of the Giles parameter file are the wavelength (or frequency), the
+    absorption and the gain. The last two may be given either as coefficients [dB/m] or as
+    cross-sections [m²]. They are related by
+
+    .. math::
+        \alpha_k = \sigma_{a,k}\,\rho\,\Gamma_k, \qquad
+        g_k^* = \sigma_{e,k}\,\rho\,\Gamma_k, \tag{1}
+
+    where :math:`\rho` is the ion density and :math:`\Gamma_k` is the overlap factor between
+    the mode and the doped region of radius :math:`b`. The fundamental mode of the fiber,
+    with core radius :math:`a` and numerical aperture :math:`NA`, is characterized by
+
+    .. math::
+        V = \frac{2\pi a}{\lambda}NA, \qquad
+        u \approx \frac{(1 + \sqrt{2})V}{1 + (4 + V^4)^{1/4}}, \qquad
+        v = \sqrt{V^2 - u^2}. \tag{2}
+
+    If ``gmtc = 'LP01'``, the intensity profile in the core and the overlap factor are
+
+    .. math::
+        i_k(r) = \frac{1}{\pi}\left[\frac{v}{aV}\frac{J_0(ur/a)}{J_1(u)}\right]^2, \qquad
+        \Gamma_k = \left[\frac{vb}{aVJ_1(u)}\right]^2
+        \left[J_0^2(ub/a) + J_1^2(ub/a)\right]. \tag{3}
+
+    For the other models, the mode is approximated by a Gaussian function with the radius
+    :math:`w` calculated by :func:`get_mode_radius`,
+
+    .. math::
+        i_k(r) = \frac{2}{\pi w^2}e^{-2r^2/w^2}, \qquad
+        \Gamma_k = 1 - e^{-2b^2/w^2}. \tag{4}
+
+    If param_edfa.fileunit is not 'nm', 'm', 'Hz' or 'THz', or if param_edfa.gmtc is not a
+    supported mode model, an error is logged and None is returned.
+
+    References
+    ----------
+    [1] C. R. Giles e E. Desurvire, “Modeling erbium-doped fiber amplifiers”, Journal of Lightwave Technology, vol. 9, nº 2, p. 271–283, fev. 1991, doi: 10.1109/50.65886.
+
+    [2] D. Gloge, “Weakly Guiding Fibers”, Applied Optics, vol. 10, nº 10, p. 2252–2258, 1971, doi: 10.1364/AO.10.002252.
     """
     # Create EDF struct
     param_edf = parameters()
@@ -365,7 +547,7 @@ def edfParams(param_edfa):
     # Sort by wavelength, as required by the interpolations in edfaSM
     order = np.argsort(param_edf.lbFl)
     param_edf.lbFl, fileT = param_edf.lbFl[order], fileT[order, :]
-    # Logitudinal step
+    # Radial step
     param_edf.dr = param_edfa.a / param_edfa.longSteps
     param_edf.r = np.arange(0, param_edfa.a, param_edf.dr)
     # Define field profile
@@ -403,10 +585,10 @@ def edfParams(param_edfa):
             i_k = lambda r: 2 / (np.pi * w_gauss**2) * np.exp(-2 * (r / w_gauss) ** 2)
             param_edf.i_k = [i_k(x) for x in param_edf.r]
     # absorption and emission cross-section (or
-    # absorption and gain coeficients) calculation
+    # absorption and gain coefficients) calculation
     if np.sum(fileT[:, 1]) > 1:
         logg.info(
-            "\nEDF absorption and gain coeficients. Calculating absorption and emission cross-section ..."
+            "\nEDF absorption and gain coefficients. Calculating absorption and emission cross-section ..."
         )
         param_edf.absCoef = 0.1 * np.log(10) * fileT[:, 1]
         param_edf.gainCoef = 0.1 * np.log(10) * fileT[:, 2]
@@ -415,7 +597,7 @@ def edfParams(param_edfa):
         param_edf.emiCross = param_edf.gainCoef / param_edfa.rho / gamma
     else:
         logg.info(
-            "\nEDF absorption and emission cross-section. Calculating absorption and gain coeficients ..."
+            "\nEDF absorption and emission cross-section. Calculating absorption and gain coefficients ..."
         )
         param_edf.absCross = fileT[:, 1]
         param_edf.emiCross = fileT[:, 2]
@@ -427,23 +609,47 @@ def edfParams(param_edfa):
 
 def edfaArgs(param_edfa):
     """
-    Set default values and validate the arguments of the EDFA state model.
+    Set the default values and validate the parameters of the EDFA model.
 
     Parameters
     ----------
-    param_edfa : core.parameters
-        EDFA parameters. Missing fields receive default values (control type,
-        PID gains, EDF geometry, pumps and solver tolerances).
+    param_edfa : optic.utils.parameters object
+        Parameters of the EDFA. The missing attributes are added in place:
+
+        - param_edfa.type : control mode, i.e. automatic gain control ('AGC'), automatic power control ('APC') or 'none' [default: 'AGC']
+        - param_edfa.value : target gain [dB] for 'AGC' or target output power [dBm] for 'APC' [default: 20]
+        - param_edfa.kp : proportional gain of the PID controller [default: 1e-2]
+        - param_edfa.ki : integral gain of the PID controller [default: 1e-2]
+        - param_edfa.kd : derivative gain of the PID controller [default: 5e-2]
+        - param_edfa.file : path of the Giles parameter file, which is mandatory [default: '']
+        - param_edfa.fileunit : unit of the first column of the file ['nm', 'm', 'Hz', 'THz'][default: 'nm']
+        - param_edfa.a : core radius [m][default: 1.56e-6 m]
+        - param_edfa.b : radius of the doped region [m][default: 1.56e-6 m]
+        - param_edfa.rho : erbium ion density [1/m³][default: 0.955e25 1/m³]
+        - param_edfa.na : numerical aperture of the fiber [default: 0.22]
+        - param_edfa.gmtc : mode-field model ['LP01', 'Marcuse', 'Whitley', 'Desurvire', 'Myslinski', 'Bessel'][default: 'LP01']
+        - param_edfa.algo : algorithm ['Giles_spectrum', 'Giles_spatial'][default: 'Giles_spectrum']
+        - param_edfa.lngth : length of the erbium-doped fiber [m][default: 8 m]
+        - param_edfa.tal : lifetime of the metastable level [s][default: 10e-3 s]
+        - param_edfa.lossS : background loss of the fiber [1/m][default: 2.08e-4 1/m]
+        - param_edfa.lossP : background loss at the pump wavelength [1/m], currently not used by the model [default: 2.08e-4 1/m]
+        - param_edfa.forPump : forward pumps, given by a dictionary with the powers 'pump_signal' [W] and the wavelengths 'pump_lambda' [m][default: 100 mW at 980 nm]
+        - param_edfa.bckPump : backward pumps, in the same format [default: 100 mW at 980 nm]
+        - param_edfa.longSteps : number of steps of the radial grid [default: 100]
+        - param_edfa.tol : tolerance of the convergence of the pump powers [default: 0.02]
+        - param_edfa.tolCtrl : tolerance of the gain or power control [dB][default: 0.5 dB]
+        - param_edfa.noiseBand : frequency resolution of the ASE noise [Hz][default: 125e9 Hz]
 
     Returns
     -------
-    param_edfa : core.parameters
-        The same object with all fields defined.
+    param_edfa : optic.utils.parameters object
+        The same object with all the attributes defined.
 
     Notes
     -----
-    If the control type or the algorithm is invalid, or if the Giles parameter file
-    does not exist, an error is logged and None is returned.
+    If the control mode or the algorithm is invalid, or if the Giles parameter file does not
+    exist, an error is logged and None is returned. The algorithms 'Saleh', 'Jopson' and
+    'Inhomogeneous' are recognized, but are not implemented yet.
     """
     # gain or power control parameters
     param_edfa.type = getattr(param_edfa, "type", "AGC")
@@ -466,7 +672,7 @@ def edfaArgs(param_edfa):
     param_edfa.tal = getattr(param_edfa, "tal", 10e-3)
     param_edfa.lossS = getattr(param_edfa, "lossS", 2.08 * 0.0001 * np.log10(10))
     param_edfa.lossP = getattr(param_edfa, "lossP", 2.08 * 0.0001 * np.log10(10))
-    # pump paramters
+    # pump parameters
     param_edfa.forPump = getattr(
         param_edfa,
         "forPump",
@@ -509,8 +715,8 @@ def edfaArgs(param_edfa):
 
 
 def edfaSM(Ei, Fs, Fc, param_edfa):
-    """
-    Advanced EDFA model based on the solution of the rate and propagation equations.
+    r"""
+    EDFA model based on the solution of the rate and propagation equations.
 
     Parameters
     ----------
@@ -520,8 +726,8 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
         Sampling frequency [Hz].
     Fc : scalar
         Central optical frequency [Hz].
-    param_edfa : core.parameters
-        EDFA parameters (see :func:`edfaArgs` for the fields and defaults).
+    param_edfa : optic.utils.parameters object
+        Parameters of the EDFA (see :func:`edfaArgs` for the attributes and defaults).
 
     Returns
     -------
@@ -532,7 +738,55 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
     PpumpB : np.array
         Backward pump power at the input and output of the EDF [W].
     noisef : np.array
-        Forward ASE noise amplitude added to the signal.
+        Square root of the average power of the forward ASE noise at each frequency of the
+        signal spectrum.
+
+    Notes
+    -----
+    The signal is represented by the power of each component of its spectrum, which are
+    handled as independent beams, together with the pumps and with the ASE noise in both
+    directions, sampled with the resolution ``noiseBand``. The power of each beam evolves
+    along the fiber according to the equations of the Giles model (see
+    :func:`gilesSpectrum` and :func:`gilesSpatial`),
+
+    .. math::
+        \frac{dP_k}{dz} = u_k\left[(\alpha_k + g_k^*)\frac{\bar{n}_2}{\bar{n}_t}P_k
+        + g_k^*\frac{\bar{n}_2}{\bar{n}_t}h\nu_k\Delta\nu
+        - (\alpha_k + l_k)P_k\right], \tag{1}
+
+    where :math:`\bar{n}_2/\bar{n}_t` depends on the power of all the beams (see
+    :func:`getN2Pop`). As the boundary conditions of the forward and backward beams are
+    defined at opposite ends of the fiber, Eq. (1) is integrated successively in both
+    directions, restoring the known powers at each end, until the relative error of the
+    pump powers is below ``tol``.
+
+    If ``type`` is 'AGC' or 'APC', the forward pump power is adjusted by a PID controller,
+    and the whole solution is repeated until the error of the gain (or of the output
+    power) is below ``tolCtrl``,
+
+    .. math::
+        G_{dB} = 10\log_{10}\frac{P_{out}}{P_{in}}, \tag{2}
+
+    where :math:`P_{out}` includes the signal and the forward ASE noise.
+
+    At the output, the amplitude of each component of the spectrum is updated, its phase is
+    preserved, and the forward ASE noise is added as a circularly-symmetric Gaussian noise
+    with the calculated spectrum,
+
+    .. math::
+        \tilde{E}_{out}(f) = \sqrt{P_{out}(f)}\,e^{j\angle\tilde{E}_{in}(f)}
+        + \sqrt{P_{ASE}(f)}\,\frac{n_I + jn_Q}{\sqrt{2}}, \qquad
+        n_I, n_Q \sim \mathcal{N}(0, 1). \tag{3}
+
+    The model describes the steady state of the amplifier, i.e. the response of the ions is
+    much slower than the signal. If the parameters are invalid, an error is logged and None
+    is returned.
+
+    References
+    ----------
+    [1] C. R. Giles e E. Desurvire, “Modeling erbium-doped fiber amplifiers”, Journal of Lightwave Technology, vol. 9, nº 2, p. 271–283, fev. 1991, doi: 10.1109/50.65886.
+
+    [2] E. Desurvire, Erbium-Doped Fiber Amplifiers: Principles and Applications. Wiley, 1994.
     """
     ## Verify arguments
     param_edfa = edfaArgs(param_edfa)
@@ -549,19 +803,19 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
     pumpPmpBck = param_edfa.bckPump["pump_signal"]
     if len(freqPmpFor) != len(pumpPmpFor):
         logg.error(
-            "edfaSM.forPump invalid argument - number of signals (freq and pump) must be igual."
+            "edfaSM.forPump invalid argument - number of signals (freq and pump) must be equal."
         )
         return None
     if len(freqPmpBck) != len(pumpPmpBck):
         logg.error(
-            "edfaSM.bckPump invalid argument - number of signals (freq and pump) must be igual."
+            "edfaSM.bckPump invalid argument - number of signals (freq and pump) must be equal."
         )
         return None
     lenPmpFor = np.size(freqPmpFor)
     lenPmpBck = np.size(freqPmpBck)
 
     ## Load Giles file
-    # Get EDF cross-sections and coeficients parameters from giles parameters file.
+    # Get EDF cross-sections and coefficients parameters from giles parameters file.
     # absCross, emiCross, absCoef, gainCoef = edfParams(param_edfa, lbFl, fileT)
     param_edf = edfParams(param_edfa)
     if param_edf is None:
@@ -610,7 +864,7 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
     idxPPB = np.arange(idxPPF[-1] + 1, idxPPF[-1] + lenPmpBck + 1)
     idxPAB = np.arange(idxPPB[-1] + 1, idxPPB[-1] + lenASE * isy + 1)
 
-    ## Create variables used in edo solution method
+    ## Create variables used in the ODE solution method
     if param_edfa.algo == "Giles_spatial":
         # SIGNALX + SIGNALY + FASEX + FASEY + FORPUMP
         param_edfa.absCross = np.interp(
@@ -631,12 +885,12 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
         emiCrossAdd = np.interp(c / freqAdd, param_edf.lbFl, param_edf.emiCross)
         gammaAdd = np.interp(c / freqAdd, param_edf.lbFl, param_edf.gamma)
         i_kAdd = fieldProfile(np.clip(c / freqAdd, lbMin, lbMax))
-        # Eval string
+        # String to be evaluated
         evalStr = "solve_ivp(gilesSpatial, zSpan, pInit, method='DOP853', rtol = 5e-4, atol = 5e-7, args=(param_edfa,param_edf))"
     elif param_edfa.algo == "Giles_spectrum":
         # Update some constants used in rate and propagation equations
         param_edfa = updtCnst(param_edfa)
-        # Eval string
+        # String to be evaluated
         evalStr = "solve_ivp(gilesSpectrum, zSpan, pInit, method='DOP853', rtol = 5e-4, atol = 5e-7, args=(param_edfa,))"
 
     # Signal power vector and EDF length vector
@@ -671,7 +925,7 @@ def edfaSM(Ei, Fs, Fc, param_edfa):
         param_edfa.gamma = np.concatenate([param_edfa.gamma, gammaAdd])
         param_edfa.i_k = np.concatenate([param_edfa.i_k, i_kAdd], axis=1)
     elif param_edfa.algo == "Giles_spectrum":
-        # Update somes constants used in rate and propagation equations
+        # Update some constants used in rate and propagation equations
         param_edfa = updtCnst(param_edfa)
 
     # update pInit signal with Pout SIGNAL + FASE + FORPUMP values

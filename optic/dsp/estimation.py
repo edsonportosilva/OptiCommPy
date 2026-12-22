@@ -24,12 +24,48 @@ from optic.dsp.core import compensateIQSkew
 
 
 def _zToIQParams(g, φ):
-    """Convert g = (1+ε)/(1-ε) and φ into the iqMixing convention (dB, rad)."""
+    r"""
+    Convert the parameters of the widely-linear model to the convention of iqMixing.
+
+    Parameters
+    ----------
+    g : float
+        Gain imbalance, :math:`g = (1 + \epsilon)/(1 - \epsilon)`.
+    φ : float
+        Phase imbalance [rad].
+
+    Returns
+    -------
+    ampImb : float
+        Amplitude imbalance, :math:`20\log_{10}(1 + \epsilon)` [dB].
+    phaseImb : float
+        Phase imbalance wrapped to :math:`(-\pi, \pi]` [rad].
+    """
     ε = (g - 1) / (g + 1)
     return 20 * np.log10(1 + ε), np.angle(np.exp(1j * φ))
 
 
 def _printIQParams(title, ampImb, phaseImb, timeSkew, Rs):
+    """
+    Print the estimated IQ impairments of each mode.
+
+    Parameters
+    ----------
+    title : str
+        Title of the results.
+    ampImb : np.array
+        Amplitude imbalance of each mode [dB].
+    phaseImb : np.array
+        Phase imbalance of each mode [rad].
+    timeSkew : np.array
+        IQ time skew of each mode [s].
+    Rs : float
+        Symbol rate [baud].
+
+    Returns
+    -------
+    None
+    """
     print(title)
     for N in range(len(ampImb)):
         print(
@@ -41,7 +77,21 @@ def _printIQParams(title, ampImb, phaseImb, timeSkew, Rs):
 
 
 def _iqCovariance(x):
-    """Mean vector and covariance matrix of the I and Q components of x (1D)."""
+    """
+    Calculate the mean and the covariance matrix of the I and Q components of a signal.
+
+    Parameters
+    ----------
+    x : np.array
+        Complex signal of a single mode.
+
+    Returns
+    -------
+    center : np.array
+        Mean values of the I and Q components.
+    cov : np.array
+        Covariance matrix of the I and Q components, of shape (2, 2).
+    """
     iq = np.stack((x.real, x.imag)).astype(np.float64)
     center = np.mean(iq, axis=1)
     iq -= center[:, None]
@@ -49,13 +99,34 @@ def _iqCovariance(x):
 
 
 def _iqEllipseFit(x):
-    """
-    Least-squares fit of an ellipse to the samples of x (1D) in the IQ plane.
+    r"""
+    Fit an ellipse to the samples of a signal in the IQ plane by least squares.
 
-    Returns the center of the ellipse and a matrix proportional to the covariance of
-    the I and Q components of a signal uniformly distributed over it, i.e. the matrix R
-    in (v - center)^T R^-1 (v - center) = constant, with v = [I, Q]^T. If the samples do
-    not describe an ellipse, the entries of the matrix are NaN.
+    Parameters
+    ----------
+    x : np.array
+        Complex signal of a single mode.
+
+    Returns
+    -------
+    center : np.array
+        Center of the ellipse in the IQ plane.
+    R : np.array
+        Matrix of shape (2, 2) proportional to the covariance of the I and Q components of a
+        signal uniformly distributed over the ellipse. If the samples do not describe an
+        ellipse, its entries are NaN.
+
+    Notes
+    -----
+    The points of the ellipse, :math:`\mathbf{v} = [I, Q]^T`, satisfy
+
+    .. math::
+        (\mathbf{v} - \mathbf{v}_0)^T R^{-1} (\mathbf{v} - \mathbf{v}_0) = \mathrm{constant}, \tag{1}
+
+    where :math:`\mathbf{v}_0` is the center. The coefficients of the conic
+    :math:`au^2 + buv + cv^2 + du + ev = 1`, where :math:`u` and :math:`v` are the normalized I
+    and Q components, are obtained by linear least squares. If the samples are over a line,
+    the mean and the covariance of the samples are returned instead.
     """
     # normalize the samples to improve the conditioning of the problem
     center, cov = _iqCovariance(x)
@@ -335,6 +406,12 @@ def estimateIQImbalanceBlind(sigIn, param=None):
     and local oscillator (a few hundred MHz to 1 GHz suffice). Even then, the skew is
     less accurate than with :func:`estimateIQImbalanceWL`, which also exploits the
     constellation. Use this function mainly as an equalizer-free cross-check.
+
+    References
+    ----------
+    [1] B. Picinbono e P. Chevalier, “Widely linear estimation with complex data”, IEEE Transactions on Signal Processing, vol. 43, nº 8, p. 2030–2033, ago. 1995, doi: 10.1109/78.403373.
+
+    [2] E. P. Da Silva e D. Zibar, “Widely Linear Equalization for IQ Imbalance and Skew Compensation in Optical Coherent Receivers”, Journal of Lightwave Technology, vol. 34, nº 15, p. 3577–3586, ago. 2016, doi: 10.1109/JLT.2016.2577716.
     """
     if param is None:
         param = []
@@ -449,8 +526,20 @@ def wlIdentifiabilityIndex(sigIn, param=None):
     transmitted modes are copies of each other up to complex conjugation (e.g.
     :math:`s_y = s_x^*`) and the phase does not rotate, :math:`\mathbf{v}` lives in an
     :math:`N`-dimensional subspace: the widely-linear equalizer is not unique and the
-    receiver IQ impairments cannot be told apart from the transmitted signal. Only the
-    zero-lag covariance is used, which suffices as an indicator.
+    receiver IQ impairments cannot be told apart from the transmitted signal. The index is the ratio
+    between the extreme eigenvalues of this matrix,
+
+    .. math::
+        \rho = \frac{\lambda_{min}\left(\mathbb{E}[\mathbf{v}\mathbf{v}^H]\right)}
+        {\lambda_{max}\left(\mathbb{E}[\mathbf{v}\mathbf{v}^H]\right)}. \tag{1}
+
+    Only the zero-lag covariance is used, which suffices as an indicator.
+
+    References
+    ----------
+    [1] B. Picinbono e P. Chevalier, “Widely linear estimation with complex data”, IEEE Transactions on Signal Processing, vol. 43, nº 8, p. 2030–2033, ago. 1995, doi: 10.1109/78.403373.
+
+    [2] E. P. Da Silva e D. Zibar, “Widely Linear Equalization for IQ Imbalance and Skew Compensation in Optical Coherent Receivers”, Journal of Lightwave Technology, vol. 34, nº 15, p. 3577–3586, ago. 2016, doi: 10.1109/JLT.2016.2577716.
     """
     if param is None:
         param = []
@@ -493,13 +582,57 @@ def wlIdentifiabilityIndex(sigIn, param=None):
 
 
 def _centeredSq(x):
-    """Return x**2 (real x) or |x|**2 (complex x) with the mean removed."""
+    r"""
+    Calculate the squared magnitude of a signal with the mean removed.
+
+    Parameters
+    ----------
+    x : np.array
+        Real or complex signal.
+
+    Returns
+    -------
+    np.array
+        :math:`|x|^2 - \langle|x|^2\rangle`.
+    """
     p = np.abs(x) ** 2
     return p - np.mean(p)
 
 
 def _residualSkew(a, b, e, fMax, Nfft):
-    """Weighted LS slope of the phase of the cross-spectra (b, e) / (a, e), in samples."""
+    r"""
+    Estimate the residual delay between two signals from the phase of their cross-spectra.
+
+    Parameters
+    ----------
+    a : np.array
+        First signal (squared I component).
+    b : np.array
+        Second signal (squared Q component).
+    e : np.array
+        Reference signal, correlated with a and b.
+    fMax : float
+        Maximum frequency used in the estimation [cycles/sample].
+    Nfft : int
+        FFT size.
+
+    Returns
+    -------
+    float
+        Delay of b with respect to a, in samples.
+
+    Notes
+    -----
+    The phase of the ratio between the cross-spectra :math:`S_{be}` and :math:`S_{ae}`, averaged
+    over blocks of `Nfft` samples, is :math:`\psi(f) = -2\pi f\tau`. The delay is obtained from the
+    slope of the phase by weighted least squares,
+
+    .. math::
+        \hat{\tau} = -\frac{\sum_f w(f)\,f\,\psi(f)}{2\pi\sum_f w(f)\,f^2}, \qquad
+        w(f) = |S_{ae}(f)|\,|S_{be}(f)|, \tag{1}
+
+    where the sums include the frequencies :math:`0 < |f| \leq f_{max}`.
+    """
     nBlocks = len(a) // Nfft
     win = np.hanning(Nfft)
     CI = np.zeros(Nfft, dtype=complex)

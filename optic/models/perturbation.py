@@ -6,10 +6,10 @@ Perturbation models for fiber nonlinear interference (:mod:`optic.models.perturb
 .. autosummary::
    :toctree: generated/
 
-   calcPertCoeffMatrix                 -- Calculates the coefficients for the intrachannel nonlinear first-order perturbation model.
+   calcPertCoeffMatrix                 -- Calculate the coefficients for the intrachannel nonlinear first-order perturbation model.
    calcNLINperturbation                -- Fast calculation of the first-order perturbation model.
    calcNLINperturbationSimplified      -- Fast calculation of the first-order perturbation model with reduced number of coefficients.
-   perturbationNLIN                    -- Main function to calculate intrachannel NLIN via first-order perturbation models.
+   perturbationNLIN                    -- Calculate the intrachannel NLIN via first-order perturbation models.
 
 """
 
@@ -28,7 +28,7 @@ from optic.utils import dBm2W
 
 def calcPertCoeffMatrix(param):
     r"""
-    Calculates the coefficients for the intrachannel nonlinear first-order perturbation model.
+    Calculate the coefficients for the intrachannel nonlinear first-order perturbation model.
 
     Parameters
     ----------
@@ -49,17 +49,46 @@ def calcPertCoeffMatrix(param):
 
     Returns
     -------
-    C : ndarray of shape (2L+1, 2L+1)
+    C : np.array of shape (2L+1, 2L+1)
         Matrix of perturbation coefficients for nonlinear impairments.
-    C_ifwm : ndarray of shape (2L+1, 2L+1)
+    C_ifwm : np.array of shape (2L+1, 2L+1)
         Nonlinear coefficient matrix for intrachannel four-wave mixing (IFWM).
-    C_ixpm : ndarray of shape (2L+1, 2L+1)
+    C_ixpm : np.array of shape (2L+1, 2L+1)
         Nonlinear coefficient matrix for intrachannel cross-phase modulation (IXPM).
     C_ispm : float
         Scalar nonlinear coefficient for intrachannel self-phase modulation (SPM).
 
     Notes
     -----
+    In the first-order perturbation theory, the nonlinear interference is a small term added
+    to the solution of the linear propagation. For Gaussian pulses of width :math:`\tau` and
+    symbol period :math:`T`, transmitted over a link of length :math:`L_t` with
+    :math:`L_{span}` km per span and without inline dispersion compensation, the
+    coefficients of the interaction between the symbols with offsets :math:`m`, :math:`n`
+    and :math:`m + n` are
+
+    .. math::
+        C_{ifwm}[m,n] = j\kappa\,E_1\left(-\frac{jmnT^2}{\beta_2L_t}\right), \qquad
+        mn \neq 0, \tag{1}
+
+    .. math::
+        C_{ixpm}[m,n] = \frac{j\kappa}{2}\,
+        E_1\left(\frac{(n-m)^2T^2\tau^2}{3\beta_2^2L_t^2}\right), \qquad
+        mn = 0,\; m \neq n, \tag{2}
+
+    .. math::
+        C_{ispm} = j\kappa\int_0^{L_t}\frac{dz}{\sqrt{z^2 + \tau^4/(3\beta_2^2)}}, \tag{3}
+
+    where :math:`E_1` is the exponential integral function,
+    :math:`\beta_2 = -D\lambda^2/(2\pi c)` and
+
+    .. math::
+        \kappa = \frac{8}{9}\frac{\gamma\tau^2}{\sqrt{3}|\beta_2|}\frac{L_{eff}}{L_{span}},
+        \qquad L_{eff} = \frac{1 - e^{-\alpha L_{span}}}{\alpha}. \tag{4}
+
+    In Eq. (4), the power variation due to the fiber loss is replaced by its average over the
+    span. The power-weighted calculation takes into account the power profile of each span.
+
     In the matrices, the coefficient at the row :math:`i` and column :math:`j`
     corresponds to the symbol offsets :math:`n = L - i` and :math:`m = j - L`
     (:math:`L` is ``param.matrixOrder``), see :func:`calcNLINperturbation`. In the
@@ -212,22 +241,33 @@ def calcPertCoeffMatrix(param):
 
 
 def _pairTerms(Cf, ii, jj, L):
-    """
+    r"""
     Split the FWM coefficients at the positions (ii, jj) into symmetric and ordered terms.
 
+    Parameters
+    ----------
+    Cf : np.array of shape (2L+1, 2L+1)
+        Matrix of FWM coefficients.
+    ii, jj : np.array of int
+        Rows and columns of the coefficients used in the calculation.
+    L : int
+        Memory of the model.
+
+    Returns
+    -------
+    sym : tuple of np.array
+        (m, n, coefficient) of the symmetric terms, with :math:`m \le n` (the
+        coefficient of the diagonal terms is halved, since they are counted twice).
+    ordered : tuple of np.array
+        (m, n, coefficient) of the terms whose partner is absent or different.
+
+    Notes
+    -----
     The coefficient of the four-wave mixing term :math:`x_{t+m}x_{t+n}x^*_{t+m+n}`
     is stored at the row :math:`i = L - n` and column :math:`j = m + L`. When the
     coefficients of :math:`(m, n)` and :math:`(n, m)` are equal (which is the case of
     the complete model, where they depend on the product :math:`mn`), the two terms
     are evaluated together, with half of the memory accesses.
-
-    Returns
-    -------
-    sym : tuple of arrays
-        (m, n, coefficient) of the symmetric terms, with :math:`m \\le n` (the
-        coefficient of the diagonal terms is halved, since they are counted twice).
-    ordered : tuple of arrays
-        (m, n, coefficient) of the terms whose partner is absent or different.
     """
     n_ = 2 * L + 1
     W = np.zeros((n_, n_), dtype=Cf.dtype)
@@ -253,17 +293,42 @@ def _pairTerms(Cf, ii, jj, L):
 def _fwmKernel(
     xr, xi, yr, yi, symM, symN, symR, symI, ordM, ordN, ordR, ordI, D, N, block
 ):
-    """
-    Four-wave mixing sums of the first-order perturbation model.
+    r"""
+    Calculate the four-wave mixing sums of the first-order perturbation model.
 
-    The signals are given as real and imaginary parts, zero-padded with D samples at
-    each end. For each term (m, n, c), accumulates in dx and dy
+    Parameters
+    ----------
+    xr, xi, yr, yi : np.array
+        Real and imaginary parts of the signals of the two polarizations, zero-padded
+        with D samples at each end.
+    symM, symN, symR, symI : np.array
+        Offsets m and n, and real and imaginary parts of the coefficients of the symmetric
+        terms (see :func:`_pairTerms`).
+    ordM, ordN, ordR, ordI : np.array
+        The same for the ordered terms.
+    D : int
+        Number of zeros at each end of the signals.
+    N : int
+        Number of symbols.
+    block : int
+        Number of symbols of the blocks processed in parallel.
 
-        c * (x[t+n] x*[t+m+n] + y[t+n] y*[t+m+n]) * x[t+m]   and   (... ) * y[t+m],
+    Returns
+    -------
+    dxr, dxi, dyr, dyi : np.array
+        Real and imaginary parts of the perturbations of the two polarizations.
 
-    or, for the symmetric terms, the sum of the terms (m, n) and (n, m). The loops
-    over the time samples are innermost, and are performed on blocks that fit in the
-    L1 cache.
+    Notes
+    -----
+    For each ordered term :math:`(m, n)`, of coefficient :math:`c`, the kernel accumulates
+
+    .. math::
+        \delta_x[t] \leftarrow \delta_x[t] + c\left(x_{t+n}x^*_{t+m+n}
+        + y_{t+n}y^*_{t+m+n}\right)x_{t+m}, \tag{1}
+
+    and the same with :math:`y_{t+m}` for the polarization Y. The symmetric terms accumulate
+    the sum of the terms :math:`(m, n)` and :math:`(n, m)`. The loops over the time samples
+    are innermost, and are performed on blocks that fit in the L1 cache.
     """
     dxr = np.zeros(N, dtype=xr.dtype)
     dxi = np.zeros(N, dtype=xr.dtype)
@@ -368,12 +433,38 @@ def _fwmKernel(
 
 @njit(parallel=True, fastmath=True, cache=True)
 def _xpmKernel(xr, xi, yr, yi, m1, c1i, n2, c2r, c2i, mFirst, spmI, D, N):
-    """
-    Cross-phase and self-phase modulation terms of the first-order perturbation model.
+    r"""
+    Calculate the cross-phase and self-phase modulation terms of the perturbation model.
 
-    The signals are given as real and imaginary parts, zero-padded with D samples at
-    each end. Returns the phase rotations of the two polarizations and the additive
-    terms (real and imaginary parts), with O(L) operations per symbol.
+    Parameters
+    ----------
+    xr, xi, yr, yi : np.array
+        Real and imaginary parts of the signals of the two polarizations, zero-padded
+        with D samples at each end.
+    m1, c1i : np.array
+        Offsets and imaginary parts of the coefficients :math:`C_{ixpm}[m, 0]`.
+    n2, c2r, c2i : np.array
+        Offsets and real and imaginary parts of the coefficients :math:`C_{ixpm}[0, n]`.
+    mFirst : int
+        Offset of the symbol used in the self-phase modulation term.
+    spmI : float
+        Imaginary part of the self-phase modulation coefficient.
+    D : int
+        Number of zeros at each end of the signals.
+    N : int
+        Number of symbols.
+
+    Returns
+    -------
+    phiX, phiY : np.array
+        Phase rotations of the two polarizations [rad].
+    dxr, dxi, dyr, dyi : np.array
+        Real and imaginary parts of the additive terms of the two polarizations.
+
+    Notes
+    -----
+    The terms are defined in :func:`calcNLINperturbation`. The computational cost is
+    :math:`\mathcal{O}(L)` operations per symbol.
     """
     phiX = np.zeros(N)
     phiY = np.zeros(N)
@@ -422,10 +513,35 @@ def _xpmKernel(xr, xi, yr, yi, m1, c1i, n2, c2r, c2i, mFirst, spmI, D, N):
 
 def _nlinPerturbation(C_ifwm, C_ixpm, C_ispm, x, y, ind, prec, block=256):
     """
-    First-order perturbation model, using the coefficients at the flat indexes `ind`.
+    Calculate the first-order perturbations using a given set of coefficients.
 
-    The coefficient at the (row-major) position :math:`(i, j)` of the matrices
-    multiplies the symbols at the offsets :math:`m = j - L` and :math:`n = L - i`.
+    Parameters
+    ----------
+    C_ifwm, C_ixpm : np.array of shape (2L+1, 2L+1)
+        Coefficients of the intrachannel FWM and XPM terms.
+    C_ispm : complex
+        Coefficient of the intrachannel SPM term.
+    x, y : np.array of shape (N,)
+        Signals of the two polarizations.
+    ind : np.array of int
+        Flat (row-major) indexes of the coefficients used in the calculation.
+    prec : data type
+        Precision of the additive terms.
+    block : int, optional
+        Number of symbols of the blocks processed in parallel. [default: 256]
+
+    Returns
+    -------
+    dx, dy : np.array of shape (N,)
+        Additive perturbations of the two polarizations.
+    phi_x, phi_y : np.array of shape (N,)
+        Phase rotations of the two polarizations [rad].
+
+    Notes
+    -----
+    The coefficient at the position :math:`(i, j)` of the matrices multiplies the symbols at
+    the offsets :math:`m = j - L` and :math:`n = L - i`. The model is described in
+    :func:`calcNLINperturbation`.
     """
     L = (C_ifwm.shape[0] - 1) // 2
     D = 2 * L
@@ -474,19 +590,19 @@ def calcNLINperturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec=np.complex64):
 
     Parameters
     ----------
-    C_ifwm : ndarray of shape (2L+1, 2L+1)
+    C_ifwm : np.array of shape (2L+1, 2L+1)
         Nonlinear coefficient matrix for intrachannel four-wave mixing (IFWM).
 
-    C_ixpm : ndarray of shape (2L+1, 2L+1)
+    C_ixpm : np.array of shape (2L+1, 2L+1)
         Nonlinear coefficient matrix for intrachannel cross-phase modulation (IXPM).
 
     C_ispm : float
         Scalar nonlinear coefficient for intrachannel self-phase modulation (SPM).
 
-    x : ndarray of shape (N,)
+    x : np.array of shape (N,)
         Input signal for polarization X (complex-valued).
 
-    y : ndarray of shape (N,)
+    y : np.array of shape (N,)
         Input signal for polarization Y (complex-valued).
 
     prec : data-type, optional
@@ -494,16 +610,16 @@ def calcNLINperturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec=np.complex64):
 
     Returns
     -------
-    dx : ndarray of shape (N,)
+    dx : np.array of shape (N,)
         Nonlinear perturbation waveform for polarization X.
 
-    dy : ndarray of shape (N,)
+    dy : np.array of shape (N,)
         Nonlinear perturbation waveform for polarization Y.
 
-    phi_ixpm_x : ndarray of shape (N,)
+    phi_ixpm_x : np.array of shape (N,)
         Phase rotation due to cross-phase modulation affecting polarization X.
 
-    phi_ixpm_y : ndarray of shape (N,)
+    phi_ixpm_y : np.array of shape (N,)
         Phase rotation due to cross-phase modulation affecting polarization Y.
 
     Notes
@@ -551,19 +667,19 @@ def calcNLINperturbationSimplified(
 
     Parameters
     ----------
-    C_ifwm : ndarray of shape (2L+1, 2L+1)
+    C_ifwm : np.array of shape (2L+1, 2L+1)
         Nonlinear coefficient matrix for intrachannel four-wave mixing (IFWM).
 
-    C_ixpm : ndarray of shape (2L+1, 2L+1)
+    C_ixpm : np.array of shape (2L+1, 2L+1)
         Nonlinear coefficient matrix for intrachannel cross-phase modulation (IXPM).
 
     C_ispm : float
         Scalar nonlinear coefficient for intrachannel self-phase modulation (SPM).
 
-    x : ndarray of shape (N,)
+    x : np.array of shape (N,)
         Input signal for polarization X (complex-valued).
 
-    y : ndarray of shape (N,)
+    y : np.array of shape (N,)
         Input signal for polarization Y (complex-valued).
 
     coeffTol : float, optional
@@ -576,16 +692,16 @@ def calcNLINperturbationSimplified(
 
     Returns
     -------
-    dx : ndarray of shape (N,)
+    dx : np.array of shape (N,)
         Nonlinear perturbation waveform for polarization X.
 
-    dy : ndarray of shape (N,)
+    dy : np.array of shape (N,)
         Nonlinear perturbation waveform for polarization Y.
 
-    phi_ixpm_x : ndarray of shape (N,)
+    phi_ixpm_x : np.array of shape (N,)
         Phase rotation due to cross-phase modulation affecting polarization X.
 
-    phi_ixpm_y : ndarray of shape (N,)
+    phi_ixpm_y : np.array of shape (N,)
         Phase rotation due to cross-phase modulation affecting polarization Y.
 
     nReducedCoeffs : int
@@ -634,11 +750,11 @@ def calcNLINperturbationSimplified(
 
 def perturbationNLIN(Ein, param):
     r"""
-    Calculates the intrachannel NLIN via first-order perturbation models.
+    Calculate the intrachannel NLIN via first-order perturbation models.
 
     Parameters
     ----------
-    Ein : ndarray of shape (N, 2)
+    Ein : np.array of shape (N, 2)
         Input signal for dual-polarization (complex-valued).
         The first column represents the X polarization, and the second column represents the Y polarization.
         The power of each polarization is normalized to one **in place**.
@@ -665,7 +781,7 @@ def perturbationNLIN(Ein, param):
 
     Returns
     -------
-    nlin : ndarray of shape (N, 2)
+    nlin : np.array of shape (N, 2)
         Nonlinear perturbation for dual-polarization signals.
         The first column represents the X polarization, and the second column represents the Y polarization.
 

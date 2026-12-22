@@ -6,8 +6,8 @@ Advanced models for optical transmitters (:mod:`optic.models.tx`)
 .. autosummary::
    :toctree: generated/
 
-   simpleWDMTx          -- Implements a simple optical WDM transmitter.
-   pamTransmitter       -- Implements an optical PAM signal transmitter.
+   simpleWDMTx          -- Generate a WDM signal with a simple optical transmitter.
+   pamTransmitter       -- Generate an optical PAM signal.
 """
 
 import numpy as np
@@ -40,15 +40,12 @@ import logging as logg
 
 def simpleWDMTx(param):
     r"""
-    Implement a simple WDM transmitter.
-
-    Generates a complex baseband waveform representing a WDM signal with
-    arbitrary number of carriers
+    Generate a WDM signal with a simple optical transmitter.
 
     Parameters
     ----------
-    param : optic.core.parameter object
-         Parameters of the WDM transmitter.
+    param : optic.utils.parameters object
+        Parameters of the WDM transmitter.
 
         - param.M : modulation order [default: 16].
         - param.constType : 'qam' or 'psk' [default: 'qam'].
@@ -60,7 +57,7 @@ def simpleWDMTx(param):
         - param.nBits : total number of bits per carrier [default: 60000].
         - param.pulseType : pulse shape ['nrz', 'rrc'][default: 'rrc'].
         - param.nFilterTaps : number of coefficients of the rrc filter [default: 1024].
-        - param.pulseRollOff : rolloff do rrc filter [default: 0.01].
+        - param.pulseRollOff : rolloff of the rrc filter [default: 0.01].
         - param.mzmScale : MZM modulation scale factor Vrf/Vpi [default: 0.5].
         - param.powerPerChannel : launched power per WDM channel [dBm][default:-3 dBm].
         - param.nChannels : number of WDM channels [default: 5].
@@ -76,12 +73,12 @@ def simpleWDMTx(param):
         WDM signal.
     symbTxWDM : np.array
         Array of symbols per WDM carrier.
-    param : optic.core.parameter object
+    param : optic.utils.parameters object
         System parameters for the WDM transmitter.
 
     Notes
     -----
-    The WDM signal is the sum of :math:`N_{ch}` independently modulated channels,
+    The output is the complex baseband representation of the WDM signal, which is the sum of :math:`N_{ch}` independently modulated channels,
     each one centered at a frequency :math:`f_k` of the WDM grid with spacing
     :math:`\Delta f`, relative to the central frequency :math:`F_c`,
 
@@ -97,6 +94,12 @@ def simpleWDMTx(param):
     laser with phase noise of linewidth :math:`\Delta\nu` (see
     :func:`optic.dsp.core.phaseNoise`). With :math:`N_{pol}` polarization modes, each
     mode carries independent symbols and the power :math:`P_k/N_{pol}`.
+
+    References
+    ----------
+    [1] M. Seimetz, High-Order Modulation for Optical Fiber Transmission. em Springer Series in Optical Sciences. Springer Berlin Heidelberg, 2009.
+
+    [2] G. P. Agrawal, Fiber-Optic Communication Systems. Wiley, 2021.
     """
     # check input parameters
     param.M = getattr(param, "M", 16)
@@ -249,12 +252,12 @@ def simpleWDMTx(param):
 
 def pamTransmitter(param):
     r"""
-    Generate a optical PAM signal.
+    Generate an optical PAM signal.
 
     Parameters
     ----------
-    param :  optic.core.parameter object
-         Parameters of the PAM transmitter.
+    param : optic.utils.parameters object
+        Parameters of the PAM transmitter.
 
         - param.M : modulation order [default: 4].
         - param.Rs : symbol rate [baud][default: 32e9].
@@ -285,7 +288,7 @@ def pamTransmitter(param):
         PAM signal.
     symbTx : np.array
         Array of symbols.
-    param : optic.core.parameter object
+    param : optic.utils.parameters object
         System parameters for the PAM transmitter.
 
     Notes
@@ -317,6 +320,12 @@ def pamTransmitter(param):
     specified by IEEE 802.3 for TDECQ measurements, repeated cyclically to fill
     ``nBits``. Since the TDECQ analysis assumes a cyclic pattern, ``nBits`` should be a
     multiple of the pattern period (131070 bits, i.e., 65535 symbols).
+
+    References
+    ----------
+    [1] M. Seimetz, High-Order Modulation for Optical Fiber Transmission. em Springer Series in Optical Sciences. Springer Berlin Heidelberg, 2009.
+
+    [2] IEEE Standard for Ethernet, IEEE Std 802.3-2022, 2022.
     """
     # check input parameters
     param.M = getattr(param, "M", 4)

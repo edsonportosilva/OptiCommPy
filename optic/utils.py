@@ -28,13 +28,13 @@ from scipy.special import erfcinv
 
 class parameters:
     """
-    Basic class to be used as a struct of parameters
+    Basic class to be used as a struct of parameters.
 
     """
 
     def view(self):
         """
-        Prints the attributes and their values in either standard or scientific notation.
+        Print the attributes and their values in either standard or scientific notation.
 
         """
         for attr, value in self.__dict__.items():
@@ -45,7 +45,7 @@ class parameters:
 
     def to_engineering_notation(self, value):
         """
-        Converts a numerical value to engineering notation with appropriate prefixes.
+        Convert a numerical value to engineering notation with appropriate prefixes.
 
         Parameters
         ----------
@@ -84,12 +84,12 @@ class parameters:
 
     def table(self):
         """
-        Generates a Markdown table of the parameters and their values.
+        Generate a Markdown table of the parameters and their values.
 
         Returns
         -------
-        str
-            A Markdown table representation of the parameters and their values.
+        None
+            The table is printed. It is a Markdown table representation of the parameters and their values.
         """
         attributes = vars(self)
         markdown = "| Parameter Name | Value |\n"
@@ -107,12 +107,12 @@ class parameters:
 
     def latex_table(self):
         """
-        Generates a LaTeX table of the parameters and their values.
+        Generate a LaTeX table of the parameters and their values.
 
         Returns
         -------
-        str
-            A LaTeX table representation of the parameters and their values.
+        None
+            The table is printed. It is a LaTeX table representation of the parameters and their values.
         """
         attributes = vars(self)
         latex = "\\begin{tabular}{|c|c|}\n"
@@ -134,9 +134,7 @@ class parameters:
 
     def copy(self):
         """
-        Returns a deep copy of the parameters object.
-
-        This method creates a new instance of the parameters class with the same attributes and values.
+        Create a deep copy of the parameters object.
 
         Returns
         -------
@@ -221,23 +219,30 @@ def dBm2W(x):
 
 
 def dec2bitarray(x, bit_width):
-    """
-    Converts a positive integer or an array-like of positive integers to a NumPy array of the specified size containing
-    bits (0 and 1).
+    r"""
+    Convert positive integers to arrays of bits.
 
     Parameters
     ----------
-    x : int or array-like of int
+    x : int or np.array of int
         Positive integer(s) to be converted to a bit array.
-
     bit_width : int
         Size of the output bit array.
 
     Returns
     -------
-    bitarray : 2D NumPy array of int
-        Array containing the binary representation of all the input decimal(s).
+    bitarray : np.array of int
+        Binary representation of the inputs, with one row per integer, or a 1D array if x is
+        a scalar.
 
+    Notes
+    -----
+    The integer :math:`x` is represented with the most significant bit first,
+
+    .. math::
+        x = \sum_{i=0}^{n-1} b_i\,2^{n-1-i}, \qquad b_i \in \{0, 1\}, \tag{1}
+
+    where :math:`n` is the number of bits.
     """
 
     if isinstance(x, int):
@@ -250,23 +255,30 @@ def dec2bitarray(x, bit_width):
 
 # @njit
 def decimal2bitarray(x, bit_width):
-    """
-    Converts a positive integer to a NumPy array of the specified size containing bits (0 and 1). This version is slightly
-    quicker but only works for one integer.
+    r"""
+    Convert a positive integer to an array of bits.
 
     Parameters
     ----------
     x : int
         Positive integer to be converted to a bit array.
-
     bit_width : int
         Size of the output bit array.
 
     Returns
     -------
-    bitarray : 1D NumPy array of int
-        Array containing the binary representation of the input decimal.
+    bitarray : np.array of int
+        Binary representation of the integer.
 
+    Notes
+    -----
+    The integer :math:`x` is represented with the most significant bit first,
+
+    .. math::
+        x = \sum_{i=0}^{n-1} b_i\,2^{n-1-i}, \qquad b_i \in \{0, 1\}, \tag{1}
+
+    where :math:`n` is the number of bits. This function converts a single integer. See
+    :func:`dec2bitarray` to convert several integers.
     """
     result = np.zeros(bit_width, dtype=np.int64)
     i = 1
@@ -281,18 +293,23 @@ def decimal2bitarray(x, bit_width):
 
 # @njit
 def bitarray2dec(x_bitarray):
-    """
-    Converts an input NumPy array of bits (0 and 1) to a decimal integer.
+    r"""
+    Convert an array of bits to a decimal integer.
 
     Parameters
     ----------
-    x_bitarray : 1D array of int
-        Input NumPy array of bits.
+    x_bitarray : np.array of int
+        Array of bits (0 and 1), with the most significant bit first.
 
     Returns
     -------
-    number : int or array of int
-        Integer representation(s) of the input bit array(s).
+    number : int
+        Integer represented by the bits.
+
+    Notes
+    -----
+    This is the inverse of :func:`decimal2bitarray`. The integer is
+    :math:`\sum_{i=0}^{n-1} b_i\,2^{n-1-i}`, where :math:`b_i` are the :math:`n` bits.
     """
     number = 0
 
@@ -304,37 +321,33 @@ def bitarray2dec(x_bitarray):
 
 @njit
 def dotNumba(a, b):
-    """
-    Computes the dot product of two 1D arrays in a Numba-compatible way.
-
-    This function is equivalent to `np.dot` for 1D arrays but can be
-    JIT-compiled with Numba for accelerated execution.
+    r"""
+    Calculate the dot product of two 1D arrays in a Numba-compatible way.
 
     Parameters
     ----------
-    a : ndarray of shape (N,)
-        First input array (complex-valued).
-
-    b : ndarray of shape (N,)
-        Second input array (complex-valued).
+    a : np.array of shape (N,)
+        First input array.
+    b : np.array of shape (N,)
+        Second input array.
 
     Returns
     -------
     result : complex
-        The dot product of `a` and `b`, computed as the sum of element-wise products.
+        Dot product of `a` and `b`.
 
     Notes
     -----
-    - Both input arrays must have the same length.
-    - This function initializes the result as a complex number to support
-      complex-valued operations.
+    The result is :math:`\sum_{n=1}^{N} a_nb_n`, without conjugation, as in :func:`numpy.dot`.
+    Both arrays must have the same length. The result is always complex, in order to support
+    complex-valued inputs.
     """
     return np.sum(a * b)
 
 
 def ber2Qfactor(ber):
     r"""
-    Converts a bit error rate (BER) to a Q factor in dB.
+    Convert a bit error rate (BER) to a Q factor in dB.
 
     Parameters
     ----------
@@ -373,12 +386,14 @@ def llr2bitProb(llr, prec=np.float32):
 
     Parameters
     ----------
-    llrs : 1D numpy array
-        Log-likelihood ratios (LLRs) of bits.
+    llr : np.array of shape (numSymb, numBits)
+        Log-likelihood ratios (LLRs) of the bits.
+    prec : data type, optional
+        Precision of the output. The default is np.float32.
 
     Returns
     -------
-    probs : 1D numpy array
+    probs : np.array of shape (numSymb, numBits)
         Bit probabilities P(bit = 1).
 
     Notes

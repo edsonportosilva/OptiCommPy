@@ -28,13 +28,13 @@ def bitSource(param):
 
     Parameters
     ----------
-    param : optic.utils.parameters
+    param : optic.utils.parameters object
         Parameters for the bit source:
 
-        - nBits : int, optional. The number of bits in the sequence. [default: 1000]
-        - mode : str, optional. The mode of the bit generation. If 'random', a sequence of random bits is generated. If 'prbs', a pseudo-random binary sequence (PRBS) is generated [default: 'random'].
-        - order : int, optional. The order of the PRBS generator. Only used if `mode` is 'prbs' [default: 23].
-        - seed : int, optional. The seed for the random number generator. Only applicable when `mode` is 'random' [default: None].
+        - param.nBits : int, optional. The number of bits in the sequence. [default: 1000]
+        - param.mode : str, optional. The mode of the bit generation. If 'random', a sequence of random bits is generated. If 'prbs', a pseudo-random binary sequence (PRBS) is generated [default: 'random'].
+        - param.order : int, optional. The order of the PRBS generator. Only used if `mode` is 'prbs' [default: 23].
+        - param.seed : int, optional. The seed for the random number generator. Only applicable when `mode` is 'random' [default: None].
 
     Returns
     -------
@@ -46,7 +46,6 @@ def bitSource(param):
     [1] Wikipedia, "Pseudorandom binary sequence," https://en.wikipedia.org/wiki/Pseudorandom_binary_sequence
 
     [2] Proakis, J. G., & Salehi, M. Digital Communications (5th Edition). McGraw-Hill Education, 2008.
-
     """
     # Check and set default values for input parameters
     nBits = getattr(param, "nBits", 1000)
@@ -176,13 +175,13 @@ def symbolSource(param):
     param : optic.utils.parameters object
         Parameters of the symbol source:
 
-        - nSymbols : int, optional. The number of symbols to generate. [default: 1000]
-        - M : int, optional. The modulation order, defining the size of the constellation. [default: 4]
-        - constType : str, optional. The type of modulation scheme. Supported types are 'qam', 'pam', 'psk', and 'apsk'. [default: 'qam'].
-        - dist : str, optional. The probability distribution for generating symbols. Options are 'uniform' or 'maxwell-boltzmann' [default: 'uniform'].
-        - shapingFactor : float, optional. The shaping factor applied when `dist` is 'maxwell-boltzmann'. Controls the shaping of the constellation points. [default: 0.0].
-        - px : array-like, optional. Custom probability distribution for the constellation points. If `None`, the distribution is determined by `dist`. [default: None].
-        - seed : int, optional. Seed for the random number generator to ensure reproducibility [default: None].
+        - param.nSymbols : int, optional. The number of symbols to generate. [default: 1000]
+        - param.M : int, optional. The modulation order, defining the size of the constellation. [default: 4]
+        - param.constType : str, optional. The type of modulation scheme. Supported types are 'qam', 'pam', 'psk', and 'apsk'. [default: 'qam'].
+        - param.dist : str, optional. The probability distribution for generating symbols. Options are 'uniform' or 'maxwell-boltzmann' [default: 'uniform'].
+        - param.shapingFactor : float, optional. The shaping factor applied when `dist` is 'maxwell-boltzmann'. Controls the shaping of the constellation points. [default: 0.0].
+        - param.px : np.array, optional. Custom probability distribution for the constellation points. If `None`, the distribution is determined by `dist`. [default: None].
+        - param.seed : int, optional. Seed for the random number generator to ensure reproducibility [default: None].
 
     Returns
     -------

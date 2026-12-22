@@ -9,6 +9,10 @@ Numerical core of the Manakov models (:mod:`optic.models.manakovCore`)
    propagateManakov      -- Symmetric split-step Fourier solution of the Manakov equations.
    backpropagateManakov  -- Backward propagation used in digital backpropagation.
    lumpedAmplification   -- Amplification and extra losses at the end of a span.
+   setDefaultParameters  -- Set the default values of the parameters of the Manakov models.
+   amplifierParameters   -- Get the parameters of the EDFA placed at the end of each span.
+   nlinPhaseRot          -- Calculate the nonlinear phase-shift per unit length.
+   convergenceCondition  -- Calculate the error of the iterative solution of the nonlinear step.
 """
 
 """Functions shared by the CPU (NumPy) and GPU (CuPy) versions of the Manakov models."""
@@ -29,9 +33,19 @@ def setDefaultParameters(param):
     Parameters
     ----------
     param : optic.utils.parameters object
-        Physical/simulation parameters of the optical channel. The missing
-        attributes are added in place.
+        Physical/simulation parameters of the optical channel. The missing attributes
+        are added in place, with the default values listed in
+        :func:`optic.models.channels.manakovSSF`.
 
+    Returns
+    -------
+    None
+        The object `param` is modified in place.
+
+    Notes
+    -----
+    The sampling frequency ``param.Fs`` has no default value. If it is not provided, an
+    error is logged.
     """
     if not hasattr(param, "Fs"):
         logg.error("Simulation sampling frequency (Fs) not provided.")
@@ -74,6 +88,12 @@ def amplifierParameters(param, netLoss):
     paramAmp : optic.utils.parameters object
         Parameters of the EDFA model.
 
+    Notes
+    -----
+    If ``param.edfaGain`` is None, the gain of the amplifier compensates the net loss of the
+    span, which is the sum of the losses of the fiber and of the extra losses, minus the
+    distributed Raman gain, if there is any. The noise of the amplifier is described in
+    :func:`optic.models.devices.edfa`.
     """
     paramAmp = parameters()
     paramAmp.G = netLoss if param.edfaGain is None else param.edfaGain
@@ -86,14 +106,14 @@ def amplifierParameters(param, netLoss):
 
 
 def lumpedAmplification(Ex, Ey, param, amplifier):
-    """
+    r"""
     Apply the lumped amplification and the extra losses at the end of a span.
 
     Parameters
     ----------
-    Ex : array
+    Ex : np.array
         Field of x-polarization at the end of the fiber.
-    Ey : array
+    Ey : np.array
         Field of y-polarization at the end of the fiber.
     param : optic.utils.parameters object
         Parameters of the optical channel.
@@ -102,9 +122,25 @@ def lumpedAmplification(Ex, Ey, param, amplifier):
 
     Returns
     -------
-    tuple of array
+    tuple of np.array
         Fields of x and y-polarizations at the output of the span.
 
+    Notes
+    -----
+    Half of the extra loss :math:`A_{extra}` (in dB), which represents connectors, splices
+    and other components of the link, is placed before the amplifier and half after it.
+    The field at the output of the span is
+
+    .. math::
+        E_{out} = \sqrt{l}\left(\sqrt{G}\sqrt{l}\,E_{in} + n\right), \qquad
+        l = 10^{-A_{extra}/20}, \tag{1}
+
+    where :math:`G` is the power gain and :math:`n` is the ASE noise. According to
+    ``param.amp``:
+
+    - 'edfa' : the gain and the noise are given by the function `amplifier`.
+    - 'ideal' : the gain compensates the fiber and the extra losses, and :math:`n = 0`.
+    - None : there is no amplifier (:math:`G = 1` and :math:`n = 0`).
     """
     # half of the extra loss [dB] is placed before and half after the amplifier
     halfLoss = 10 ** (-param.extraLoss / 2 / 20)
@@ -131,7 +167,7 @@ def propagateManakov(
     direction=1,
     xp=np,
 ):
-    """
+    r"""
     Solve the Manakov equations with the symmetric split-step Fourier method.
 
     This is the numerical core shared by the CPU and GPU versions of manakovSSF,
@@ -166,6 +202,53 @@ def propagateManakov(
         Optical field at the output of the spans listed in param.saveSpanN. The
         columns are grouped by span, each one with the modes in the order of Ei.
 
+    Notes
+    -----
+    The propagation of the complex envelopes :math:`A_x` and :math:`A_y` of the two
+    polarizations is described by the Manakov equations,
+
+    .. math::
+        \frac{\partial A_{x,y}}{\partial z} = -\frac{\alpha(z)}{2}A_{x,y}
+        - j\frac{\beta_2}{2}\frac{\partial^2 A_{x,y}}{\partial t^2}
+        + j\frac{8}{9}\gamma\left(|A_x|^2 + |A_y|^2\right)A_{x,y}, \tag{1}
+
+    where :math:`\alpha(z)` is the net power attenuation coefficient,
+    :math:`\beta_2 = -D\lambda^2/(2\pi c)` is the group velocity dispersion parameter and
+    :math:`\gamma` is the nonlinear parameter. In a step of length :math:`h`, the linear
+    operator is applied in the frequency domain in two halves,
+
+    .. math::
+        \tilde{A}(z + h/2, \omega) = \tilde{A}(z, \omega)
+        \exp\left[s\left(-\frac{\alpha}{2} + j\frac{\beta_2}{2}\omega^2\right)\frac{h}{2}\right], \tag{2}
+
+    with the nonlinear phase rotation between them,
+
+    .. math::
+        A(z, t) \leftarrow A(z, t)\,e^{js\phi_{NL}(t)h}, \qquad
+        \phi_{NL}(t) = \frac{8}{9}\gamma\frac{P(z, t) + P(z + h, t)}{2}, \tag{3}
+
+    where :math:`P = |A_x|^2 + |A_y|^2` and :math:`s = \pm 1` is the direction of
+    propagation. As :math:`P(z + h, t)` is the result of the step itself, Eqs. (2) and (3)
+    are iterated until the relative change of the field (see
+    :func:`convergenceCondition`) is below ``param.tol``, or up to ``param.maxIter`` times.
+
+    If ``param.nlprMethod`` is True, the step-size is limited by the maximum nonlinear
+    phase rotation,
+
+    .. math::
+        h = \frac{\phi_{max}}{\max_t \phi_{NL}(t)}, \tag{4}
+
+    where :math:`\phi_{max}` is ``param.maxNlinPhaseRot``. Otherwise, the step-size is
+    ``param.hz``. In both cases, the last step is adjusted to end exactly at the end of
+    the span.
+
+    References
+    ----------
+    [1] D. Marcuse, C. R. Menyuk, e P. K. A. Wai, “Application of the Manakov-PMD equation to studies of signal propagation in optical fibers with randomly varying birefringence”, Journal of Lightwave Technology, vol. 15, nº 9, p. 1735–1745, 1997, doi: 10.1109/50.622902.
+
+    [2] P. Serena, C. Lasagni, S. Musetti, e A. Bononi, “On Numerical Simulations of Ultra-Wideband Long-Haul Optical Communication Systems”, Journal of Lightwave Technology, vol. 38, nº 5, p. 1019–1031, 2020, doi: 10.1109/JLT.2019.2938580.
+
+    [3] O. V. Sinkin, R. Holzlöhner, J. Zweck, e C. R. Menyuk, “Optimization of the split-step Fourier method in modeling optical-fiber communications systems”, Journal of Lightwave Technology, vol. 21, nº 1, p. 61–68, jan. 2003, doi: 10.1109/JLT.2003.808628.
     """
     fft, ifft = xp.fft.fft, xp.fft.ifft
     phaseRotation = nlinPhaseRotCPU if xp is np else nlinPhaseRot
@@ -290,25 +373,40 @@ def propagateManakov(
 
 
 def nlinPhaseRot(Ex, Ey, Pch, γ):
-    """
-    Calculate nonlinear phase-shift per step for the Manakov SSFM.
+    r"""
+    Calculate the nonlinear phase-shift per unit length for the Manakov SSFM.
 
     Parameters
     ----------
     Ex : np.array
-        Input optical signal field of x-polarization.
+        Optical field of x-polarization at the end of the step.
     Ey : np.array
-        Input optical signal field of y-polarization.
+        Optical field of y-polarization at the end of the step.
     Pch : np.array
-        Input optical power.
+        Total optical power (both polarizations) at the beginning of the step.
     γ : real scalar
-        fiber nonlinearity coefficient.
+        Fiber nonlinear parameter [1/W/km].
 
     Returns
     -------
     np.array
-        nonlinear phase-shift of each sample of the signal.
+        Nonlinear phase-shift per unit length of each sample of the signal [rad/km].
 
+    Notes
+    -----
+    The power along the step is approximated with the trapezoidal rule,
+
+    .. math::
+        \phi_{NL}(t) = \frac{8}{9}\gamma\,
+        \frac{P_{ch}(t) + |E_x(t)|^2 + |E_y(t)|^2}{2}, \tag{1}
+
+    where :math:`P_{ch}` is the power at the beginning of the step, and :math:`E_x` and
+    :math:`E_y` are the current estimates of the fields at the end of the step (see
+    :func:`propagateManakov`).
+
+    References
+    ----------
+    [1] D. Marcuse, C. R. Menyuk, e P. K. A. Wai, “Application of the Manakov-PMD equation to studies of signal propagation in optical fibers with randomly varying birefringence”, Journal of Lightwave Technology, vol. 15, nº 9, p. 1735–1745, 1997, doi: 10.1109/50.622902.
     """
     return ((8 / 9) * γ * (Pch + Ex * Ex.conj() + Ey * Ey.conj()) / 2).real
 
@@ -318,27 +416,39 @@ nlinPhaseRotCPU = njit(nlinPhaseRot)
 
 
 def convergenceCondition(Ex_fd, Ey_fd, Ex_conv, Ey_conv, xp=np):
-    """
-    Verify the convergence condition for the trapezoidal integration.
+    r"""
+    Calculate the error of the iterative solution of the nonlinear step.
 
     Parameters
     ----------
     Ex_fd : np.array
-        field of x-polarization fully dispersed and rotated.
+        Field of x-polarization at the end of the step, in the current iteration.
     Ey_fd : np.array
-        field of y-polarization fully dispersed and rotated.
+        Field of y-polarization at the end of the step, in the current iteration.
     Ex_conv : np.array
-        field of x-polarization at the begining of the step.
+        Field of x-polarization at the end of the step, in the previous iteration.
     Ey_conv : np.array
-        Ifield of y-polarization at the begining of the step.
+        Field of y-polarization at the end of the step, in the previous iteration.
     xp : module, optional
         Array library: numpy (default) or cupy.
 
     Returns
     -------
     scalar
-        squared root of the MSE normalized by the power of the fields.
+        Square root of the MSE normalized by the power of the fields.
 
+    Notes
+    -----
+    The convergence of the trapezoidal integration of the nonlinear phase is measured by
+    the relative change of the fields between two iterations,
+
+    .. math::
+        \epsilon = \sqrt{\frac{\left\|E_x^{(i)} - E_x^{(i-1)}\right\|^2
+        + \left\|E_y^{(i)} - E_y^{(i-1)}\right\|^2}
+        {\left\|E_x^{(i-1)}\right\|^2 + \left\|E_y^{(i-1)}\right\|^2}}. \tag{1}
+
+    In the first iteration, the fields at the beginning of the step are used as the
+    previous ones.
     """
     norm = xp.linalg.norm
 
@@ -348,7 +458,7 @@ def convergenceCondition(Ex_fd, Ey_fd, Ex_conv, Ey_conv, xp=np):
 
 
 def backpropagateManakov(Ei, param, xp=np):
-    """
+    r"""
     Invert the propagation over the link, without noise, for digital backpropagation.
 
     Parameters
@@ -366,6 +476,23 @@ def backpropagateManakov(Ei, param, xp=np):
     Ech : np.array
         Optical field after backward propagation.
 
+    Notes
+    -----
+    The Manakov equations are solved by :func:`propagateManakov` with the signs of the
+    attenuation, dispersion and nonlinear parameters inverted, which is equivalent to
+    propagating the signal from the receiver to the transmitter. If ``param.amp`` is
+    'edfa' or 'ideal', the gain of the amplifier of each span, assumed equal to the loss
+    of the fiber, is removed at the beginning of the backward propagation over the span,
+
+    .. math::
+        E \leftarrow E\,e^{-\alpha L_{span}/2}. \tag{1}
+
+    The noise of the amplifiers and the parameters ``edfaGain`` and ``extraLoss`` are not
+    considered.
+
+    References
+    ----------
+    [1] E. Ip e J. M. Kahn, “Compensation of dispersion and nonlinear impairments using digital backpropagation”, Journal of Lightwave Technology, vol. 26, nº 20, p. 3416–3425, 2008, doi: 10.1109/JLT.2008.927791.
     """
     setDefaultParameters(param)
 

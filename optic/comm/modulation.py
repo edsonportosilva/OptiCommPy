@@ -13,13 +13,13 @@ Digital modulation utilities (:mod:`optic.comm.modulation`)
    pskConst                 -- Generate a Phase Shift Keying (PSK) constellation
    apskConst                -- Generate an Amplitude-Phase Shift Keying (APSK) constellation
    minEuclid                -- Find minimum Euclidean distance
-   demap                    -- Contellation symbol index to bit sequence demapping
+   demap                    -- Constellation symbol index to bit sequence demapping
    modulateGray             -- Modulate bit sequences to constellation symbol sequences (w/ Gray mapping)
    demodulateGray           -- Demodulate symbol sequences (minEuclid + hard decisions) to bit sequences (assuming Gray mapping)
    detector                 -- Perform symbol detection using either the MAP (Maximum A Posteriori) or ML (Maximum Likelihood) rule
    softMapper               -- Map LLRs to soft estimates of constellation symbols with Gray mapping
    softEstimator            -- Estimate the mean and variance of the received symbols based on LLRs and a given bit mapping
-   mlse                     -- Performs Maximum Likelihood Sequence Estimation (MLSE) using the Viterbi algorithm
+   mlse                     -- Perform Maximum Likelihood Sequence Estimation (MLSE) using the Viterbi algorithm
 """
 
 """Digital modulation utilities."""
@@ -34,17 +34,17 @@ from optic.utils import bitarray2dec, dec2bitarray, llr2bitProb
 
 def grayCode(n):
     r"""
-    Gray code generator.
+    Generate a Gray code.
 
     Parameters
     ----------
     n : int
-        length of the codeword in bits.
+        Length of the codeword in bits.
 
     Returns
     -------
     code : list
-           list of binary strings of the gray code.
+        List of binary strings of the gray code.
 
     Notes
     -----
@@ -74,21 +74,35 @@ def grayCode(n):
 
 
 def grayMapping(M, constType):
-    """
-    Gray Mapping for digital modulations.
+    r"""
+    Generate the constellation symbols of digital modulations with Gray mapping.
 
     Parameters
     ----------
     M : int
-        modulation order
-    constType : 'qam', 'psk', 'pam' or 'ook'.
-        type of constellation.
+        Modulation order.
+    constType : str
+        Type of constellation: 'qam', 'psk', 'apsk', 'pam' or 'ook'.
 
     Returns
     -------
     const : np.array
-        constellation symbols (sorted according their corresponding
-        Gray bit sequence as integer decimal).
+        Constellation symbols, sorted according to their corresponding Gray bit sequence as
+        integer decimal.
+
+    Notes
+    -----
+    The points of the constellation (see :func:`qamConst`, :func:`pskConst`, :func:`apskConst`
+    and :func:`pamConst`), ordered such that consecutive points are neighbors, are associated
+    with the codewords of a Gray code (see :func:`grayCode`),
+
+    .. math::
+        x_i \longleftrightarrow g_i = i \oplus \left\lfloor i/2 \right\rfloor,
+        \qquad i = 0, \ldots, M - 1. \tag{1}
+
+    The output is ordered by codeword, i.e. ``const[k]`` is the symbol that transmits the
+    binary representation of :math:`k`, of :math:`\log_2 M` bits. The constellation is not
+    normalized (see :func:`optic.dsp.core.pnorm`).
 
     References
     ----------
@@ -245,14 +259,14 @@ def pskConst(M):
 
 
 def apskConst(M, m1=None, phaseOffset=None):
-    """
+    r"""
     Generate an Amplitude-Phase Shift Keying (APSK) constellation.
 
     Parameters
     ----------
     M : int
         Constellation order.
-    m1 : int
+    m1 : int, optional
         Number of bits used to index the radii of the constellation.
     phaseOffset : float, optional
         Phase offset applied to each ring of the constellation [rad].
@@ -261,11 +275,23 @@ def apskConst(M, m1=None, phaseOffset=None):
     Returns
     -------
     const : np.array
-        APSK constellation
+        Complex APSK constellation.
 
     Notes
     -----
-    symbols per ring is determined by :math:`m_2 = log_2(M) - m_1`, where :math:`m_1` is the number of bits used to index the rings.
+    The constellation has :math:`2^{m_1}` rings with :math:`2^{m_2}` symbols each, where
+    :math:`m_1` is the number of bits used to index the rings and :math:`m_2 = \log_2 M - m_1`.
+    The symbols are
+
+    .. math::
+        x_{i,l} = r_i\,e^{j\left(2\pi l/2^{m_2} + \phi_0\right)}, \qquad
+        r_i = \sqrt{-\ln\left[1 - \left(i - \tfrac{1}{2}\right)2^{-m_1}\right]}, \tag{1}
+
+    with :math:`i = 1, \ldots, 2^{m_1}`, :math:`l = 0, \ldots, 2^{m_2} - 1` and the phase offset
+    :math:`\phi_0`. The radii are chosen such that the distribution of the amplitudes
+    approximates the one of a circular Gaussian variable, which reduces the shaping loss of the
+    constellation.
+
     If :math:`m_1` is not provided, it is set based on M according to references [1] and [2].
 
     References
@@ -361,24 +387,28 @@ def minEuclid(symb, const):
 @njit(parallel=True, cache=True)
 def demap(indSymb, bitMap):
     """
-    Contellation symbol index to bit sequence demapping.
+    Map constellation symbol indexes to bit sequences.
 
     Parameters
     ----------
     indSymb : np.array of ints
         Indexes of received symbol sequence.
     bitMap : (M, log2(M)) np.array
-        bit-to-symbol mapping.
+        Bit-to-symbol mapping.
 
     Returns
     -------
     decBits : np.array
         Sequence of demapped bits.
 
+    Notes
+    -----
+    Each index selects a row of `bitMap`, which contains the bits of the corresponding symbol,
+    and the bits of all the symbols are concatenated in a single sequence.
+
     References
     ----------
     [1] Proakis, J. G., & Salehi, M. Digital Communications (5th Edition). McGraw-Hill Education, 2008.
-
     """
     M = bitMap.shape[0]
     b = int(np.log2(M))
@@ -391,27 +421,32 @@ def demap(indSymb, bitMap):
 
 
 def modulateGray(bits, M, constType):
-    """
+    r"""
     Modulate bit sequences to constellation symbol sequences (w/ Gray mapping).
 
     Parameters
     ----------
-    bits : array of ints
-        sequence of data bits.
+    bits : np.array of int
+        Sequence of data bits.
     M : int
-        order of the modulation format.
+        Order of the modulation format.
     constType : string
-        'qam', 'psk', 'apsk', 'pam' or 'ook'.
+        Type of constellation: 'qam', 'psk', 'apsk', 'pam' or 'ook'.
 
     Returns
     -------
-    array of complex constellation symbols
-        bits modulated to complex constellation symbols.
+    np.array
+        Sequence of modulated symbols.
+
+    Notes
+    -----
+    The sequence is divided into blocks of :math:`\log_2 M` bits, and each block is mapped to
+    the constellation symbol whose index is the integer represented by its bits, with the most
+    significant bit first (see :func:`grayMapping`). The symbols are not normalized.
 
     References
     ----------
     [1] Proakis, J. G., & Salehi, M. Digital Communications (5th Edition). McGraw-Hill Education, 2008.
-
     """
     if M != 2 and constType == "ook":
         logg.warn("OOK has only 2 symbols, but M != 2. Changing M to 2.")
@@ -426,29 +461,33 @@ def modulateGray(bits, M, constType):
 
 
 def demodulateGray(symb, M, constType):
-    """
+    r"""
     Demodulate symbol sequences to bit sequences (w/ Gray mapping).
-
-    Hard demodulation is based on minimum Euclidean distance.
 
     Parameters
     ----------
-    symb : array of complex constellation symbols
-        sequence of constellation symbols to be demodulated.
+    symb : np.array
+        Sequence of constellation symbols to be demodulated.
     M : int
-        order of the modulation format.
+        Order of the modulation format.
     constType : string
-        'qam', 'psk', 'apsk', 'pam' or 'ook'.
+        Type of constellation: 'qam', 'psk', 'apsk', 'pam' or 'ook'.
 
     Returns
     -------
-    array of ints
-        sequence of demodulated bits.
+    np.array of int
+        Sequence of demodulated bits.
+
+    Notes
+    -----
+    The demodulation is based on hard decisions: each received symbol is replaced by the
+    closest symbol of the constellation in the Euclidean sense (see :func:`minEuclid`), which
+    is mapped to its :math:`\log_2 M` bits. The received symbols should have the same scale of
+    the constellation, which is not normalized (see :func:`grayMapping`).
 
     References
     ----------
     [1] Proakis, J. G., & Salehi, M. Digital Communications (5th Edition). McGraw-Hill Education, 2008.
-
     """
     if M != 2 and constType == "ook":
         logg.warn("OOK has only 2 symbols, but M != 2. Changing M to 2.")
@@ -560,28 +599,51 @@ def detector(r, σ2, constSymb, px=None, rule="MAP"):
 
 
 def softMapper(llr, M, constType, prec=np.float32):
-    """
-    Soft mapper for Gray-mapped modulation formats.
+    r"""
+    Map LLRs to soft estimates of constellation symbols with Gray mapping.
 
     Parameters
     ----------
-    llr : 1D numpy array
-        Log-likelihood ratios (LLRs) of bits.
+    llr : np.array
+        Log-likelihood ratios (LLRs) of the bits.
     M : int
         Modulation order.
     constType : str
         Type of constellation ('qam', 'psk', 'pam', 'apsk', or 'ook').
     prec : data type, optional
-        Precision of the output (default is np.float32).
+        Precision of the bit mapping matrix (default is np.float32).
 
     Returns
     -------
-    - softMean : 1D numpy array
-        Soft mean of the constellation symbols.
+    softMean : np.array
+        Soft mean of the symbols.
+    softVar : np.array
+        Soft variance of the symbols.
 
-    - softVar : 1D numpy array
-        Soft variance of the constellation symbols.
+    Notes
+    -----
+    The soft mapper is used in iterative receivers to convert the information provided by the
+    decoder into estimates of the transmitted symbols :math:`x_k`, given by their mean and
+    variance,
 
+    .. math::
+        \bar{x}_k = \sum_{m=1}^{M} s_m\,P(x_k = s_m), \qquad
+        v_k = \sum_{m=1}^{M} |s_m|^2\,P(x_k = s_m) - |\bar{x}_k|^2, \tag{1}
+
+    where, for independent bits, the probability of each symbol is the product of the
+    probabilities of the bits :math:`b_{m,i}` of its label,
+
+    .. math::
+        P(x_k = s_m) = \prod_{i=1}^{\log_2 M} P\left(b_{k,i} = b_{m,i}\right), \qquad
+        P(b_{k,i} = 1) = \frac{1}{1 + e^{\Lambda_{k,i}}}, \tag{2}
+
+    and :math:`\Lambda_{k,i} = \ln[P(b_{k,i} = 0)/P(b_{k,i} = 1)]` are the LLRs of the bits (see
+    :func:`optic.utils.llr2bitProb`). The constellation :math:`\{s_m\}` is normalized to unit power. The
+    calculation is performed by :func:`softEstimator`.
+
+    References
+    ----------
+    [1] M. Tüchler, R. Koetter, e A. C. Singer, “Turbo equalization: principles and new results”, IEEE Transactions on Communications, vol. 50, nº 5, p. 754–767, maio 2002, doi: 10.1109/TCOMM.2002.1006557.
     """
     b = int(np.log2(M))
     constSymb = grayMapping(M, constType)
@@ -599,22 +661,49 @@ def softMapper(llr, M, constType, prec=np.float32):
 
 @njit(parallel=True, cache=True)
 def softEstimator(llr, bitMap, constSymb):
-    """
-    Estimates the mean and variance of the received symbols based on LLRs and the bit mapping.
+    r"""
+    Estimate the mean and variance of the symbols based on the LLRs and on the bit mapping.
 
     Parameters
     ----------
-    llr : ndarray of shape (numSymb, numBits)
-        Log-likelihood ratios for each bit in the symbol.
-    bitMap : ndarray of shape (M, numBits)
-        Bit mapping of constellation points (binary matrix).
-    constSymb : ndarray of shape (M,)
+    llr : np.array of shape (numSymb, numBits)
+        Log-likelihood ratios of each bit of the symbols. Values out of the interval
+        [-300, 300] are limited in place.
+    bitMap : np.array of shape (M, numBits)
+        Bit mapping of the constellation points (binary matrix).
+    constSymb : np.array of shape (M,)
         Complex-valued constellation symbols.
 
     Returns
     -------
-    softMean : ndarray of shape (numSymb,)
-    softVar : ndarray of shape (numSymb,)
+    softMean : np.array of shape (numSymb,)
+        Soft mean of the symbols.
+    softVar : np.array of shape (numSymb,)
+        Soft variance of the symbols.
+
+    Notes
+    -----
+    The mean and the variance of the symbol :math:`x_k`, given the LLRs of its bits, are
+
+    .. math::
+        \bar{x}_k = \sum_{m=1}^{M} s_m\,P(x_k = s_m), \qquad
+        v_k = \sum_{m=1}^{M} |s_m|^2\,P(x_k = s_m) - |\bar{x}_k|^2, \tag{1}
+
+    where, for independent bits, the probability of each symbol is the product of the
+    probabilities of the bits :math:`b_{m,i}` of its label,
+
+    .. math::
+        P(x_k = s_m) = \prod_{i=1}^{\log_2 M} P\left(b_{k,i} = b_{m,i}\right), \qquad
+        P(b_{k,i} = 1) = \frac{1}{1 + e^{\Lambda_{k,i}}}, \tag{2}
+
+    and :math:`\Lambda_{k,i} = \ln[P(b_{k,i} = 0)/P(b_{k,i} = 1)]` are the LLRs of the bits (see
+    :func:`optic.utils.llr2bitProb`). If the bits are known with certainty, the mean is the
+    transmitted symbol and the variance is zero. If there is no information about the bits
+    (:math:`\Lambda = 0`), the mean and the variance are those of the constellation.
+
+    References
+    ----------
+    [1] M. Tüchler, R. Koetter, e A. C. Singer, “Turbo equalization: principles and new results”, IEEE Transactions on Communications, vol. 50, nº 5, p. 754–767, maio 2002, doi: 10.1109/TCOMM.2002.1006557.
     """
     numSymb, numBits = llr.shape
     M = constSymb.shape[0]
@@ -658,26 +747,57 @@ def softEstimator(llr, bitMap, constSymb):
 
 @njit(fastmath=True, cache=True)
 def mlse(y, h, constSymb):
-    """
-    Performs Maximum Likelihood Sequence Estimation (MLSE) using the Viterbi algorithm
+    r"""
+    Perform maximum likelihood sequence estimation (MLSE) using the Viterbi algorithm.
 
     Parameters
     ----------
-    y : array-like
-        Received signal sequence
-    h : array-like
-        Channel impulse response
-    constellation : array-like
-        The available constellation symbols
+    y : np.array
+        Received signal sequence, at one sample per symbol.
+    h : np.array
+        Channel impulse response, at one sample per symbol.
+    constSymb : np.array
+        Constellation symbols, with the same scale of the received signal.
 
     Returns
     -------
-    yMLSE : ndarray
-        The MLSE decided output sequence
+    yMLSE : np.array
+        Decided sequence of symbols.
+
+    Notes
+    -----
+    For a channel with impulse response :math:`h`, of :math:`L + 1` coefficients, and additive
+    white Gaussian noise, the received signal is
+
+    .. math::
+        y[n] = \sum_{i=0}^{L} h[i]\,x[n - i] + w[n], \tag{1}
+
+    and the sequence of symbols with the maximum likelihood is the one that minimizes the
+    Euclidean distance
+
+    .. math::
+        \hat{\mathbf{x}} = \arg\min_{\mathbf{x}}\sum_{n}
+        \left|y[n] - \sum_{i=0}^{L} h[i]\,x[n - i]\right|^2. \tag{2}
+
+    The minimization is performed recursively over a trellis with :math:`M^L` states, given by
+    the last :math:`L` symbols. For each state :math:`s'` reached from the states :math:`s` with
+    the symbol :math:`x`, only the path with the smallest metric is kept,
+
+    .. math::
+        \Gamma_n(s') = \min_{s \to s'}\left[\Gamma_{n-1}(s)
+        + \left|y[n] - \hat{y}(s, x)\right|^2\right], \tag{3}
+
+    where :math:`\hat{y}(s, x)` is the noiseless output of the channel. At the end, the sequence
+    is obtained by tracing back the path with the smallest metric. All the initial states are
+    equally likely. The complexity is :math:`\mathcal{O}(M^{L+1})` per symbol.
 
     References
     ----------
-    [1] Proakis, J. G., & Salehi, M. Digital Communications (5th Edition). McGraw-Hill Education, 2008.
+    [1] J. G. Proakis e M. Salehi, Digital Communications, 5th Edition. McGraw-Hill Education, 2008.
+
+    [2] G. D. Forney, “Maximum-likelihood sequence estimation of digital sequences in the presence of intersymbol interference”, IEEE Transactions on Information Theory, vol. 18, nº 3, p. 363–378, maio 1972, doi: 10.1109/TIT.1972.1054829.
+
+    [3] A. J. Viterbi, “Error bounds for convolutional codes and an asymptotically optimum decoding algorithm”, IEEE Transactions on Information Theory, vol. 13, nº 2, p. 260–269, abr. 1967, doi: 10.1109/TIT.1967.1054010.
     """
     N = len(y)
     M = len(constSymb)

@@ -6,7 +6,7 @@ OFDM utilities (:mod:`optic.comm.ofdm`)
 .. autosummary::
    :toctree: generated/
 
-   hermit                   -- Hermitian simmetry block
+   hermit                   -- Hermitian symmetry block
    zeroPad                  -- Pad an input array with zeros on both sides
    calcSymbolRate           -- Calculate the symbol rate of a given OFDM configuration
    modulateOFDM             -- OFDM symbols modulator
@@ -22,7 +22,7 @@ from scipy.interpolate import interp1d
 
 def hermit(V):
     r"""
-    Hermitian simmetry block.
+    Hermitian symmetry block.
 
     Parameters
     ----------
@@ -32,7 +32,7 @@ def hermit(V):
     Returns
     -------
     Vh : complex-valued np.array
-        vector with hermitian simmetry
+        vector with hermitian symmetry
 
     Notes
     -----
@@ -65,7 +65,7 @@ def zeroPad(x, L):
 
     Parameters
     ----------
-    x : array_like
+    x : np.array
         Input array to be padded.
     L : int
         Number of zeros to pad on each side of the array.
@@ -77,9 +77,7 @@ def zeroPad(x, L):
 
     Notes
     -----
-    This function pads the input array `x` with `L` zeros on both sides, effectively increasing
-    its length by `2*L`.
-
+    The length of the output is :math:`N + 2L`, where :math:`N` is the length of the input.
     """
     return np.pad(x, (L, L), "constant", constant_values=0)
 
@@ -132,7 +130,7 @@ def modulateOFDM(symb, param=None):
 
     Parameters
     ----------
-    symb : np.np.array
+    symb : np.array
         Complex-valued array of modulation symbols representing the symbols sequence to be transmitted.
     param : optic.utils.parameters object, optional
         Parameters for OFDM modulation.
@@ -246,7 +244,7 @@ def demodulateOFDM(sig, param=None):
 
     Parameters
     ----------
-    sig : np.np.array
+    sig : np.array
         Complex-valued array representing the OFDM signal sequence received at one sample per symbol.
     param : optic.utils.parameters object, optional
         Parameters for OFDM demodulation.

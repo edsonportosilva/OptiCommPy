@@ -1,3 +1,16 @@
+"""
+=====================================================================
+Core DSP functions adapted to run with GPU (:mod:`optic.dsp.coreGPU`)
+=====================================================================
+
+.. autosummary::
+   :toctree: generated/
+
+   checkGPU          -- Check if a GPU is available.
+   firFilter         -- Perform FIR filtering and compensate for filter delay [GPU].
+   blockwiseFFTConv  -- Calculate convolutions in the frequency domain [GPU].
+"""
+
 """GPU-based digital signal processing utilities."""
 
 import logging as logg
@@ -32,7 +45,7 @@ def checkGPU():
 
 
 def firFilter(h, x, prec=None):
-    """
+    r"""
     Perform FIR filtering and compensate for filter delay.
 
     Parameters
@@ -41,13 +54,25 @@ def firFilter(h, x, prec=None):
         Coefficients of the FIR filter (impulse response, symmetric).
     x : np.array
         Input signal.
-    prec: cp.dtype
+    prec : cp.dtype, optional
         Size of the complex representation.
 
     Returns
     -------
     y : np.array
         Output (filtered) signal.
+
+    Notes
+    -----
+    The output is the discrete convolution of the input with the impulse response of the
+    filter, of length :math:`K`, with the group delay of the filter removed,
+
+    .. math::
+        y[n] = \sum_{k=0}^{K-1} h[k]\,x\left[n + \left\lfloor\tfrac{K-1}{2}\right\rfloor - k\right], \tag{1}
+
+    such that the output has the same length and is aligned with the input. The convolution is
+    performed on the GPU, in the frequency domain. This is the GPU version of
+    :func:`optic.dsp.core.firFilter`.
 
     References
     ----------
@@ -86,14 +111,14 @@ def firFilter(h, x, prec=None):
 
 
 def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False, prec=None):
-    """
-    Blockwise convolution in the frequency domain using the overlap-and-save FFT method.
+    r"""
+    Calculate the convolution blockwise in the frequency domain, using the overlap-and-save method.
 
     Parameters
     ----------
-    x : ndarray
+    x : np.array
         Input signal.
-    h : ndarray
+    h : np.array
         Filter impulse response.
     NFFT : int, optional
         FFT size to be used. Must be greater than the length of the filter.
@@ -108,9 +133,26 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False, prec=None):
 
     Returns
     -------
-    y : ndarray
+    y : np.array
         The filtered output signal.
 
+    Notes
+    -----
+    In the overlap-and-save method, the input is divided into blocks of :math:`N_{FFT}`
+    samples that overlap by :math:`K - 1` samples, where :math:`K` is the length of the filter.
+    Each block :math:`x_b` is filtered in the frequency domain,
+
+    .. math::
+        y_b = \mathrm{IFFT}\left\{\mathrm{FFT}\{x_b\}\cdot\mathrm{FFT}\{h\}\right\}, \tag{1}
+
+    and the first :math:`K - 1` samples of the result, corrupted by the circular convolution,
+    are discarded. Hence, each block yields :math:`N_{FFT} - K + 1` output samples. The delay of
+    the filter, :math:`\lfloor(K-1)/2\rfloor` samples, is removed from the output. This is the
+    GPU version of :func:`optic.dsp.core.blockwiseFFTConv`.
+
+    References
+    ----------
+    [1] P. S. R. Diniz, E. A. B. da Silva, e S. L. Netto, Digital Signal Processing: System Analysis and Design. Cambridge University Press, 2010.
     """
 
     if prec is None:

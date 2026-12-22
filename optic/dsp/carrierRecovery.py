@@ -7,12 +7,12 @@ DSP algorithms for carrier phase and frequency recovery (:mod:`optic.dsp.carrier
    :toctree: generated/
    :nosignatures:
 
-   bps            -- Blind phase search (BPS) carrier phase recovery algorithm.
-   ddpll          -- Decision-directed phase-locked loop (DD-PLL) carrier phase recovery algorithm.
-   viterbi        -- Viterbi & Viterbi carrier phase recovery algorithm.
-   fourthPowerFOE -- Frequency offset (FO) estimation and compensation with the 4th-power method.
-   rotationalSymmetry -- Order of the rotational symmetry of a constellation.
-   cpr            -- General function to call and configure any of the CPR algorithms in this module.
+   bps                -- Blind phase search (BPS) carrier phase recovery algorithm.
+   ddpll              -- Decision-directed phase-locked loop (DD-PLL) carrier phase recovery algorithm.
+   viterbi            -- Viterbi & Viterbi carrier phase recovery algorithm.
+   fourthPowerFOE     -- Frequency offset (FO) estimation and compensation with the 4th-power method.
+   rotationalSymmetry -- Calculate the order of the rotational symmetry of a constellation.
+   cpr                -- General function to call and configure any of the CPR algorithms in this module.
 """
 
 import logging as logg
@@ -36,18 +36,18 @@ except ImportError:
 
 
 def cpr(sigIn, param=None, symbTx=None):
-    """
-    Carrier phase recovery function (CPR)
+    r"""
+    Recover the carrier phase (CPR) and, optionally, the frequency offset of the received symbols.
 
     Parameters
     ----------
     sigIn : complex-valued np.array
-        received constellation symbols.
-    param : optic.utils.parameter object, optional
+        Received constellation symbols.
+    param : optic.utils.parameters object, optional
         Configuration parameters [default: None].
 
         - param.alg : CPR algorithm to be used ['bps', 'bpsGPU', 'ddpll', or 'viterbi'] [default: 'bps'].
-        - param.shapingFactor : shaping factor, for probabilistic shaped QAM with MB dististribution.[default: 0]
+        - param.shapingFactor : shaping factor, for probabilistic shaped QAM with MB distribution. [default: 0]
         - param.constType : constellation type ['qam', 'psk', or 'apsk']. [default: 'qam']
         - param.M : constellation order. [default: 4]
         - param.returnPhases : whether to return the estimated phase shifts along with the output signal. [default: False]
@@ -55,13 +55,13 @@ def cpr(sigIn, param=None, symbTx=None):
 
         BPS params:
 
-        - param.N : length of BPS the moving average window. [default: 35]
+        - param.N : length of the BPS moving average window. [default: 35]
         - param.B : number of BPS test phases. [default: 64]
 
         DDPLL params:
 
-        - param.tau1 : DDPLL loop filter param. 1. [default: 1/2*pi*10e6]
-        - param.tau2 : DDPLL loop filter param. 2. [default: 1/2*pi*10e6]
+        - param.tau1 : DDPLL loop filter param. 1. [default: 1/(2*pi*10e6)]
+        - param.tau2 : DDPLL loop filter param. 2. [default: 1/(2*pi*10e6)]
         - param.Kv : DDPLL loop filter gain. [default: 0.1]
         - param.Ts : symbol period. [default: 1/32e9]
         - param.pilotInd : indexes of pilot-symbol locations.
@@ -70,7 +70,7 @@ def cpr(sigIn, param=None, symbTx=None):
 
         - param.N : length of the moving average window. [default: 35]
 
-    symbTx :complex-valued np.array, optional
+    symbTx : complex-valued np.array, optional
         Transmitted symbol sequence. [default: None]
 
     Returns
@@ -78,7 +78,40 @@ def cpr(sigIn, param=None, symbTx=None):
     sigOut : complex-valued np.array
         Phase-compensated signal.
     phaseEst : real-valued np.array
-        Time-varying estimated phase-shifts.
+        Time-varying estimated phase-shifts [rad]. Only returned if param.returnPhases is
+        True.
+
+    Notes
+    -----
+    After the equalization, the received symbols are modeled as
+
+    .. math::
+        y[k] = s[k]\,e^{j\left(2\pi\Delta f kT_s + \phi[k]\right)} + n[k], \tag{1}
+
+    where :math:`s` are the transmitted symbols, :math:`\Delta f` is the frequency offset
+    between the transmitter laser and the local oscillator, :math:`T_s` is the symbol period,
+    :math:`\phi` is the phase noise of the lasers, modeled as a Wiener process, and :math:`n` is
+    the additive noise. The carrier is recovered in two steps:
+
+    1. If `runFOE` is True, :math:`\Delta f` is estimated and compensated with
+       :func:`fourthPowerFOE`. The signal is raised to the power given by the rotational
+       symmetry of the constellation for PSK and APSK, and to the 4th power otherwise.
+    2. The phase :math:`\theta[k]` that compensates :math:`\phi[k]` is estimated with the
+       algorithm selected in `alg` (see :func:`bps`, :func:`ddpll` and :func:`viterbi`), and
+       the output, normalized to unit power, is
+
+    .. math::
+        \hat{s}[k] = y'[k]\,e^{j\theta[k]}, \tag{2}
+
+    where :math:`y'` is the signal after the compensation of the frequency offset.
+
+    As a constellation with rotational symmetry of order :math:`K` (see
+    :func:`rotationalSymmetry`) is invariant to rotations of :math:`2\pi/K`, blind algorithms
+    estimate the phase with an ambiguity of multiples of :math:`2\pi/K`. The phase is
+    unwrapped assuming that it varies by less than :math:`\pi/K` between symbols. The remaining
+    constant ambiguity has to be removed later, for instance, by comparison with known
+    symbols. The variance of the phase increments, :math:`\sigma^2 = 2\pi\Delta\nu T_s`, is used
+    to calculate the estimate of the combined linewidth :math:`\Delta\nu` that is logged.
 
     References
     ----------
@@ -195,6 +228,16 @@ def rotationalSymmetry(constSymb, tol=1e-5):
         Largest integer :math:`k` for which a rotation of :math:`2\pi/k` maps the
         constellation onto itself, e.g. 4 for square QAM and :math:`M` for M-PSK.
 
+    Notes
+    -----
+    The constellation :math:`\mathcal{X}` has rotational symmetry of order :math:`k` if
+
+    .. math::
+        \left\{x\,e^{j2\pi/k} : x \in \mathcal{X}\right\} = \mathcal{X}. \tag{1}
+
+    Blind carrier recovery algorithms cannot distinguish phases that differ by multiples of
+    :math:`2\pi/k`. The condition is tested for :math:`k = M, M - 1, \ldots, 2`, where :math:`M`
+    is the number of symbols, and 1 is returned if there is no symmetry.
     """
     constSymb = np.asarray(constSymb).flatten()
     tol = tol * np.max(np.abs(constSymb))

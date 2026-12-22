@@ -16,19 +16,19 @@ Core digital signal processing utilities (:mod:`optic.dsp.core`)
    quantizer               -- Quantize the input signal using a uniform quantizer.
    lowPassFIR              -- Calculate FIR coefficients of a lowpass filter.
    decimate                -- Decimate signal.
-   resample                -- Signal resampling.
+   resample                -- Resample signal to a desired sampling rate.
    upsample                -- Upsample a signal by inserting zeros between samples.
-   symbolSync              -- Synchronizer delayed sequences of symbols.
+   symbolSync              -- Synchronize delayed sequences of symbols.
    finddelay               -- Estimate the delay between sequences of symbols.
-   pnorm                   -- Normalize the average power of each componennt of x.
-   anorm                   -- Normalize the amplitude of each componennt of x.
+   pnorm                   -- Normalize the average power of each component of x.
+   anorm                   -- Normalize the amplitude of each component of x.
    gaussianComplexNoise    -- Generate complex-valued circular Gaussian noise.
    gaussianNoise           -- Generate Gaussian noise.
    phaseNoise              -- Generate realization of a random-walk phase-noise process.
    movingAverage           -- Calculate the sliding window moving average.
    delaySignal             -- Apply a time delay to a signal.
-   blockwiseFFTConv        -- Calculates convolutions in the frequency domain.
-   freqShift               -- Applies a frequency shift to a signal.
+   blockwiseFFTConv        -- Calculate convolutions in the frequency domain.
+   freqShift               -- Apply a frequency shift to a signal.
    iqMixing                -- Add IQ mixing (IQ imbalance and skew) to a signal.
    compensateIQSkew        -- Compensate the time skew of the Q component of each mode with respect to I.
    calcMZM                 -- Fast function to be used in the Mach-Zehnder modulator (MZM) model.
@@ -737,7 +737,7 @@ def decimate(sigIn, param):
 
 
 def resample(sigIn, param):
-    """
+    r"""
     Resample signal to a desired sampling rate.
 
     Parameters
@@ -766,10 +766,17 @@ def resample(sigIn, param):
     created by the interpolation. Both filters are windowed-sinc filters with
     ``N`` coefficients (see :func:`lowPassFIR`).
 
+    In the first case, for instance, the output is
+
+    .. math::
+        y(nT_{out}) = (1 - \mu_n)\,x_f[k_n] + \mu_n\,x_f[k_n + 1], \qquad
+        k_n + \mu_n = \frac{nF_{in}}{F_{out}}, \quad 0 \leq \mu_n < 1, \tag{1}
+
+    where :math:`x_f` is the input after the anti-aliasing filter.
+
     References
     ----------
     [1] P. S. R. Diniz, E. A. B. da Silva, e S. L. Netto, Digital Signal Processing: System Analysis and Design. Cambridge University Press, 2010.
-
     """
     # check input parameters
     N = getattr(param, "N", 501)
@@ -805,8 +812,8 @@ def resample(sigIn, param):
 
 
 def symbolSync(rx, tx, SpS, mode="amp"):
-    """
-    Symbol synchronizer.
+    r"""
+    Synchronize a transmitted symbol sequence to the received one.
 
     Parameters
     ----------
@@ -826,13 +833,25 @@ def symbolSync(rx, tx, SpS, mode="amp"):
 
     Notes
     -----
+    The delay between the received signal :math:`r_n` of the mode :math:`n` and the transmitted
+    sequence :math:`s_m` is estimated from the peak of their cross-correlation,
+
+    .. math::
+        \left(\hat{m}_n, \hat{\tau}_n\right) = \arg\max_{m,\tau}\left|\sum_k
+        f(s_m[k + \tau])\,f(r_n[k])\right|, \tag{1}
+
+    where :math:`f(\cdot)` is the amplitude without its mean value (`mode` = 'amp'), which does not
+    depend on the phase of the signals, or the real part (`mode` = 'real'). In the second case,
+    the real and the imaginary parts of :math:`s_m` are considered, and rotations by multiples
+    of :math:`\pi/2` and the conjugation of the received signal are also identified and
+    applied to the output.
+
     Each received mode is associated with the transmitted sequence (and delay) it is
     most correlated with. Under strong mode mixing, two received modes may be dominated
     by the same transmitted tributary. In that case, the reference sequences are
     reassigned such that each received mode gets a distinct tributary, as required by
     data-aided MIMO equalization. Tributaries carrying delayed copies of the same symbol
     sequence are distinguished by their delays.
-
     """
     try:
         rx.shape[1]
@@ -868,13 +887,30 @@ def symbolSync(rx, tx, SpS, mode="amp"):
 
 def _symbolSyncParams(rx, tx, mode="amp", guard=2):
     """
-    Estimate the operations that synchronize tx to rx (both 2D, at the same rate).
+    Estimate the operations that synchronize tx to rx.
 
-    Returns the mode permutation `swap` (output mode k is taken from tx mode
-    swap[k]), the rotation `rot[k]` and the conjugation flag `conj[k]` applied to
-    each output mode, and the circular delay `delay[k]` (samples) to be removed.
-    Delays differing by up to `guard` samples are assumed to belong to the same
-    transmitted tributary (see :func:`_assignTributaries`).
+    Parameters
+    ----------
+    rx : np.array
+        Received sequences, one per column.
+    tx : np.array
+        Transmitted sequences, one per column, at the same rate.
+    mode : string, optional
+        Synchronization mode: "amp" (amplitude) or "real" (real part). The default is "amp".
+    guard : int, optional
+        Delays differing by up to `guard` samples are assumed to belong to the same
+        transmitted tributary (see :func:`_assignTributaries`).
+
+    Returns
+    -------
+    swap : np.array
+        Mode permutation: the output mode k is taken from the mode swap[k] of tx.
+    rot : np.array
+        Rotation (complex factor) applied to each output mode.
+    conj : np.array of bool
+        Indicates if each output mode is conjugated.
+    delay : np.array
+        Circular delay to be removed from each output mode, in samples.
     """
     nModes = rx.shape[1]
     rot = np.ones(nModes, dtype=complex)
@@ -1009,7 +1045,27 @@ def _assignTributaries(featRx, featTx, guard=2):
 
 
 def _applySymbolSync(tx, swap, rot, conj, delay):
-    """Apply the operations estimated by _symbolSyncParams to tx (2D)."""
+    """
+    Apply the operations estimated by :func:`_symbolSyncParams` to tx.
+
+    Parameters
+    ----------
+    tx : np.array
+        Transmitted sequences, one per column.
+    swap : np.array
+        Mode permutation.
+    rot : np.array
+        Rotation (complex factor) applied to each output mode.
+    conj : np.array of bool
+        Indicates if each output mode is conjugated.
+    delay : np.array
+        Circular delay to be removed from each output mode, in samples.
+
+    Returns
+    -------
+    tx : np.array
+        Synchronized sequences.
+    """
     tx = tx[:, swap]
     if np.any(rot != 1) or np.any(conj):
         tx = tx.astype(complex)
@@ -1061,7 +1117,7 @@ def finddelay(x, y):
 @njit
 def pnorm(x):
     r"""
-    Normalize the average power of each componennt of x.
+    Normalize the average power of each component of x.
 
     Parameters
     ----------
@@ -1090,7 +1146,7 @@ def pnorm(x):
 @njit
 def anorm(x):
     r"""
-    Normalize the amplitude of each componennt of x.
+    Normalize the amplitude of each component of x.
 
     Parameters
     ----------

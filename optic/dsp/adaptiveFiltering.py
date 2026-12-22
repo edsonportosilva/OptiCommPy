@@ -13,6 +13,13 @@ DSP algorithms for adaptive filtering (:mod:`optic.dsp.adaptiveFiltering`)
    realValuedFFECore    -- Real-valued feedforward equalizer core.
    complexValuedFFECore -- Complex-valued feedforward equalizer core.
    volterraCore         -- Volterra equalizer core.
+   nlmsUpBlock          -- Coefficient update of the normalized least mean squares (NLMS) algorithm.
+   ddlmsUpBlock         -- Coefficient update of the decision-directed least mean squares (DD-LMS) algorithm.
+   cmaUpBlock           -- Coefficient update of the constant modulus algorithm (CMA).
+   rdeUpBlock           -- Coefficient update of the radius-directed equalization (RDE) algorithm.
+   dardeUpBlock         -- Coefficient update of the data-aided RDE algorithm.
+   rlsUpBlock           -- Coefficient update of the recursive least squares (RLS) algorithm.
+   ddrlsUpBlock         -- Coefficient update of the decision-directed RLS (DD-RLS) algorithm.
 """
 
 """Functions for adaptive and static equalization."""
@@ -44,8 +51,8 @@ def coreAdaptEqBlockTD(
     blockLen=1,
     px=None,
 ):
-    """
-    Adaptive equalizer core processing function (block-wise, time-domain).
+    r"""
+    Run the adaptive equalizer block by block in the time domain.
 
     Parameters
     ----------
@@ -70,14 +77,14 @@ def coreAdaptEqBlockTD(
     storeCoeff : bool
         Flag indicating whether to store coefficient matrices.
     runWL : bool
-        Run widely-linear mode
+        Run widely-linear mode.
     alg : str
         Equalizer algorithm.
     constSymb : np.array
         Constellation symbols.
     prec : data type
         Precision of the computations.
-    blockLen : int
+    blockLen : int, optional
         Length of the processing block.
     px : np.array, optional
         Probability mass function of the constellation symbols (uniform if None).
@@ -94,6 +101,34 @@ def coreAdaptEqBlockTD(
         Squared absolute error array.
     Hiter : np.array
         History of coefficient matrices.
+
+    Notes
+    -----
+    With :math:`N` input and output modes, the output of the MIMO equalizer is
+
+    .. math::
+        y_m[k] = \sum_{n=1}^{N}\left(\mathbf{h}_{mn}^T\,\mathbf{x}_n[k]
+        + \bar{\mathbf{h}}_{mn}^T\,\mathbf{x}_n^*[k]\right), \qquad
+        \mathbf{x}_n[k] = \left[x_n[kS], \ldots, x_n[kS + N_t - 1]\right]^T, \tag{1}
+
+    where :math:`S` is the number of samples per symbol (``SpS``) and :math:`N_t` is the
+    number of coefficients (``nTaps``). The filters :math:`\bar{\mathbf{h}}_{mn}`, stored in
+    ``H_``, are only used in the widely-linear mode. The filter :math:`\mathbf{h}_{mn}` is
+    stored in the row :math:`m + nN` of ``H`` (with zero-based indexes).
+
+    The coefficients are kept constant in each block of ``blockLen`` symbols, and are updated
+    at the end of the block by the algorithm selected in `alg`: 'nlms' (:func:`nlmsUpBlock`),
+    'dd-lms' (:func:`ddlmsUpBlock`), 'cma' (:func:`cmaUpBlock`), 'rde' (:func:`rdeUpBlock`),
+    'da-rde' (:func:`dardeUpBlock`), 'rls' (:func:`rlsUpBlock`), 'dd-rls'
+    (:func:`ddrlsUpBlock`) or 'static' (no update).
+
+    References
+    ----------
+    [1] P. S. R. Diniz, Adaptive Filtering: Algorithms and Practical Implementation. Springer US, 2012.
+
+    [2] S. J. Savory, “Digital coherent optical receivers: Algorithms and subsystems”, IEEE Journal on Selected Topics in Quantum Electronics, vol. 16, nº 5, p. 1164–1179, set. 2010, doi: 10.1109/JSTQE.2010.2044751.
+
+    [3] E. P. Da Silva e D. Zibar, “Widely Linear Equalization for IQ Imbalance and Skew Compensation in Optical Coherent Receivers”, Journal of Lightwave Technology, vol. 34, nº 15, p. 3577–3586, ago. 2016, doi: 10.1109/JLT.2016.2577716.
     """
     nModes = sigIn.shape[1]
     indTaps = np.arange(0, nTaps)
@@ -116,7 +151,7 @@ def coreAdaptEqBlockTD(
     for _ in range(nModes - 1):
         Sd = np.concatenate((Sd, aux))
 
-    # Raios cma, rde
+    # CMA / RDE radii
     if px is None:
         pmf = np.ones(len(constSymb)) / len(constSymb)
     else:
@@ -133,7 +168,7 @@ def coreAdaptEqBlockTD(
         bEnd = min(bStart + blockLen, L)
         Lb = bEnd - bStart
 
-        # --- coeficientes congelados no início do bloco ---
+        # coefficients frozen at the start of the block
         Hb = H.copy()
         Hb_ = H_.copy()
 
@@ -222,8 +257,8 @@ def coreAdaptEqBlockTD(
 
 @njit(fastmath=True)
 def nlmsUpBlock(sigInBlock, symbRefBlock, outEqBlock, mu, H, H_, nModes, runWL, prec):
-    """
-    NLMS coefficient update for block processing.
+    r"""
+    Update the coefficients with the normalized least mean squares (NLMS) algorithm.
 
     Parameters
     ----------
@@ -241,9 +276,9 @@ def nlmsUpBlock(sigInBlock, symbRefBlock, outEqBlock, mu, H, H_, nModes, runWL, 
         Augmented coefficient matrix.
     nModes : int
         Number of modes.
-    runWL: bool
+    runWL : bool
         Run widely-linear mode.
-    prec: data type
+    prec : data type
         Precision of the computations [default: np.complex64].
 
     Returns
@@ -254,6 +289,29 @@ def nlmsUpBlock(sigInBlock, symbRefBlock, outEqBlock, mu, H, H_, nModes, runWL, 
         Updated augmented coefficient matrix.
     errSq : np.array
         Squared absolute error for the block.
+
+    Notes
+    -----
+    The coefficients are updated in the direction opposite to the gradient of the squared
+    error between the output and the reference symbols :math:`d_m`, normalized by the energy
+    of the input,
+
+    .. math::
+        \mathbf{h}_{mn} \leftarrow \mathbf{h}_{mn} + \mu\sum_k
+        \frac{e_m[k]\,\mathbf{x}_n^*[k]}{\|\mathbf{x}_n[k]\|^2}, \qquad
+        e_m[k] = d_m[k] - y_m[k], \tag{1}
+
+    where the sum includes the symbols of the block, :math:`\mathbf{h}_{mn}` is the filter from
+    the input :math:`n` to the output :math:`m`, :math:`\mathbf{x}_n[k]` is the vector with the
+    samples of the input :math:`n` used to calculate the output :math:`y_m[k]` (see
+    :func:`coreAdaptEqBlockTD`), and :math:`\mu` is the step size.
+
+    In the widely-linear mode, the filters applied to the conjugate of the input are updated
+    in the same way, replacing :math:`\mathbf{x}_n^*` by :math:`\mathbf{x}_n`.
+
+    References
+    ----------
+    [1] P. S. R. Diniz, Adaptive Filtering: Algorithms and Practical Implementation. Springer US, 2012.
     """
     Lb = sigInBlock.shape[0]
     nTaps = H.shape[1]
@@ -265,7 +323,7 @@ def nlmsUpBlock(sigInBlock, symbRefBlock, outEqBlock, mu, H, H_, nModes, runWL, 
         indUpdTaps = indMode + N * nModes
         inBlockN = sigInBlock[:, :, N]  # (Lb, nTaps)
 
-        # normalização NLMS amostra a amostra (igual à versão original)
+        # NLMS normalization, symbol by symbol
         normPerSample = np.sum(np.abs(inBlockN) ** 2, axis=1)  # (Lb,)
         for k in range(Lb):
             if normPerSample[k] == 0:  # no input energy: null update
@@ -283,8 +341,8 @@ def nlmsUpBlock(sigInBlock, symbRefBlock, outEqBlock, mu, H, H_, nModes, runWL, 
 
 @njit(fastmath=True)
 def ddlmsUpBlock(sigInBlock, constSymb, outEqBlock, mu, H, H_, nModes, runWL, prec):
-    """
-    DD-LMS coefficient update for block processing.
+    r"""
+    Update the coefficients with the decision-directed least mean squares (DD-LMS) algorithm.
 
     Parameters
     ----------
@@ -302,9 +360,9 @@ def ddlmsUpBlock(sigInBlock, constSymb, outEqBlock, mu, H, H_, nModes, runWL, pr
         Augmented coefficient matrix.
     nModes : int
         Number of modes.
-    runWL: bool
+    runWL : bool
         Run widely-linear mode.
-    prec: data type
+    prec : data type
         Precision of the computations [default: np.complex64].
 
     Returns
@@ -315,6 +373,29 @@ def ddlmsUpBlock(sigInBlock, constSymb, outEqBlock, mu, H, H_, nModes, runWL, pr
         Updated augmented coefficient matrix.
     errSq : np.array
         Squared absolute error for the block.
+
+    Notes
+    -----
+    The reference is the constellation symbol closest to the output of the equalizer,
+
+    .. math::
+        \mathbf{h}_{mn} \leftarrow \mathbf{h}_{mn} + \mu\sum_k e_m[k]\,\mathbf{x}_n^*[k], \qquad
+        e_m[k] = \hat{s}_m[k] - y_m[k], \qquad
+        \hat{s}_m[k] = \arg\min_{s \in \mathcal{X}}|y_m[k] - s|, \tag{1}
+
+    where the sum includes the symbols of the block, :math:`\mathbf{h}_{mn}` is the filter from
+    the input :math:`n` to the output :math:`m`, :math:`\mathbf{x}_n[k]` is the vector with the
+    samples of the input :math:`n` used to calculate the output :math:`y_m[k]` (see
+    :func:`coreAdaptEqBlockTD`), and :math:`\mu` is the step size.
+
+    In the widely-linear mode, the filters applied to the conjugate of the input are updated
+    in the same way, replacing :math:`\mathbf{x}_n^*` by :math:`\mathbf{x}_n`.
+
+    References
+    ----------
+    [1] P. S. R. Diniz, Adaptive Filtering: Algorithms and Practical Implementation. Springer US, 2012.
+
+    [2] S. J. Savory, “Digital coherent optical receivers: Algorithms and subsystems”, IEEE Journal on Selected Topics in Quantum Electronics, vol. 16, nº 5, p. 1164–1179, set. 2010, doi: 10.1109/JSTQE.2010.2044751.
     """
     Lb = sigInBlock.shape[0]
     indMode = np.arange(0, nModes)
@@ -340,15 +421,15 @@ def ddlmsUpBlock(sigInBlock, constSymb, outEqBlock, mu, H, H_, nModes, runWL, pr
 
 @njit(fastmath=True)
 def cmaUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
-    """
-    CMA coefficient update for block processing.
+    r"""
+    Update the coefficients with the constant modulus algorithm (CMA).
 
     Parameters
     ----------
     sigInBlock : np.array
         Input signal block.
     R : np.array
-        Correlation array.
+        Square of the CMA radius of each output (:math:`R_2` in the Notes).
     outEqBlock : np.array
         Equalized output block.
     mu : float
@@ -359,9 +440,9 @@ def cmaUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
         Augmented coefficient matrix.
     nModes : int
         Number of modes.
-    runWL: bool
+    runWL : bool
         Run widely-linear mode.
-    prec: data type
+    prec : data type
         Precision of the computations [default: np.complex64].
 
     Returns
@@ -372,11 +453,41 @@ def cmaUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
         Updated augmented coefficient matrix.
     errSq : np.array
         Squared absolute error for the block.
+
+    Notes
+    -----
+    The CMA is a blind algorithm that minimizes the cost function
+    :math:`J = \mathbb{E}\left[(R_2 - |y_m|^2)^2\right]`, i.e. the deviation of the squared
+    modulus of the output with respect to the constant [1]
+
+    .. math::
+        R_2 = \frac{\mathbb{E}\left[|s|^4\right]}{\mathbb{E}\left[|s|^2\right]}, \tag{1}
+
+    where :math:`s` are the symbols of the constellation. The stochastic gradient update is
+
+    .. math::
+        \mathbf{h}_{mn} \leftarrow \mathbf{h}_{mn}
+        + \mu\sum_k e_m[k]\,y_m[k]\,\mathbf{x}_n^*[k], \qquad
+        e_m[k] = R_2 - |y_m[k]|^2, \tag{2}
+
+    where the sum includes the symbols of the block, :math:`\mathbf{h}_{mn}` is the filter from
+    the input :math:`n` to the output :math:`m`, :math:`\mathbf{x}_n[k]` is the vector with the
+    samples of the input :math:`n` used to calculate the output :math:`y_m[k]` (see
+    :func:`coreAdaptEqBlockTD`), and :math:`\mu` is the step size.
+
+    In the widely-linear mode, the filters applied to the conjugate of the input are updated
+    in the same way, replacing :math:`\mathbf{x}_n^*` by :math:`\mathbf{x}_n`.
+
+    References
+    ----------
+    [1] D. N. Godard, “Self-Recovering Equalization and Carrier Tracking in Two-Dimensional Data Communication Systems”, IEEE Transactions on Communications, vol. 28, nº 11, p. 1867–1875, nov. 1980, doi: 10.1109/TCOM.1980.1094608.
+
+    [2] S. J. Savory, “Digital coherent optical receivers: Algorithms and subsystems”, IEEE Journal on Selected Topics in Quantum Electronics, vol. 16, nº 5, p. 1164–1179, set. 2010, doi: 10.1109/JSTQE.2010.2044751.
     """
     indMode = np.arange(0, nModes)
 
-    err = (R - np.abs(outEqBlock) ** 2).astype(prec)  # (Lb, nModes), R faz broadcast
-    prodErrOut = err * outEqBlock.astype(prec)  # equivalente a diag(err) @ diag(outEq)
+    err = (R - np.abs(outEqBlock) ** 2).astype(prec)  # (Lb, nModes), R is broadcast
+    prodErrOut = err * outEqBlock.astype(prec)  # equivalent to diag(err) @ diag(outEq)
 
     for N in range(nModes):
         indUpdTaps = indMode + N * nModes
@@ -392,15 +503,15 @@ def cmaUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
 
 @njit(fastmath=True)
 def rdeUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
-    """
-    RDE coefficient update for block processing.
+    r"""
+    Update the coefficients with the radius-directed equalization (RDE) algorithm.
 
     Parameters
     ----------
     sigInBlock : np.array
         Input signal block.
     R : np.array
-        Constellation radius array.
+        Amplitudes (radii) of the constellation symbols.
     outEqBlock : np.array
         Equalized output block.
     mu : float
@@ -411,9 +522,9 @@ def rdeUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
         Augmented coefficient matrix.
     nModes : int
         Number of modes.
-    runWL: bool
+    runWL : bool
         Run widely-linear mode.
-    prec: data type
+    prec : data type
         Precision of the computations [default: np.complex64].
 
     Returns
@@ -424,6 +535,32 @@ def rdeUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
         Updated augmented coefficient matrix.
     errSq : np.array
         Squared absolute error for the block.
+
+    Notes
+    -----
+    The RDE extends the CMA to constellations with symbols of different amplitudes. The
+    radius of the cost function is the amplitude of the constellation :math:`R_i` closest to
+    the amplitude of the output [1],
+
+    .. math::
+        \mathbf{h}_{mn} \leftarrow \mathbf{h}_{mn}
+        + \mu\sum_k e_m[k]\,y_m[k]\,\mathbf{x}_n^*[k], \qquad
+        e_m[k] = \hat{R}_m^2[k] - |y_m[k]|^2, \qquad
+        \hat{R}_m[k] = \arg\min_{R_i}\big|R_i - |y_m[k]|\big|, \tag{1}
+
+    where the sum includes the symbols of the block, :math:`\mathbf{h}_{mn}` is the filter from
+    the input :math:`n` to the output :math:`m`, :math:`\mathbf{x}_n[k]` is the vector with the
+    samples of the input :math:`n` used to calculate the output :math:`y_m[k]` (see
+    :func:`coreAdaptEqBlockTD`), and :math:`\mu` is the step size.
+
+    In the widely-linear mode, the filters applied to the conjugate of the input are updated
+    in the same way, replacing :math:`\mathbf{x}_n^*` by :math:`\mathbf{x}_n`.
+
+    References
+    ----------
+    [1] M. J. Ready e R. P. Gooch, “Blind equalization based on radius directed adaptation”, em International Conference on Acoustics, Speech, and Signal Processing, 1990, p. 1699–1702, doi: 10.1109/ICASSP.1990.115806.
+
+    [2] S. J. Savory, “Digital coherent optical receivers: Algorithms and subsystems”, IEEE Journal on Selected Topics in Quantum Electronics, vol. 16, nº 5, p. 1164–1179, set. 2010, doi: 10.1109/JSTQE.2010.2044751.
     """
     Lb = sigInBlock.shape[0]
     indMode = np.arange(0, nModes)
@@ -451,8 +588,8 @@ def rdeUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
 
 @njit(fastmath=True)
 def dardeUpBlock(sigInBlock, refBlock, outEqBlock, mu, H, H_, nModes, runWL, prec):
-    """
-    Data-aided RDE coefficient update for block processing.
+    r"""
+    Update the coefficients with the data-aided radius-directed equalization (DA-RDE) algorithm.
 
     Parameters
     ----------
@@ -470,9 +607,9 @@ def dardeUpBlock(sigInBlock, refBlock, outEqBlock, mu, H, H_, nModes, runWL, pre
         Augmented coefficient matrix.
     nModes : int
         Number of modes.
-    runWL: bool
+    runWL : bool
         Run widely-linear mode.
-    prec: data type
+    prec : data type
         Precision of the computations [default: np.complex64].
 
     Returns
@@ -483,6 +620,28 @@ def dardeUpBlock(sigInBlock, refBlock, outEqBlock, mu, H, H_, nModes, runWL, pre
         Updated augmented coefficient matrix.
     errSq : np.array
         Squared absolute error for the block.
+
+    Notes
+    -----
+    The radius of each symbol is the amplitude of the reference symbol :math:`d_m`, instead of
+    the result of a decision as in :func:`rdeUpBlock`,
+
+    .. math::
+        \mathbf{h}_{mn} \leftarrow \mathbf{h}_{mn}
+        + \mu\sum_k e_m[k]\,y_m[k]\,\mathbf{x}_n^*[k], \qquad
+        e_m[k] = |d_m[k]|^2 - |y_m[k]|^2, \tag{1}
+
+    where the sum includes the symbols of the block, :math:`\mathbf{h}_{mn}` is the filter from
+    the input :math:`n` to the output :math:`m`, :math:`\mathbf{x}_n[k]` is the vector with the
+    samples of the input :math:`n` used to calculate the output :math:`y_m[k]` (see
+    :func:`coreAdaptEqBlockTD`), and :math:`\mu` is the step size.
+
+    In the widely-linear mode, the filters applied to the conjugate of the input are updated
+    in the same way, replacing :math:`\mathbf{x}_n^*` by :math:`\mathbf{x}_n`.
+
+    References
+    ----------
+    [1] M. J. Ready e R. P. Gooch, “Blind equalization based on radius directed adaptation”, em International Conference on Acoustics, Speech, and Signal Processing, 1990, p. 1699–1702, doi: 10.1109/ICASSP.1990.115806.
     """
     indMode = np.arange(0, nModes)
 
@@ -504,8 +663,8 @@ def dardeUpBlock(sigInBlock, refBlock, outEqBlock, mu, H, H_, nModes, runWL, pre
 
 @njit(fastmath=True)
 def rlsUpBlock(sigInBlock, symbRefBlock, outEqBlock, λ, H, Sd, nModes, prec):
-    """
-    RLS coefficient update for block processing.
+    r"""
+    Update the coefficients with the recursive least squares (RLS) algorithm.
 
     Parameters
     ----------
@@ -523,7 +682,7 @@ def rlsUpBlock(sigInBlock, symbRefBlock, outEqBlock, λ, H, Sd, nModes, prec):
         Inverse correlation matrix.
     nModes : int
         Number of modes.
-    prec: data type
+    prec : data type
         Precision of the computations [default: np.complex64].
 
     Returns
@@ -535,6 +694,32 @@ def rlsUpBlock(sigInBlock, symbRefBlock, outEqBlock, λ, H, Sd, nModes, prec):
     errSq : np.array
         Squared absolute error for the block.
 
+    Notes
+    -----
+    The RLS algorithm minimizes the sum of the squared errors with respect to the reference
+    symbols :math:`d_m`, weighted by an exponential window. The inverse of the correlation
+    matrix of each input, :math:`\mathbf{S}_n`, is updated recursively for each symbol with
+    the matrix inversion lemma,
+
+    .. math::
+        \mathbf{S}_n \leftarrow \frac{1}{\lambda}\left[\mathbf{S}_n -
+        \frac{\mathbf{S}_n\mathbf{x}_n^*\mathbf{x}_n^T\mathbf{S}_n}
+        {\lambda + \mathbf{x}_n^T\mathbf{S}_n\mathbf{x}_n^*}\right], \tag{1}
+
+    .. math::
+        \mathbf{h}_{mn} \leftarrow \mathbf{h}_{mn}
+        + \sum_k e_m[k]\,\mathbf{S}_n[k]\,\mathbf{x}_n^*[k], \qquad
+        e_m[k] = d_m[k] - y_m[k], \tag{2}
+
+    where the sum includes the symbols of the block, :math:`\mathbf{h}_{mn}` is the filter from
+    the input :math:`n` to the output :math:`m`, :math:`\mathbf{x}_n[k]` is the vector with the
+    samples of the input :math:`n` used to calculate the output :math:`y_m[k]` (see
+    :func:`coreAdaptEqBlockTD`), and :math:`0 < \lambda \leq 1` is the forgetting factor. The
+    correlation between the different inputs is neglected.
+
+    References
+    ----------
+    [1] P. S. R. Diniz, Adaptive Filtering: Algorithms and Practical Implementation. Springer US, 2012.
     """
     Lb = sigInBlock.shape[0]
     nTaps = H.shape[1]
@@ -542,7 +727,7 @@ def rlsUpBlock(sigInBlock, symbRefBlock, outEqBlock, λ, H, Sd, nModes, prec):
     indTaps = np.arange(0, nTaps)
     Sd = Sd.astype(prec)
 
-    err = (symbRefBlock - outEqBlock).astype(prec)  # (Lb, nModes), já com H congelado
+    err = (symbRefBlock - outEqBlock).astype(prec)  # (Lb, nModes), with H frozen in the block
 
     for N in range(nModes):
         indUpdModes = indMode + N * nModes
@@ -574,8 +759,8 @@ def rlsUpBlock(sigInBlock, symbRefBlock, outEqBlock, λ, H, Sd, nModes, prec):
 
 @njit(fastmath=True)
 def ddrlsUpBlock(sigInBlock, constSymb, outEqBlock, λ, H, Sd, nModes, prec):
-    """
-    DD-RLS coefficient update for block processing.
+    r"""
+    Update the coefficients with the decision-directed recursive least squares (DD-RLS) algorithm.
 
     Parameters
     ----------
@@ -593,7 +778,7 @@ def ddrlsUpBlock(sigInBlock, constSymb, outEqBlock, λ, H, Sd, nModes, prec):
         Inverse correlation matrix.
     nModes : int
         Number of modes.
-    prec: data type
+    prec : data type
         Precision of the computations [default: np.complex64].
 
     Returns
@@ -604,6 +789,31 @@ def ddrlsUpBlock(sigInBlock, constSymb, outEqBlock, λ, H, Sd, nModes, prec):
         Updated inverse correlation matrix.
     errSq : np.array
         Squared absolute error for the block.
+
+    Notes
+    -----
+    The algorithm is the one of :func:`rlsUpBlock`, with the reference symbols replaced by the
+    constellation symbols :math:`\hat{s}_m` closest to the output of the equalizer. For each
+    symbol of the block,
+
+    .. math::
+        \mathbf{S}_n \leftarrow \frac{1}{\lambda}\left[\mathbf{S}_n -
+        \frac{\mathbf{S}_n\mathbf{x}_n^*\mathbf{x}_n^T\mathbf{S}_n}
+        {\lambda + \mathbf{x}_n^T\mathbf{S}_n\mathbf{x}_n^*}\right], \tag{1}
+
+    .. math::
+        \mathbf{h}_{mn} \leftarrow \mathbf{h}_{mn}
+        + \sum_k e_m[k]\,\mathbf{S}_n[k]\,\mathbf{x}_n^*[k], \qquad
+        e_m[k] = \hat{s}_m[k] - y_m[k], \tag{2}
+
+    where the sum includes the symbols of the block, :math:`\mathbf{h}_{mn}` is the filter from
+    the input :math:`n` to the output :math:`m`, :math:`\mathbf{x}_n[k]` is the vector with the
+    samples of the input :math:`n` used to calculate the output :math:`y_m[k]` (see
+    :func:`coreAdaptEqBlockTD`), and :math:`0 < \lambda \leq 1` is the forgetting factor.
+
+    References
+    ----------
+    [1] P. S. R. Diniz, Adaptive Filtering: Algorithms and Practical Implementation. Springer US, 2012.
     """
     Lb = sigInBlock.shape[0]
     nTaps = H.shape[1]
@@ -662,8 +872,8 @@ def realValuedDFECore(
     trainingMode="data-aided",
     preconvIters=1,
 ):
-    """
-    Decision feedback equalizer (DFE) core implementation.
+    r"""
+    Run the decision feedback equalizer (DFE) for real-valued signals.
 
     Parameters
     ----------
@@ -702,11 +912,37 @@ def realValuedDFECore(
         Final feedforward filter coefficients.
     b : np.array
         Final feedback filter coefficients.
+    mse : np.array
+        Squared error of each symbol.
+
+    Notes
+    -----
+    The output of the equalizer is the sum of a feedforward filter :math:`\mathbf{f}`, applied to
+    the received samples, and of a feedback filter :math:`\mathbf{b}`, applied to the previous
+    decisions, which cancels the intersymbol interference caused by the past symbols without
+    enhancing the noise,
+
+    .. math::
+        y[k] = \mathbf{f}^T\mathbf{x}[k] + \mathbf{b}^T\mathbf{d}[k], \tag{1}
+
+    where :math:`\mathbf{x}[k]` has the `nTapsFF` samples around the symbol :math:`k` and
+    :math:`\mathbf{d}[k] = \left[d[k-1], \ldots, d[k-N_{FB}]\right]^T`. The coefficients are
+    updated with the LMS algorithm,
+
+    .. math::
+        e[k] = d[k] - y[k], \qquad
+        \mathbf{f} \leftarrow \mathbf{f} + \mu\,e[k]\,\mathbf{x}[k], \qquad
+        \mathbf{b} \leftarrow \mathbf{b} + \mu\,e[k]\,\mathbf{d}[k], \tag{2}
+
+    where :math:`d[k]` is the reference: the symbol of `symbRef` in the first `nTrain` symbols
+    and the constellation symbol closest to :math:`y[k]` in the remaining ones. The
+    coefficients are adapted only during the training if `trainingMode` is 'data-aided', or
+    over the whole sequence if it is 'fulltime'. The first `nTrain` symbols are processed
+    `preconvIters` times.
 
     References
     ----------
-    [1] Proakis, J. G., & Salehi, M. (2008). Digital Communications (5th Edition). McGraw-Hill Education.
-
+    [1] J. G. Proakis e M. Salehi, Digital Communications, 5th Edition. McGraw-Hill Education, 2008.
     """
     L = len(sigIn)  # number of input samples
     N = int((L - nTapsFF + nTapsFF % 2) // SpS)  # number of input symbols
@@ -784,8 +1020,8 @@ def complexValuedDFECore(
     trainingMode="data-aided",
     preconvIters=1,
 ):
-    """
-    Decision feedback equalizer (DFE) core implementation for complex-valued signals.
+    r"""
+    Run the decision feedback equalizer (DFE) for complex-valued signals.
 
     Parameters
     ----------
@@ -824,11 +1060,37 @@ def complexValuedDFECore(
         Final feedforward filter coefficients.
     b : np.array
         Final feedback filter coefficients.
+    mse : np.array
+        Squared error of each symbol.
+
+    Notes
+    -----
+    The output of the equalizer is the sum of a feedforward filter :math:`\mathbf{f}`, applied to
+    the received samples, and of a feedback filter :math:`\mathbf{b}`, applied to the previous
+    decisions, which cancels the intersymbol interference caused by the past symbols without
+    enhancing the noise,
+
+    .. math::
+        y[k] = \mathbf{f}^T\mathbf{x}[k] + \mathbf{b}^T\mathbf{d}[k], \tag{1}
+
+    where :math:`\mathbf{x}[k]` has the `nTapsFF` samples around the symbol :math:`k` and
+    :math:`\mathbf{d}[k] = \left[d[k-1], \ldots, d[k-N_{FB}]\right]^T`. The coefficients are
+    updated with the LMS algorithm,
+
+    .. math::
+        e[k] = d[k] - y[k], \qquad
+        \mathbf{f} \leftarrow \mathbf{f} + \mu\,e[k]\,\mathbf{x}^*[k], \qquad
+        \mathbf{b} \leftarrow \mathbf{b} + \mu\,e[k]\,\mathbf{d}^*[k], \tag{2}
+
+    where :math:`d[k]` is the reference: the symbol of `symbRef` in the first `nTrain` symbols
+    and the constellation symbol closest to :math:`y[k]` in the remaining ones. The
+    coefficients are adapted only during the training if `trainingMode` is 'data-aided', or
+    over the whole sequence if it is 'fulltime'. The first `nTrain` symbols are processed
+    `preconvIters` times.
 
     References
     ----------
-    [1] Proakis, J. G., & Salehi, M. (2008). Digital Communications (5th Edition). McGraw-Hill Education.
-
+    [1] J. G. Proakis e M. Salehi, Digital Communications, 5th Edition. McGraw-Hill Education, 2008.
     """
     L = len(sigIn)  # number of input samples
     N = int((L - nTapsFF + nTapsFF % 2) // SpS)  # number of input symbols
@@ -904,8 +1166,8 @@ def realValuedFFECore(
     trainingMode="data-aided",
     preconvIters=1,
 ):
-    """
-    Decision-directed feedforward equalizer (FFE) core implementation.
+    r"""
+    Run the feedforward equalizer (FFE) for real-valued signals.
 
     Parameters
     ----------
@@ -938,11 +1200,32 @@ def realValuedFFECore(
         Equalized output signal.
     f : np.array
         Final feedforward filter coefficients.
+    mse : np.array
+        Squared error of each symbol.
+
+    Notes
+    -----
+    The output of the equalizer is
+
+    .. math::
+        y[k] = \mathbf{f}^T\mathbf{x}[k], \tag{1}
+
+    where :math:`\mathbf{x}[k]` has the `nTaps` samples around the symbol :math:`k`. The
+    coefficients are updated with the LMS algorithm,
+
+    .. math::
+        e[k] = d[k] - y[k], \qquad
+        \mathbf{f} \leftarrow \mathbf{f} + \mu\,e[k]\,\mathbf{x}[k], \tag{2}
+
+    where :math:`d[k]` is the reference: the symbol of `symbRef` in the first `nTrain` symbols
+    and the constellation symbol closest to :math:`y[k]` in the remaining ones. The
+    coefficients are adapted only during the training if `trainingMode` is 'data-aided', or
+    over the whole sequence if it is 'fulltime'. The first `nTrain` symbols are processed
+    `preconvIters` times.
 
     References
     ----------
-    [1] Proakis, J. G., & Salehi, M. (2008). Digital Communications (5th Edition). McGraw-Hill Education.
-
+    [1] J. G. Proakis e M. Salehi, Digital Communications, 5th Edition. McGraw-Hill Education, 2008.
     """
     L = len(sigIn)  # number of input samples
     N = int((L - nTaps + nTaps % 2) // SpS)  # number of input symbols
@@ -1011,8 +1294,8 @@ def complexValuedFFECore(
     trainingMode="data-aided",
     preconvIters=1,
 ):
-    """
-    Decision-directed feedforward equalizer (FFE) core implementation for complex-valued signals.
+    r"""
+    Run the feedforward equalizer (FFE) for complex-valued signals.
 
     Parameters
     ----------
@@ -1045,10 +1328,32 @@ def complexValuedFFECore(
         Equalized output signal.
     f : np.array
         Final feedforward filter coefficients.
+    mse : np.array
+        Squared error of each symbol.
+
+    Notes
+    -----
+    The output of the equalizer is
+
+    .. math::
+        y[k] = \mathbf{f}^T\mathbf{x}[k], \tag{1}
+
+    where :math:`\mathbf{x}[k]` has the `nTaps` samples around the symbol :math:`k`. The
+    coefficients are updated with the LMS algorithm,
+
+    .. math::
+        e[k] = d[k] - y[k], \qquad
+        \mathbf{f} \leftarrow \mathbf{f} + \mu\,e[k]\,\mathbf{x}^*[k], \tag{2}
+
+    where :math:`d[k]` is the reference: the symbol of `symbRef` in the first `nTrain` symbols
+    and the constellation symbol closest to :math:`y[k]` in the remaining ones. The
+    coefficients are adapted only during the training if `trainingMode` is 'data-aided', or
+    over the whole sequence if it is 'fulltime'. The first `nTrain` symbols are processed
+    `preconvIters` times.
 
     References
     ----------
-    [1] Proakis, J. G., & Salehi, M. (2008). Digital Communications (5th Edition). McGraw-Hill Education.
+    [1] J. G. Proakis e M. Salehi, Digital Communications, 5th Edition. McGraw-Hill Education, 2008.
     """
     L = len(sigIn)  # number of input samples
     N = int((L - nTaps + nTaps % 2) // SpS)  # number of input symbols
@@ -1119,8 +1424,8 @@ def volterraCore(
     trainingMode="data-aided",
     preconvIters=1,
 ):
-    """
-    Decision-directed Volterra equalizer core implementation
+    r"""
+    Run the Volterra equalizer for real-valued signals.
 
     Parameters
     ----------
@@ -1161,11 +1466,36 @@ def volterraCore(
         Final quadratic filter coefficients.
     h3 : np.array
         Final cubic filter coefficients.
+    mse : np.array
+        Squared error of each symbol.
+
+    Notes
+    -----
+    The Volterra series describes nonlinear systems with memory. The output of the
+    equalizer is the sum of a linear, a quadratic and (if `order` is 3) a cubic filter,
+
+    .. math::
+        y[k] = \sum_i h_1[i]\,x_i + \sum_{i,j} h_2[i,j]\,x_ix_j
+        + \sum_{i,j,l} h_3[i,j,l]\,x_ix_jx_l, \tag{1}
+
+    where :math:`x_i` are the received samples around the symbol :math:`k`. The coefficients
+    are updated with the LMS algorithm, with a smaller step size in the nonlinear terms,
+
+    .. math::
+        h_1[i] \leftarrow h_1[i] + \mu\,e[k]\,x_i, \quad
+        h_2[i,j] \leftarrow h_2[i,j] + \frac{\mu}{2}e[k]\,x_ix_j, \quad
+        h_3[i,j,l] \leftarrow h_3[i,j,l] + \frac{\mu}{7}e[k]\,x_ix_jx_l, \tag{2}
+
+    with the error :math:`e[k] = d[k] - y[k]`,
+    where :math:`d[k]` is the reference: the symbol of `symbRef` in the first `nTrain` symbols
+    and the constellation symbol closest to :math:`y[k]` in the remaining ones. The
+    coefficients are adapted only during the training if `trainingMode` is 'data-aided', or
+    over the whole sequence if it is 'fulltime'. The first `nTrain` symbols are processed
+    `preconvIters` times.
 
     References
     ----------
-    [1] Diniz, P. R., da Silva, E. A. B., & Netto, S. L. Adaptive Filtering: Algorithms and Practical Implementation. Springer Science & Business Media, 2010.
-
+    [1] P. S. R. Diniz, Adaptive Filtering: Algorithms and Practical Implementation. Springer US, 2012.
     """
     n1Taps = h1.shape[0]
     n2Taps = h2.shape[0]
@@ -1281,9 +1611,9 @@ def coreAdaptEqBlockFD(
     Nfft,
     px=None,
 ):
-    """
-    Adaptive equalizer core processing function (block-wise, frequency-domain)
-  
+    r"""
+    Run the adaptive equalizer block by block in the frequency domain.
+
     Parameters
     ----------
     sigIn : np.array
@@ -1307,7 +1637,7 @@ def coreAdaptEqBlockFD(
     storeCoeff : bool
         Flag indicating whether to store coefficient matrices.
     runWL : bool
-        Run widely-linear mode
+        Run widely-linear mode.
     alg : str
         Equalizer algorithm.
     constSymb : np.array
@@ -1322,7 +1652,7 @@ def coreAdaptEqBlockFD(
         "freeze" interval (see Notes).
     px : np.array, optional
         Probability mass function of the constellation symbols (uniform if None).
- 
+
     Returns
     -------
     sigOut : np.array
@@ -1335,9 +1665,25 @@ def coreAdaptEqBlockFD(
         Squared absolute error array.
     Hiter : np.array
         History of coefficient matrices.
- 
+
     Notes
     -----
+    With :math:`N` input and output modes, the output of the MIMO equalizer is
+
+    .. math::
+        y_m[k] = \sum_{n=1}^{N}\left(\mathbf{h}_{mn}^T\,\mathbf{x}_n[k]
+        + \bar{\mathbf{h}}_{mn}^T\,\mathbf{x}_n^*[k]\right), \qquad
+        \mathbf{x}_n[k] = \left[x_n[kS], \ldots, x_n[kS + N_t - 1]\right]^T, \tag{1}
+
+    where :math:`S` is the number of samples per symbol (``SpS``) and :math:`N_t` is the
+    number of coefficients (``nTaps``). The filters :math:`\bar{\mathbf{h}}_{mn}`, stored in
+    ``H_``, are only used in the widely-linear mode. The filter :math:`\mathbf{h}_{mn}` is
+    stored in the row :math:`m + nN` of ``H`` (with zero-based indexes).
+
+    The result of Eq. (1) and the updates of the coefficients are the same as the ones of
+    :func:`coreAdaptEqBlockTD` with blocks of ``(Nfft - nTaps + 1) // SpS`` symbols, but the
+    calculations are performed with FFTs.
+
     **Filtering — overlap-and-save.** For a block starting at symbol index
     `bStart`, the algorithm reads a window of `Nfft` consecutive input
     samples starting at sample `bStart*SpS`, computes its `Nfft`-point
@@ -1349,7 +1695,7 @@ def coreAdaptEqBlockFD(
     group delay: output symbol `ind` is formed from input samples `ind*SpS`
     up to `ind*SpS + nTaps - 1` (`coreAdaptEqBlockTD`'s `indIn = indTaps +
     ind*SpS`), i.e. it looks *forward* rather than backward in time.
- 
+
     The remaining `Nvalid = Nfft - nTaps + 1` samples of the discarded-first
     result are exact, uncorrupted linear-convolution outputs at the full
     (un-decimated) sample rate; every `SpS`-th one of them is a valid
@@ -1358,7 +1704,7 @@ def coreAdaptEqBlockFD(
     `SpS`) are simply discarded and transparently recomputed as part of the
     next block's window; consecutive windows overlap whenever `nTaps > SpS`,
     as expected in overlap-and-save.
- 
+
     With `nModes` propagation modes, the MIMO filter is a set of `nModes^2`
     FIR filters, one per (input mode, output mode) pair: `H[m + N*nModes,
     :]` is the response from input mode `N` to output mode `m`. In the
@@ -1367,15 +1713,19 @@ def coreAdaptEqBlockFD(
     a small `nModes x nModes` matrix `H(f)` multiplies the `nModes`-vector
     `X(f)`. This is computed for every bin at once with a single
     `np.einsum`, instead of a `nModes x nModes` nested Python loop.
- 
+
     **Adaptation — FFT correlation theorem (LMS family only).** The tap
     update of any LMS-type algorithm (`nlms`, `cma`, `dd-lms`, `rde`,
     `da-rde`) is, at its core, a cross-correlation between an "error-like"
     signal and the equalizer input, evaluated at lags `t = 0..nTaps-1`.
     The FFT correlation theorem lets that correlation be computed for all `nTaps`
     lags at once from two spectra instead of a `Lb x nTaps` time-domain sum:
-    `corr(a, b)[t] = sum_n a[n] conj(b[n+t]) = conj(IFFT(conj(FFT(a)) *
-    FFT(b)))[t]`. Since the error only exists at the (sparsely spaced)
+
+    .. math::
+        r_{ab}[t] = \sum_n a[n]\,b^*[n + t]
+        = \left(\mathrm{IFFT}\left\{\mathrm{FFT}\{a\}^*\,\mathrm{FFT}\{b\}\right\}[t]\right)^*. \tag{2}
+
+    Since the error only exists at the (sparsely spaced)
     symbol instants, it is first "upsampled" — zero-inserted between
     symbols — before taking its FFT; the input spectrum needed here is the
     very same `Xf` already computed for the filtering step above, so it is
@@ -1383,13 +1733,21 @@ def coreAdaptEqBlockFD(
     `cmaUpBlock`, `ddlmsUpBlock`, `rdeUpBlock` and `dardeUpBlock`'s gradient
     exactly, without calling those functions (their body *is* the
     time-domain sum) or building `sigInBlock` at all for these algorithms.
- 
+
     `rls` and `dd-rls` have no such shortcut: their state `Sd` (the inverse
     input-correlation matrix) is updated through a recursive
     matrix-inversion-lemma step that is inherently sequential and has no
     simple frequency-domain form, so these two algorithms still build
     `sigInBlock` and call the shared `rlsUpBlock`/`ddrlsUpBlock`, exactly as
     `coreAdaptEqBlockTD` does. `static` performs no adaptation at all.
+
+    References
+    ----------
+    [1] J. J. Shynk, “Frequency-domain and multirate adaptive filtering”, IEEE Signal Processing Magazine, vol. 9, nº 1, p. 14–37, jan. 1992, doi: 10.1109/79.109205.
+
+    [2] P. S. R. Diniz, Adaptive Filtering: Algorithms and Practical Implementation. Springer US, 2012.
+
+    [3] S. J. Savory, “Digital coherent optical receivers: Algorithms and subsystems”, IEEE Journal on Selected Topics in Quantum Electronics, vol. 16, nº 5, p. 1164–1179, set. 2010, doi: 10.1109/JSTQE.2010.2044751.
     """
     nModes = sigIn.shape[1]
     indTaps = np.arange(nTaps)

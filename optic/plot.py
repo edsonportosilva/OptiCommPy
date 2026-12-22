@@ -227,7 +227,7 @@ def plotColoredConst(
     ax=None,
 ):
     """
-    Colored constellation scatter plot.
+    Plot a constellation with the symbols colored according to the decisions.
 
     Parameters
     ----------
@@ -235,7 +235,7 @@ def plotColoredConst(
         Complex-valued constellation symbols.
     constSymb : np.array
         Complex-valued constellation symbols used for detection.
-    px : array_like, optional
+    px : np.array, optional
         Prior probabilities of symbols.
     SNR : float, optional
         Signal-to-Noise Ratio (SNR) in decibels (dB). Default is 20 dB.
@@ -260,8 +260,8 @@ def plotColoredConst(
 
     Notes
     -----
-    This function generates a scatter plot of complex-valued constellation symbols with colors
-    representing the corresponding decided constellation symbols based on detection results.
+    The color of each symbol corresponds to the constellation symbol decided by the detector (see
+    :func:`optic.comm.modulation.detector`).
 
     The detected symbols are determined using a detector based on the provided input symbols, noise
     variance, detection rule, and prior probabilities (if available).
@@ -295,13 +295,13 @@ def plotDecisionBoundaries(
     ax=None,
 ):
     """
-    Plot decision boundaries for a given constellation symbols.
+    Plot the decision boundaries of a given constellation.
 
     Parameters
     ----------
-    constSymb : array_like
+    constSymb : np.array
         An array of complex constellation symbols.
-    px : array_like, optional
+    px : np.array, optional
         Prior probabilities for each symbol in `constSymb`. If None, equal probabilities are assumed.
     SNR : float, optional
         Signal-to-noise ratio in decibels (dB). Default is 20.
@@ -330,7 +330,7 @@ def plotDecisionBoundaries(
 
     Notes
     -----
-    This function plots decision boundaries for a given set of constellation symbols in the complex plane.
+    The decision boundaries are plotted in the complex plane.
     It uses the specified signal-to-noise ratio (SNR), detection rule, and prior probabilities (if available)
     to determine the decision boundaries.
 
@@ -466,7 +466,7 @@ def eyediagram(
 
     Parameters
     ----------
-    sigIn : array-like
+    sigIn : np.array
         Input signal waveform. A complex signal is plotted as two eye diagrams, one
         for its real part and one for its imaginary part.
     Nsamples : int
@@ -661,7 +661,7 @@ def animateConstGIF(
 
     Parameters
     ----------
-    x : numpy.ndarray
+    x : np.array
         Complex-valued signal to be animated.
     figName : str
         Figure file name with folder path.
