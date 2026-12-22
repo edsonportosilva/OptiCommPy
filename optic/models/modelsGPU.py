@@ -625,6 +625,7 @@ def manakovSSFwRaman(Ei, param):
     # signal and noise power profiles along the span
     paramRaman = parameters()
     paramRaman.L = param.Lspan
+    paramRaman.Fc = param.Fc
     paramRaman.alphaSignal = param.alpha
     paramRaman.alphaPump = param.alphaPump
     paramRaman.gr = param.ramanGr

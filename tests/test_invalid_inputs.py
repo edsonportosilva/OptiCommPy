@@ -51,6 +51,7 @@ pumps = {"pump_signal": np.array([0.1, 0.1]), "pump_lambda": np.array([980e-9])}
         (lambda: edfaArgs(edfa(type="gain")), "edfaSM.type"),
         (lambda: edfaArgs(edfa(file="missing.dat")), "doesn't exist"),
         (lambda: edfaArgs(edfa(algo="Desurvire")), "edfaSM.algo"),
+        (lambda: edfaSM(field, 1e12, 193e12, edfa(algo="Saleh")), "edfaSM.algo"),
         (lambda: edfParams(edfaArgs(edfa(fileunit="km"))), "edfaSM.fileunit"),
         (lambda: edfParams(edfaArgs(edfa(gmtc="LP99"))), "model invalid"),
         (lambda: edfaSM(field, 1e12, 193e12, edfa(type="gain")), "edfaSM.type"),

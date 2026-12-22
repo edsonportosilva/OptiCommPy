@@ -28,6 +28,9 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- `edfaSM` failed with parameter files that give the absorption and emission cross-sections, such as `EDF.dat`.
+- `edfaSM` logs an error and returns `None` for the algorithms `Saleh`, `Jopson` and `Inhomogeneous`, which are not implemented, instead of failing with an undefined variable.
+- `manakovSSFwRaman` calculated the Raman ASE noise for 193.1 THz, regardless of `param.Fc`.
 - `cpr` with `bps` or `bpsGPU`: the estimated phase jumped between equivalent angles for PSK and APSK constellations with more than 4 symbols, and phases outside the interval of π/2 could not be tracked for BPSK. The test phases and the unwrapping now follow the rotational symmetry of the constellation.
 - `cpr`: the frequency offset estimation was unreliable for APSK constellations, mainly with 64 or more symbols. The power used is now the order of the rotational symmetry of the constellation instead of `M`, which also increases the estimation range.
 - `cpr` with `ddpll` failed for one-dimensional signals, unless two-dimensional reference symbols were given.

@@ -152,9 +152,11 @@ class TestGPUChannel:
         Ei = np.full((2**15, 2), 1e-12, dtype=complex)
         param = self.channel()
         param.Ltotal, param.amp, param.ramanGain = 80, None, 14
+        param.Fc = 230e12
         Eo = manakovSSFwRaman(Ei, param)
 
         paramRaman = ramanParams()
+        paramRaman.Fc = param.Fc
         paramRaman.totalPumpPower = calcRamanPumpPower(14, paramRaman)
         Nase = ramanPowerProfile(paramRaman)[1][-1]
 

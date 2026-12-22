@@ -602,8 +602,8 @@ def edfParams(paramEdfa):
         paramEdf.absCross = fileT[:, 1]
         paramEdf.emiCross = fileT[:, 2]
         # Doping profile is uniform with density RHO.
-        paramEdf.absCoef = paramEdfa.absCross * paramEdfa.rho * gamma
-        paramEdf.gainCoef = paramEdfa.emiCross * paramEdfa.rho * gamma
+        paramEdf.absCoef = paramEdf.absCross * paramEdfa.rho * gamma
+        paramEdf.gainCoef = paramEdf.emiCross * paramEdfa.rho * gamma
     return paramEdf
 
 
@@ -648,8 +648,7 @@ def edfaArgs(paramEdfa):
     Notes
     -----
     If the control mode or the algorithm is invalid, or if the Giles parameter file does not
-    exist, an error is logged and None is returned. The algorithms 'Saleh', 'Jopson' and
-    'Inhomogeneous' are recognized, but are not implemented yet.
+    exist, an error is logged and None is returned.
     """
     # gain or power control parameters
     paramEdfa.type = getattr(paramEdfa, "type", "AGC")
@@ -699,16 +698,8 @@ def edfaArgs(paramEdfa):
         logg.error(f"{paramEdfa.file} file doesn't exist.")
         return None
     # Verify algorithm argument
-    if paramEdfa.algo not in (
-        "Giles_spatial",
-        "Giles_spectrum",
-        "Saleh",
-        "Jopson",
-        "Inhomogeneous",
-    ):
-        logg.error(
-            "edfaSM.algo invalid argument - [Giles_spatial, Giles_spectrum, Saleh, Jopson, Inhomogeneous]."
-        )
+    if paramEdfa.algo not in ("Giles_spatial", "Giles_spectrum"):
+        logg.error("edfaSM.algo invalid argument - [Giles_spatial, Giles_spectrum].")
         return None
 
     return paramEdfa
