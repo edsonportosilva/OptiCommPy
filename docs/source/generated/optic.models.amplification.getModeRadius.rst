@@ -1,6 +1,6 @@
-﻿optic.models.amplification.get\_spectrum
+﻿optic.models.amplification.getModeRadius
 ========================================
 
 .. currentmodule:: optic.models.amplification
 
-.. autofunction:: get_spectrum
+.. autofunction:: getModeRadius

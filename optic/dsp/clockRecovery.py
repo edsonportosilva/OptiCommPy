@@ -229,19 +229,19 @@ def gardnerClockRecovery(sigIn, param=None):
 
     Ln = sigOut.shape[0]
 
-    t_nco_values = np.zeros(sigOut.shape, dtype=np.float64)
-    last_n = 0
+    tNcoValues = np.zeros(sigOut.shape, dtype=np.float64)
+    lastInd = 0
     logg.info(f"Running clock recovery...")
 
     for indMode in range(nModes):
         intPart = 0
-        t_nco = 0
+        tNco = 0
 
         n = 2
         m = 2
 
         while n < Ln - 1 and m < nSamples - 2:
-            sigOut[n, indMode] = interpolator(sigIn[m - 2 : m + 2, indMode], t_nco)
+            sigOut[n, indMode] = interpolator(sigIn[m - 2 : m + 2, indMode], tNco)
 
             if n % 2 == 0:
                 if isNyquist:
@@ -254,48 +254,48 @@ def gardnerClockRecovery(sigIn, param=None):
                 propPart = kp * ted
                 loopFilterOut = propPart + intPart
 
-                t_nco -= loopFilterOut
+                tNco -= loopFilterOut
 
             # NCO clock gap
-            if t_nco > 1:
-                t_nco -= 1  # shift t_nco backward by one sample
+            if tNco > 1:
+                tNco -= 1  # shift tNco backward by one sample
                 n -= 1  # shift index of next vector for TED calculation backward by one sample
-            elif t_nco < -1:
-                t_nco += 1  # shift t_nco foward by one sample
+            elif tNco < -1:
+                tNco += 1  # shift tNco foward by one sample
                 n += 2  # shift index of next vector for TED calculation forward by two samples
                 m += 1  # shift index of next interpolating vector forward by one sample
             else:
                 n += 1
                 m += 1
 
-            t_nco_values[n, indMode] = t_nco
+            tNcoValues[n, indMode] = tNco
 
-        if n > last_n:
-            last_n = n
+        if n > lastInd:
+            lastInd = n
 
         logg.info(
-            f"Estimated clock drift mode {indMode}: {calcClockDrift(t_nco_values[:, indMode])[0]:.2f} ppm"
+            f"Estimated clock drift mode {indMode}: {calcClockDrift(tNcoValues[:, indMode])[0]:.2f} ppm"
         )
 
-    sigOut = sigOut[0:last_n, :]
+    sigOut = sigOut[0:lastInd, :]
 
     if input1D:
         # If input was 1D, return a 1D array
         sigOut = sigOut.flatten()
 
     if returnTiming:
-        return sigOut, t_nco_values
+        return sigOut, tNcoValues
     else:
         return sigOut
 
 
-def calcClockDrift(t_nco_values):
+def calcClockDrift(tNcoValues):
     r"""
     Calculate the clock drift in parts per million (ppm) from the delays of the NCO.
 
     Parameters
     ----------
-    t_nco_values : np.array
+    tNcoValues : np.array
         Relative time delays provided by the NCO to the interpolator, in samples (see
         :func:`gardnerClockRecovery`), with one column per mode.
 
@@ -319,24 +319,24 @@ def calcClockDrift(t_nco_values):
     :math:`2 \times 10^6/|\Delta_{ppm}|` samples. Otherwise, the result is NaN.
     """
     try:
-        t_nco_values.shape[1]
+        tNcoValues.shape[1]
         input1D = False
     except IndexError:
-        t_nco_values = t_nco_values.reshape(len(t_nco_values), 1)
+        tNcoValues = tNcoValues.reshape(len(tNcoValues), 1)
         input1D = True
 
-    timingError = t_nco_values - np.mean(t_nco_values)
+    timingError = tNcoValues - np.mean(tNcoValues)
 
     t = np.arange(timingError.shape[0])
 
-    nModes = t_nco_values.shape[1]
+    nModes = tNcoValues.shape[1]
     ppm = np.zeros(nModes)
 
     for indMode in range(nModes):
         peaks, _ = find_peaks(np.abs(np.diff(timingError[:, indMode])), height=0.5)
-        mean_period = np.mean(np.diff(t[peaks]))  # mean period of t_nco_values
-        fo = 1 / mean_period
-        ppm[indMode] = np.sign(np.mean(t_nco_values)) * fo * 1e6
+        meanPeriod = np.mean(np.diff(t[peaks]))  # mean period of tNcoValues
+        fo = 1 / meanPeriod
+        ppm[indMode] = np.sign(np.mean(tNcoValues)) * fo * 1e6
 
     if input1D:
         # If input was 1D, return a 1D array

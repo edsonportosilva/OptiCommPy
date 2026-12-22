@@ -12,6 +12,7 @@ Physical Models
 
 .. automodule:: optic.models.amplification
     :members:
+    :exclude-members: get_spectrum, get_mode_radius, power_meter
     :noindex:
 
 .. automodule:: optic.models.manakovCore

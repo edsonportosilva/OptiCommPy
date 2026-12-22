@@ -567,14 +567,14 @@ def detector(r, σ2, constSymb, px=None, rule="MAP"):
 
     if rule == "MAP":
         for ii, ri in enumerate(r):  # for each received symbol
-            log_probMetric = np.zeros(constSymb.size)
+            logProbMetric = np.zeros(constSymb.size)
 
             # calculate MAP probability metric
             # calculate log(P(sm|r)) = log(p(r|sm)*P(sm)) for m= 1,2,...,M
-            log_probMetric = -np.abs(ri - constSymb) ** 2 / σ2 + np.log(px)
+            logProbMetric = -np.abs(ri - constSymb) ** 2 / σ2 + np.log(px)
 
             # find the constellation symbol with the largest P(sm|r)
-            indDec[ii] = np.argmax(log_probMetric)
+            indDec[ii] = np.argmax(logProbMetric)
 
             # make the decision in favor of the symbol with the largest metric
             decided[ii] = constSymb[indDec[ii]]
@@ -733,14 +733,14 @@ def softEstimator(llr, bitMap, constSymb):
             probSymbs[m] = prob
 
         # Compute soft mean and variance
-        acc_mean = 0.0 + 0.0j
-        acc_var = 0.0
+        accMean = 0.0 + 0.0j
+        accVar = 0.0
         for m in range(M):
-            acc_mean += constSymb[m] * probSymbs[m]
-            acc_var += absConst2[m] * probSymbs[m]
+            accMean += constSymb[m] * probSymbs[m]
+            accVar += absConst2[m] * probSymbs[m]
 
-        softMean[i] = acc_mean
-        softVar[i] = acc_var - np.abs(acc_mean) ** 2
+        softMean[i] = accMean
+        softVar[i] = accVar - np.abs(accMean) ** 2
 
     return softMean, softVar
 

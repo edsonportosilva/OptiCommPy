@@ -563,29 +563,29 @@ def sumProductAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
     # Graph structure pre-computation for edge-based message storage
 
     # Offsets for check nodes
-    check_offsets = np.zeros(m + 1, dtype=np.int32)
+    checkOffsets = np.zeros(m + 1, dtype=np.int32)
     for c in range(m):
-        check_offsets[c + 1] = check_offsets[c] + len(checkNodes[c])
+        checkOffsets[c + 1] = checkOffsets[c] + len(checkNodes[c])
 
-    E = check_offsets[m]  # Total number of edges in the graph
+    E = checkOffsets[m]  # Total number of edges in the graph
 
     # Offsets for variable nodes
-    var_offsets = np.zeros(n + 1, dtype=np.int32)
+    varOffsets = np.zeros(n + 1, dtype=np.int32)
     for v in range(n):
-        var_offsets[v + 1] = var_offsets[v] + len(varNodes[v])
+        varOffsets[v + 1] = varOffsets[v] + len(varNodes[v])
 
     # Cross-mapping: maps each variable node connection to the global edge array
-    var_edge_indices = np.zeros(E, dtype=np.int32)
-    var_current_counts = np.zeros(n, dtype=np.int32)
+    varEdgeIndices = np.zeros(E, dtype=np.int32)
+    varCurrentCounts = np.zeros(n, dtype=np.int32)
 
     for c in range(m):
-        for c_idx in range(len(checkNodes[c])):
-            v = checkNodes[c][c_idx]
-            edge_id = check_offsets[c] + c_idx
+        for cIdx in range(len(checkNodes[c])):
+            v = checkNodes[c][cIdx]
+            edgeId = checkOffsets[c] + cIdx
 
-            pos = var_offsets[v] + var_current_counts[v]
-            var_edge_indices[pos] = edge_id
-            var_current_counts[v] += 1
+            pos = varOffsets[v] + varCurrentCounts[v]
+            varEdgeIndices[pos] = edgeId
+            varCurrentCounts[v] += 1
 
     # Memory allocation
     msgVtoC = np.zeros(E, dtype=prec)
@@ -597,7 +597,7 @@ def sumProductAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
     frameDecodingFail = np.ones((numCodewords,), dtype=np.int8)
     lastIter = np.zeros((numCodewords,), dtype=np.uint32)
     decodedBits = np.zeros(n, dtype=np.uint8)
-    parity_checks = np.zeros(m, dtype=np.uint8)
+    parityChecks = np.zeros(m, dtype=np.uint8)
 
     # Main belief propagation decoding loop
     for indCw in range(numCodewords):
@@ -606,19 +606,19 @@ def sumProductAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
 
         # Initialize variable-to-check messages with input LLRs
         for var in prange(n):
-            for v_idx in range(var_offsets[var], var_offsets[var + 1]):
-                edge_id = var_edge_indices[v_idx]
-                msgVtoC[edge_id] = llr[var]
+            for vIdx in range(varOffsets[var], varOffsets[var + 1]):
+                edgeId = varEdgeIndices[vIdx]
+                msgVtoC[edgeId] = llr[var]
 
         for indIter in range(maxIter):
             # --- Check-to-variable update ---
             for check in prange(m):
-                start_idx = check_offsets[check]
-                end_idx = check_offsets[check + 1]
+                startIdx = checkOffsets[check]
+                endIdx = checkOffsets[check + 1]
 
-                for e1 in range(start_idx, end_idx):
+                for e1 in range(startIdx, endIdx):
                     product = 1.0
-                    for e2 in range(start_idx, end_idx):
+                    for e2 in range(startIdx, endIdx):
                         if e1 != e2:
                             product *= np.tanh(msgVtoC[e2] / 2.0)
                     product = min(0.999999, max(-0.999999, product))  # clip
@@ -626,45 +626,45 @@ def sumProductAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
 
             # --- Variable-to-check update ---
             for var in prange(n):
-                start_idx = var_offsets[var]
-                end_idx = var_offsets[var + 1]
+                startIdx = varOffsets[var]
+                endIdx = varOffsets[var + 1]
 
                 sumMsg = llr[var]
-                for v_idx in range(start_idx, end_idx):
-                    edge_id = var_edge_indices[v_idx]
-                    sumMsg += msgCtoV[edge_id]
+                for vIdx in range(startIdx, endIdx):
+                    edgeId = varEdgeIndices[vIdx]
+                    sumMsg += msgCtoV[edgeId]
 
-                for v_idx in range(start_idx, end_idx):
-                    edge_id = var_edge_indices[v_idx]
+                for vIdx in range(startIdx, endIdx):
+                    edgeId = varEdgeIndices[vIdx]
                     # Subtract intrinsic message to pass only extrinsic value
-                    msgVtoC[edge_id] = sumMsg - msgCtoV[edge_id]
+                    msgVtoC[edgeId] = sumMsg - msgCtoV[edgeId]
 
             # --- Final LLR computation ---
             for var in prange(n):
-                temp_llr = llr[var]
-                start_idx = var_offsets[var]
-                end_idx = var_offsets[var + 1]
+                tempLlr = llr[var]
+                startIdx = varOffsets[var]
+                endIdx = varOffsets[var + 1]
 
-                for v_idx in range(start_idx, end_idx):
-                    edge_id = var_edge_indices[v_idx]
-                    temp_llr += msgCtoV[edge_id]
+                for vIdx in range(startIdx, endIdx):
+                    edgeId = varEdgeIndices[vIdx]
+                    tempLlr += msgCtoV[edgeId]
 
-                finalLLR[var, indCw] = temp_llr
+                finalLLR[var, indCw] = tempLlr
                 # Mathematical simplification equivalent to (-np.sign(x) + 1) // 2
-                decodedBits[var] = 1 if temp_llr < 0 else 0
+                decodedBits[var] = 1 if tempLlr < 0 else 0
 
             # --- Check parity conditions ---
             for indParity in prange(m):
-                parity_val = 0
-                for c_idx in range(len(checkNodes[indParity])):
-                    v = checkNodes[indParity][c_idx]
-                    parity_val ^= decodedBits[v]
-                parity_checks[indParity] = parity_val
+                parityVal = 0
+                for cIdx in range(len(checkNodes[indParity])):
+                    v = checkNodes[indParity][cIdx]
+                    parityVal ^= decodedBits[v]
+                parityChecks[indParity] = parityVal
 
             # Check for decoding failures
             fail = False
             for indParity in range(m):
-                if parity_checks[indParity] != 0:
+                if parityChecks[indParity] != 0:
                     fail = True
                     break
 
@@ -752,29 +752,29 @@ def minSumAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
     # Graph structure pre-computation for edge-based message passing
 
     # Offsets for check nodes
-    check_offsets = np.zeros(m + 1, dtype=np.int32)
+    checkOffsets = np.zeros(m + 1, dtype=np.int32)
     for c in range(m):
-        check_offsets[c + 1] = check_offsets[c] + len(checkNodes[c])
+        checkOffsets[c + 1] = checkOffsets[c] + len(checkNodes[c])
 
-    E = check_offsets[m]  # Total number of edges in the graph
+    E = checkOffsets[m]  # Total number of edges in the graph
 
     # Offsets for variable nodes
-    var_offsets = np.zeros(n + 1, dtype=np.int32)
+    varOffsets = np.zeros(n + 1, dtype=np.int32)
     for v in range(n):
-        var_offsets[v + 1] = var_offsets[v] + len(varNodes[v])
+        varOffsets[v + 1] = varOffsets[v] + len(varNodes[v])
 
     # Cross-mapping: maps each variable node connection to the global edge array
-    var_edge_indices = np.zeros(E, dtype=np.int32)
-    var_current_counts = np.zeros(n, dtype=np.int32)
+    varEdgeIndices = np.zeros(E, dtype=np.int32)
+    varCurrentCounts = np.zeros(n, dtype=np.int32)
 
     for c in range(m):
-        for c_idx in range(len(checkNodes[c])):
-            v = checkNodes[c][c_idx]
-            edge_id = check_offsets[c] + c_idx
+        for cIdx in range(len(checkNodes[c])):
+            v = checkNodes[c][cIdx]
+            edgeId = checkOffsets[c] + cIdx
 
-            pos = var_offsets[v] + var_current_counts[v]
-            var_edge_indices[pos] = edge_id
-            var_current_counts[v] += 1
+            pos = varOffsets[v] + varCurrentCounts[v]
+            varEdgeIndices[pos] = edgeId
+            varCurrentCounts[v] += 1
 
     # Memory allocation
     msgVtoC = np.zeros(E, dtype=prec)
@@ -786,7 +786,7 @@ def minSumAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
     frameDecodingFail = np.ones((numCodewords,), dtype=np.int8)
     lastIter = np.zeros((numCodewords,), dtype=np.uint32)
     decodedBits = np.zeros(n, dtype=np.uint8)
-    parity_checks = np.zeros(m, dtype=np.uint8)
+    parityChecks = np.zeros(m, dtype=np.uint8)
 
     # Main belief propagation decoding loop
     for indCw in range(numCodewords):
@@ -795,87 +795,87 @@ def minSumAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
 
         # Initialize variable-to-check messages with input LLRs
         for var in prange(n):
-            for v_idx in range(var_offsets[var], var_offsets[var + 1]):
-                edge_id = var_edge_indices[v_idx]
-                msgVtoC[edge_id] = llr[var]
+            for vIdx in range(varOffsets[var], varOffsets[var + 1]):
+                edgeId = varEdgeIndices[vIdx]
+                msgVtoC[edgeId] = llr[var]
 
         for indIter in range(maxIter):
             # Check-to-variable update
             for check in prange(m):
-                start_idx = check_offsets[check]
-                end_idx = check_offsets[check + 1]
+                startIdx = checkOffsets[check]
+                endIdx = checkOffsets[check + 1]
 
                 # Forward pass: Find first minimum, second minimum, and total sign
                 min1 = np.inf
                 min2 = np.inf
-                min1_idx = -1
-                sign_prod = 1
+                min1Idx = -1
+                signProd = 1
 
-                for e in range(start_idx, end_idx):
+                for e in range(startIdx, endIdx):
                     val = msgVtoC[e]
-                    abs_val = abs(val)
+                    absVal = abs(val)
                     # Use custom sign logic to prevent np.sign(0) == 0 issues
-                    sign_val = 1 if val >= 0 else -1
-                    sign_prod *= sign_val
+                    signVal = 1 if val >= 0 else -1
+                    signProd *= signVal
 
-                    if abs_val < min1:
+                    if absVal < min1:
                         min2 = min1
-                        min1 = abs_val
-                        min1_idx = e
-                    elif abs_val < min2:
-                        min2 = abs_val
+                        min1 = absVal
+                        min1Idx = e
+                    elif absVal < min2:
+                        min2 = absVal
 
                 # Backward pass: Assign outgoing messages
-                for e in range(start_idx, end_idx):
+                for e in range(startIdx, endIdx):
                     val = msgVtoC[e]
-                    sign_val = 1 if val >= 0 else -1
-                    msg_sign = sign_prod * sign_val  # Recovers sign without division
+                    signVal = 1 if val >= 0 else -1
+                    msgSign = signProd * signVal  # Recovers sign without division
 
                     # If this edge provided the global min, its extrinsic min is the second min
-                    msg_mag = min2 if e == min1_idx else min1
-                    msgCtoV[e] = msg_sign * msg_mag
+                    msgMag = min2 if e == min1Idx else min1
+                    msgCtoV[e] = msgSign * msgMag
 
             # Variable-to-check update
             for var in prange(n):
-                start_idx = var_offsets[var]
-                end_idx = var_offsets[var + 1]
+                startIdx = varOffsets[var]
+                endIdx = varOffsets[var + 1]
 
                 # Total sum including intrinsic LLR
                 sumMsg = llr[var]
-                for v_idx in range(start_idx, end_idx):
-                    edge_id = var_edge_indices[v_idx]
-                    sumMsg += msgCtoV[edge_id]
+                for vIdx in range(startIdx, endIdx):
+                    edgeId = varEdgeIndices[vIdx]
+                    sumMsg += msgCtoV[edgeId]
 
                 # Subtract intrinsic message to pass only extrinsic value
-                for v_idx in range(start_idx, end_idx):
-                    edge_id = var_edge_indices[v_idx]
-                    msgVtoC[edge_id] = sumMsg - msgCtoV[edge_id]
+                for vIdx in range(startIdx, endIdx):
+                    edgeId = varEdgeIndices[vIdx]
+                    msgVtoC[edgeId] = sumMsg - msgCtoV[edgeId]
 
             # Final LLR computation
             for var in prange(n):
-                temp_llr = llr[var]
-                start_idx = var_offsets[var]
-                end_idx = var_offsets[var + 1]
+                tempLlr = llr[var]
+                startIdx = varOffsets[var]
+                endIdx = varOffsets[var + 1]
 
-                for v_idx in range(start_idx, end_idx):
-                    edge_id = var_edge_indices[v_idx]
-                    temp_llr += msgCtoV[edge_id]
+                for vIdx in range(startIdx, endIdx):
+                    edgeId = varEdgeIndices[vIdx]
+                    tempLlr += msgCtoV[edgeId]
 
-                finalLLR[var, indCw] = temp_llr
-                decodedBits[var] = 1 if temp_llr < 0 else 0
+                finalLLR[var, indCw] = tempLlr
+                decodedBits[var] = 1 if tempLlr < 0 else 0
 
             # Check parity conditions
             for indParity in prange(m):
-                parity_val = 0
-                for c_idx in range(len(checkNodes[indParity])):
-                    v = checkNodes[indParity][c_idx]
-                    parity_val ^= decodedBits[v]
-                parity_checks[indParity] = parity_val
+                parityVal = 0
+                for cIdx in range(len(checkNodes[indParity])):
+                    v = checkNodes[indParity][cIdx]
+                    parityVal ^= decodedBits[v]
+                parityChecks[indParity] = parityVal
 
             # Check for decoding failures
             fail = False
             for indParity in range(m):
-                if parity_checks[indParity] != 0:
+                if parityChecks[indParity] != 0:
                     fail = True
                     break
 
@@ -1077,11 +1077,11 @@ def readAlist(filename):
         lines = [line.strip() for line in f if line.strip()]
 
     n, m = map(int, lines[0].split())
-    var_conn_lines = lines[4 : 4 + n]
+    varConnLines = lines[4 : 4 + n]
 
     H = np.zeros((m, n), dtype=np.uint8)
 
-    for j, line in enumerate(var_conn_lines):
+    for j, line in enumerate(varConnLines):
         for entry in map(int, line.split()):
             if entry > 0:
                 H[entry - 1, j] = 1
@@ -1456,14 +1456,14 @@ def parseAlist(path):
     offset = 2 + n + m
 
     # Variable node connections: shape (n, max_col_w)
-    var_nodes = [list(map(int, lines[i].split())) for i in range(2, 2 + n)]
+    varNodes = [list(map(int, lines[i].split())) for i in range(2, 2 + n)]
 
     # Check node connections: shape (m, max_row_w)
-    check_nodes = [list(map(int, lines[i].split())) for i in range(2 + n, offset)]
+    checkNodes = [list(map(int, lines[i].split())) for i in range(2 + n, offset)]
 
     # Optional sanity check: number of connections per node
-    col_weights = np.array([len([v for v in row if v > 0]) for row in var_nodes])
-    row_weights = np.array([len([v for v in row if v > 0]) for row in check_nodes])
+    colWeights = np.array([len([v for v in row if v > 0]) for row in varNodes])
+    rowWeights = np.array([len([v for v in row if v > 0]) for row in checkNodes])
 
     rate = (n - m) / n if n > 0 else 0
 
@@ -1471,8 +1471,8 @@ def parseAlist(path):
         "n": n,
         "m": m,
         "rate": rate,
-        "max_col_w": max(col_weights),
-        "max_row_w": max(row_weights),
+        "max_col_w": max(colWeights),
+        "max_row_w": max(rowWeights),
     }
 
 
@@ -1547,11 +1547,15 @@ def hammingParityCheckMatrix(m, extended=False):
     the integers from 1 to :math:`2^m - 1`. For instance, for :math:`m = 3`,
 
     .. math::
+        :nowrap:
+
+        \begin{equation}
         H = \begin{bmatrix}
         1 & 0 & 1 & 0 & 1 & 0 & 1 \\
         0 & 1 & 1 & 0 & 0 & 1 & 1 \\
         0 & 0 & 0 & 1 & 1 & 1 & 1
         \end{bmatrix}. \tag{1}
+        \end{equation}
 
     As all the columns are distinct and nonzero, the minimum distance of the code is 3, and any
     single error is corrected: the syndrome :math:`\mathbf{s} = H\mathbf{r}^T \pmod 2` is the

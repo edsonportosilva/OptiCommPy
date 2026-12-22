@@ -24,7 +24,7 @@ from scipy.integrate import trapezoid
 from optic.utils import dBm2W, lin2dB, parameters
 
 
-def pumpPowerProfile(z, dz, totalPumpPower, alphaPump, L, bf_ratio):
+def pumpPowerProfile(z, dz, totalPumpPower, alphaPump, L, bfRatio):
     r"""
     Calculate the pump power profile along a fiber span.
 
@@ -40,7 +40,7 @@ def pumpPowerProfile(z, dz, totalPumpPower, alphaPump, L, bf_ratio):
         Pump attenuation coefficient [1/km].
     L : float
         Fiber length [km].
-    bf_ratio : float
+    bfRatio : float
         Ratio of backward pump power to total pump power (0 <= ratio <= 1).
 
     Returns
@@ -66,8 +66,8 @@ def pumpPowerProfile(z, dz, totalPumpPower, alphaPump, L, bf_ratio):
     """
     x = np.arange(0, z + dz, dz)
     return totalPumpPower * (
-        bf_ratio * np.exp(-alphaPump * (L - x))
-        + (1 - bf_ratio) * np.exp(-alphaPump * x)
+        bfRatio * np.exp(-alphaPump * (L - x))
+        + (1 - bfRatio) * np.exp(-alphaPump * x)
     )
 
 

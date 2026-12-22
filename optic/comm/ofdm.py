@@ -208,7 +208,7 @@ def modulateOFDM(symb, param=None):
     numOFDMframes = numSymb // Ni
 
     # Serial to parallel
-    symb_par = np.reshape(symb, (numOFDMframes, Ni))
+    symbPar = np.reshape(symb, (numOFDMframes, Ni))
     sigOFDM_par = np.zeros((numOFDMframes, SpS * (Nfft + G)), dtype=np.complex64)
 
     for indFrame in range(numOFDMframes):
@@ -216,7 +216,7 @@ def modulateOFDM(symb, param=None):
         frameOFDM = np.zeros(Ns, dtype=np.complex64)
 
         # Insert data, pilot and null subcarriers
-        frameOFDM[dataCarriers] = symb_par[indFrame, :]
+        frameOFDM[dataCarriers] = symbPar[indFrame, :]
         frameOFDM[pilotCarriers] = pilot
         frameOFDM[nullCarriers] = 0
 
@@ -320,24 +320,24 @@ def demodulateOFDM(sig, param=None):
     H_abs = 0
     H_pha = 0
 
-    sig_par = np.reshape(sig, (numOFDMframes, Nfft + G))
+    sigPar = np.reshape(sig, (numOFDMframes, Nfft + G))
 
     # Cyclic prefix removal
-    sig_par = sig_par[:, G : G + Nfft]
+    sigPar = sigPar[:, G : G + Nfft]
 
     # FFT operation
     for indFrame in range(numOFDMframes):
-        sig_par[indFrame, :] = fftshift(fft(sig_par[indFrame, :])) / np.sqrt(Nfft)
+        sigPar[indFrame, :] = fftshift(fft(sigPar[indFrame, :])) / np.sqrt(Nfft)
 
     if hermitSymmetry:
         # Removal of hermitian symmetry
-        sig_par = sig_par[:, 1 : 1 + Ns]
+        sigPar = sigPar[:, 1 : 1 + Ns]
 
     # Channel estimation and single tap equalization
     if Np != 0:
         # Channel estimation
         for indFrame in range(numOFDMframes):
-            H_est = sig_par[indFrame, :][pilotCarriers] / pilot
+            H_est = sigPar[indFrame, :][pilotCarriers] / pilot
 
             H_abs += interp1d(
                 pilotCarriers, np.abs(H_est), kind="linear", fill_value="extrapolate"
@@ -351,12 +351,12 @@ def demodulateOFDM(sig, param=None):
                 H_pha = H_pha / numOFDMframes
 
         for indFrame in range(numOFDMframes):
-            sig_par[indFrame, :] = sig_par[indFrame, :] / (H_abs * np.exp(1j * H_pha))
+            sigPar[indFrame, :] = sigPar[indFrame, :] / (H_abs * np.exp(1j * H_pha))
 
     # Data carriers
-    sig_par = sig_par[:, dataCarriers]
+    sigPar = sigPar[:, dataCarriers]
 
     if returnChannel:
-        return sig_par.ravel(), H_abs * np.exp(1j * H_pha)
+        return sigPar.ravel(), H_abs * np.exp(1j * H_pha)
     else:
-        return sig_par.ravel()
+        return sigPar.ravel()

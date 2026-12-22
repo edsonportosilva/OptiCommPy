@@ -428,12 +428,12 @@ def calcExtrLLR(bitLLR, x, xMu, xNu, M, constSymb, bitMap, px=None, prec=np.floa
         var = max(xNu[indSymb], numFloor)
 
         # Gaussian likelihood
-        psi_gsi = np.empty(M, dtype=prec)
+        likelihood = np.empty(M, dtype=prec)
         for m in range(M):
-            diff_real = x[indSymb].real - (mu * constSymb[m]).real
-            diff_imag = x[indSymb].imag - (mu * constSymb[m]).imag
-            diff_abs2 = diff_real**2 + diff_imag**2
-            psi_gsi[m] = (1.0 / (np.pi * var)) * np.exp(-diff_abs2 / var) * px[m]
+            diffReal = x[indSymb].real - (mu * constSymb[m]).real
+            diffImag = x[indSymb].imag - (mu * constSymb[m]).imag
+            diffAbs2 = diffReal**2 + diffImag**2
+            likelihood[m] = (1.0 / (np.pi * var)) * np.exp(-diffAbs2 / var) * px[m]
 
         # Compute symbol prior from bit probabilities
         priorProbSymb = np.ones(M, dtype=prec)
@@ -453,9 +453,9 @@ def calcExtrLLR(bitLLR, x, xMu, xNu, M, constSymb, bitMap, px=None, prec=np.floa
             for m in range(M):
                 extrPrior = priorProbSymb[m] / probProd[m, b]
                 if bitMap[m, b] == 1:
-                    Pe1 += psi_gsi[m] * extrPrior
+                    Pe1 += likelihood[m] * extrPrior
                 else:
-                    Pe0 += psi_gsi[m] * extrPrior
+                    Pe0 += likelihood[m] * extrPrior
 
             Pe1 = min(max(Pe1, probFloor), 1 - probFloor)
             Pe0 = min(max(Pe0, probFloor), 1 - probFloor)
@@ -734,18 +734,18 @@ def calcMI(rx, tx, σ2, constSymb, pX):
     H_X = np.sum(-pX * np.log2(np.maximum(pX, 1e-50)))
 
     # Dimensionality Toggle: Adjust variance scale based on data type
-    is_real = not (np.iscomplexobj(rx) or np.iscomplexobj(constSymb))
-    var_scale = 2.0 * σ2 if is_real else σ2
+    isReal = not (np.iscomplexobj(rx) or np.iscomplexobj(constSymb))
+    varScale = 2.0 * σ2 if isReal else σ2
 
     for k in range(N):
         # Index of the actually transmitted symbol
         indSymb = np.argmin(np.abs(tx[k] - constSymb))
 
         # log2 p(Y|X) for the transmitted symbol
-        log2_pYgX = -(1.0 / var_scale) * np.abs(rx[k] - tx[k]) ** 2 * np.log2(np.exp(1))
+        log2_pYgX = -(1.0 / varScale) * np.abs(rx[k] - tx[k]) ** 2 * np.log2(np.exp(1))
 
         # p(Y) = sum_x( p(Y|X=x)*p(X=x) ) over all constellation points
-        pXY = np.exp(-(1.0 / var_scale) * np.abs(rx[k] - constSymb) ** 2) * pX
+        pXY = np.exp(-(1.0 / varScale) * np.abs(rx[k] - constSymb) ** 2) * pX
         pY = np.sum(pXY)
 
         # H(X|Y) Accumulation: -( log2(p(Y|X)) + log2(p(X)) - log2(p(Y)) )
@@ -1183,9 +1183,9 @@ def condEntropy(yI, yQ, const, pX, ind, σ):
     ----------
     yI, yQ : float
         Real and imaginary parts of the received signal Y.
-    const : array_like
+    const : np.array
         Constellation of complex-valued transmitted symbols.
-    pX : array_like
+    pX : np.array
         Probability of each transmitted symbol.
     ind : int
         Index of the transmitted symbol.
@@ -1258,7 +1258,7 @@ def minR(R, x):
 
     Parameters
     ----------
-    R : array_like
+    R : np.array
         Array of values.
     x : float
         Value for comparison.
@@ -1283,7 +1283,7 @@ def theoryMI(M, constType, SNR, pX=None, symmetry=True, lim=np.inf, tol=1e-3):
         Type of constellation ('qam', 'psk').
     SNR : float
         Signal-to-noise ratio in dB.
-    pX : array_like, optional
+    pX : np.array, optional
         Probability of each transmitted symbol (default is None).
     symmetry : bool, optional
         Flag to exploit rotational symmetry of the constellation (default is True).
@@ -1348,7 +1348,7 @@ def theoryMI(M, constType, SNR, pX=None, symmetry=True, lim=np.inf, tol=1e-3):
 
         for key, indices in groups.items():
             # Choose a representative index for the group
-            rep_index = indices[0]
+            repIndex = indices[0]
             # Number of elements sharing the same |constSymb|
             count = len(indices)
             MI -= (
@@ -1358,7 +1358,7 @@ def theoryMI(M, constType, SNR, pX=None, symmetry=True, lim=np.inf, tol=1e-3):
                     lim,
                     -lim,
                     lim,
-                    args=(constSymb, pX, rep_index, σ),
+                    args=(constSymb, pX, repIndex, σ),
                     epsabs=tol,
                 )[0]
                 * count
@@ -1391,9 +1391,9 @@ def theoryGMI(M, constType, SNR, bitMap=None, pX=None, lim=None, tol=1e-3):
         Type of constellation ('qam', 'psk').
     SNR : float
         Signal-to-noise ratio in dB.
-    bitMap : array_like
+    bitMap : np.array
         Bit mapping of the constellation symbols (shape: M x log2(M)).
-    pX : array_like, optional
+    pX : np.array, optional
         Probability of each transmitted symbol (default is None).
     lim : float, optional
         Limit for numerical integration (default is np.inf).
@@ -1510,11 +1510,11 @@ def condEntropyBit2D(yI, yQ, const, bitMap, pX, i, σ):
     ----------
     yI, yQ : float
         Real and imaginary parts of the received signal Y.
-    const : array_like
+    const : np.array
         Constellation of complex-valued transmitted symbols.
-    bitMap : array_like
+    bitMap : np.array
         Bit mapping matrix of shape (M, q).
-    pX : array_like
+    pX : np.array
         Probability of each transmitted symbol.
     i : int
         Index of the bit channel being evaluated.
@@ -1619,11 +1619,11 @@ def condEntropyBit1D(y, const, bitMap, pX, i, σ):
     ----------
     y : float
         Received signal Y (real).
-    const : array_like
+    const : np.array
         Constellation of transmitted symbols.
-    bitMap : array_like
+    bitMap : np.array
         Bit mapping matrix of shape (M, q).
-    pX : array_like
+    pX : np.array
         Probability of each transmitted symbol.
     i : int
         Index of the bit channel being evaluated.
@@ -2527,7 +2527,7 @@ def _tdecqEyeSamples(X, phases):
     ----------
     X : np.array
         Signal arranged by symbol, shape (nSymbols, nPhases).
-    phases : array_like of int
+    phases : np.array of int
         Extended phases u in [0, 3 nPhases), in units of 1/nPhases UI: u is phase
         u mod nPhases of symbol k + u // nPhases - 1 (one UI before to one UI after
         the symbol).

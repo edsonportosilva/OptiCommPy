@@ -34,20 +34,20 @@ class TestEdfParams:
 
         table[:, 0] = const.c / (table[:, 0] * 1e-9) / scale
         np.savetxt(tmp_path / "giles.dat", table[::order], fmt="%.12e")
-        param_edf = edfParams(edfa(file=str(tmp_path / "giles.dat"), fileunit=unit))
+        paramEdf = edfParams(edfa(file=str(tmp_path / "giles.dat"), fileunit=unit))
 
-        np.testing.assert_allclose(param_edf.lbFl, reference.lbFl, rtol=1e-9)
-        np.testing.assert_allclose(param_edf.absCross, reference.absCross, rtol=1e-6)
+        np.testing.assert_allclose(paramEdf.lbFl, reference.lbFl, rtol=1e-9)
+        np.testing.assert_allclose(paramEdf.absCross, reference.absCross, rtol=1e-6)
 
     @pytest.mark.parametrize("gmtc", ["LP01", "Marcuse"])
     def test_field_profile_is_consistent_with_the_overlap_factor(self, gmtc):
         # fraction of the mode power inside the doped region (b = a)
-        param_edf = edfParams(edfa(gmtc=gmtc, algo="Giles_spatial", longSteps=2000))
-        i_k = np.array(param_edf.i_k)
-        assert i_k.shape == (len(param_edf.r), len(param_edf.lbFl))
+        paramEdf = edfParams(edfa(gmtc=gmtc, algo="Giles_spatial", longSteps=2000))
+        i_k = np.array(paramEdf.i_k)
+        assert i_k.shape == (len(paramEdf.r), len(paramEdf.lbFl))
 
-        power = np.sum(2 * np.pi * param_edf.r[:, None] * i_k, axis=0) * param_edf.dr
-        np.testing.assert_allclose(power, param_edf.gamma, rtol=2e-3)
+        power = np.sum(2 * np.pi * paramEdf.r[:, None] * i_k, axis=0) * paramEdf.dr
+        np.testing.assert_allclose(power, paramEdf.gamma, rtol=2e-3)
 
 
 class TestEdfaSM:

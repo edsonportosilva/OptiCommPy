@@ -681,7 +681,7 @@ def coherentReceiver(Es, Elo, paramFE=None, paramPD=None):
         Input signal optical field.
     Elo : np.array
         Input LO optical field.
-    paramFE : parameter object (struct), optional
+    paramFE : optic.utils.parameters object, optional
         Parameters of the optical frontend:
 
             - paramFE.Fs : simulation sampling frequency [samples/s].
@@ -689,7 +689,7 @@ def coherentReceiver(Es, Elo, paramFE=None, paramPD=None):
             - paramFE.ampImb : amplitude imbalance of the I/Q [dB].
             - paramFE.timeSkew : delay of the I of the I/Q [s].
 
-    paramPD : parameter object (struct), optional
+    paramPD : optic.utils.parameters object, optional
         Parameters of the photodiodes
 
     Returns
@@ -769,7 +769,7 @@ def pdmCoherentReceiver(Es, Elo, paramFE, paramPD=None):
         Input signal optical field.
     Elo : np.array
         Input LO optical field.
-    paramFE : parameter object (struct), optional
+    paramFE : optic.utils.parameters object, optional
         Parameters of the optical frontend:
 
             - paramFE.Fs : simulation sampling frequency [samples/s].
@@ -785,7 +785,7 @@ def pdmCoherentReceiver(Es, Elo, paramFE, paramPD=None):
             - paramFE.polY.skewI : delay of the I of the Y polarization [s].
             - paramFE.polY.skewQ : delay of the Q of the Y polarization [s].
 
-    paramPD : parameter object (struct), optional
+    paramPD : optic.utils.parameters object, optional
         Parameters of the photodiodes (see photodiode model documentation)
 
     Returns
@@ -956,9 +956,9 @@ def edfa(Ei, param=None):
     # pp. 662-701, Feb.15, 2010, doi: 10.1109/JLT.2009.2039464.
 
     N_ase = (G_lin - 1) * nsp * const.h * Fc
-    p_noise = N_ase * Fs
+    noisePower = N_ase * Fs
 
-    noise = gaussianComplexNoise(Ei.shape, p_noise, seed)
+    noise = gaussianComplexNoise(Ei.shape, noisePower, seed)
 
     return Ei * np.sqrt(G_lin) + noise
 

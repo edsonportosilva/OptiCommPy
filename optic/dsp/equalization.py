@@ -979,9 +979,15 @@ def volterra(sigIn, symbRef, param):
     are updated with the LMS algorithm, with a smaller step size in the nonlinear terms,
 
     .. math::
-        h_1[i] \leftarrow h_1[i] + \mu\,e[k]\,x_i, \quad
-        h_2[i,j] \leftarrow h_2[i,j] + \frac{\mu}{2}e[k]\,x_ix_j, \quad
-        h_3[i,j,l] \leftarrow h_3[i,j,l] + \frac{\mu}{7}e[k]\,x_ix_jx_l, \tag{2}
+        :nowrap:
+
+        \begin{equation}
+            \begin{aligned}
+                h_1[i] &\leftarrow h_1[i] + \mu\,e[k]\,x_i, \\
+                h_2[i,j] &\leftarrow h_2[i,j] + \frac{\mu}{2}e[k]\,x_ix_j, \\
+                h_3[i,j,l] &\leftarrow h_3[i,j,l] + \frac{\mu}{7}e[k]\,x_ix_jx_l,
+            \end{aligned} \tag{2}
+        \end{equation}
 
     with the error :math:`e[k] = d[k] - y[k]`,
     where :math:`d[k]` is the reference symbol during the training and the constellation symbol

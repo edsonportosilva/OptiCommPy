@@ -479,8 +479,8 @@ def awgn(sig, param):
     complexNoise = getattr(param, "complexNoise", True)
     seed = getattr(param, "seed", None)
 
-    snr_lin = 10 ** (snr / 10)
-    noiseVar = sigPow(sig) / snr_lin
+    snrLin = 10 ** (snr / 10)
+    noiseVar = sigPow(sig) / snrLin
     σ2 = (Fs / B) * noiseVar
 
     if complexNoise:

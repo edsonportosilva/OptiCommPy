@@ -43,7 +43,7 @@ class parameters:
             else:
                 print(f"{attr}: {value}")
 
-    def to_engineering_notation(self, value):
+    def toEngineeringNotation(self, value):
         """
         Convert a numerical value to engineering notation with appropriate prefixes.
 
@@ -76,10 +76,10 @@ class parameters:
             exponent = int(np.floor(np.log10(abs(value))))  # Calculate the exponent
             exponent = (exponent // 3) * 3  # Round to nearest multiple of 3
 
-            scaled_value = value / (10**exponent)  # Scale the value
+            scaledValue = value / (10**exponent)  # Scale the value
             prefix = prefixes.get(exponent, "")  # Get the corresponding prefix
 
-            return f"{scaled_value:.1f} {prefix}"
+            return f"{scaledValue:.1f} {prefix}"
         return value
 
     def table(self):
@@ -100,12 +100,12 @@ class parameters:
                 markdown += f"| {name} | Array |\n"
             else:
                 # Apply engineering notation where necessary
-                formatted_value = self.to_engineering_notation(value)
-                markdown += f"| {name} | {formatted_value} |\n"
+                formattedValue = self.toEngineeringNotation(value)
+                markdown += f"| {name} | {formattedValue} |\n"
 
         return print(markdown)
 
-    def latex_table(self):
+    def latexTable(self):
         """
         Generate a LaTeX table of the parameters and their values.
 
@@ -125,8 +125,8 @@ class parameters:
                 latex += f"{name} & Array \\\\\n"
             else:
                 # Apply engineering notation where necessary
-                formatted_value = self.to_engineering_notation(value)
-                latex += f"{name} & {formatted_value} \\\\\n"
+                formattedValue = self.toEngineeringNotation(value)
+                latex += f"{name} & {formattedValue} \\\\\n"
             latex += "\\hline\n"
 
         latex += "\\end{tabular}"
@@ -142,6 +142,10 @@ class parameters:
             A new instance of the parameters class with copied attributes.
         """
         return copy.deepcopy(self)
+
+    # previous names, kept for backward compatibility
+    to_engineering_notation = toEngineeringNotation
+    latex_table = latexTable
 
 
 def lin2dB(x):
@@ -218,7 +222,7 @@ def dBm2W(x):
     return 1e-3 * 10 ** (x / 10)
 
 
-def dec2bitarray(x, bit_width):
+def dec2bitarray(x, bitWidth):
     r"""
     Convert positive integers to arrays of bits.
 
@@ -226,7 +230,7 @@ def dec2bitarray(x, bit_width):
     ----------
     x : int or np.array of int
         Positive integer(s) to be converted to a bit array.
-    bit_width : int
+    bitWidth : int
         Size of the output bit array.
 
     Returns
@@ -246,15 +250,15 @@ def dec2bitarray(x, bit_width):
     """
 
     if isinstance(x, int):
-        return decimal2bitarray(x, bit_width)
-    result = np.zeros((len(x), bit_width), dtype=np.int64)
+        return decimal2bitarray(x, bitWidth)
+    result = np.zeros((len(x), bitWidth), dtype=np.int64)
     for pox, number in enumerate(x):
-        result[pox] = decimal2bitarray(number, bit_width)
+        result[pox] = decimal2bitarray(number, bitWidth)
     return result
 
 
 # @njit
-def decimal2bitarray(x, bit_width):
+def decimal2bitarray(x, bitWidth):
     r"""
     Convert a positive integer to an array of bits.
 
@@ -262,7 +266,7 @@ def decimal2bitarray(x, bit_width):
     ----------
     x : int
         Positive integer to be converted to a bit array.
-    bit_width : int
+    bitWidth : int
         Size of the output bit array.
 
     Returns
@@ -280,25 +284,25 @@ def decimal2bitarray(x, bit_width):
     where :math:`n` is the number of bits. This function converts a single integer. See
     :func:`dec2bitarray` to convert several integers.
     """
-    result = np.zeros(bit_width, dtype=np.int64)
+    result = np.zeros(bitWidth, dtype=np.int64)
     i = 1
     pox = 0
     while i <= x:
         if i & x:
-            result[bit_width - pox - 1] = 1
+            result[bitWidth - pox - 1] = 1
         i <<= 1
         pox += 1
     return result
 
 
 # @njit
-def bitarray2dec(x_bitarray):
+def bitarray2dec(xBits):
     r"""
     Convert an array of bits to a decimal integer.
 
     Parameters
     ----------
-    x_bitarray : np.array of int
+    xBits : np.array of int
         Array of bits (0 and 1), with the most significant bit first.
 
     Returns
@@ -313,8 +317,8 @@ def bitarray2dec(x_bitarray):
     """
     number = 0
 
-    for i in range(len(x_bitarray)):
-        number = number + x_bitarray[i] * pow(2, len(x_bitarray) - 1 - i)
+    for i in range(len(xBits)):
+        number = number + xBits[i] * pow(2, len(xBits) - 1 - i)
 
     return number
 

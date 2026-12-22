@@ -1344,12 +1344,12 @@ def movingAverage(x, N):
     endInd = -N // 2 + 1 if N % 2 else -N // 2
     for indCol in range(nCol):
         # Pad the signal with zeros at both ends
-        padded_x = np.pad(x[:, indCol], (N // 2, N // 2), mode="constant")
+        xPad = np.pad(x[:, indCol], (N // 2, N // 2), mode="constant")
 
         # Calculate moving average using convolution
         h = np.ones(N) / N
-        # ma = np.convolve(padded_x, h, "same")
-        ma = signal.fftconvolve(padded_x, h, "same")
+        # ma = np.convolve(xPad, h, "same")
+        ma = signal.fftconvolve(xPad, h, "same")
         y[:, indCol] = ma[startInd:endInd]
 
     if input1D:
@@ -1639,9 +1639,9 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False):
         # extract block and compute FFT
         X = fft(x[blk * d : blk * d + NFFT])
         # frequency domain multiplication and IFFT
-        y_blk = ifft(X * H)
+        yBlk = ifft(X * H)
         # save valid part of the block
-        y[blk * d : (blk + 1) * d] = y_blk[discard:]
+        y[blk * d : (blk + 1) * d] = yBlk[discard:]
 
     if np.any(np.iscomplex(x)):
         return y[D : D + sigLen]
@@ -1803,14 +1803,14 @@ def levinson(r, nTaps):
 
     Parameters
     ----------
-    r : array-like
+    r : np.array
         Autocorrelation coefficients of the signal, where r[0] is the zero-lag autocorrelation and r[k] is the autocorrelation at lag k.
     nTaps : int
         The order of the whitening filter (number of coefficients to estimate).
 
     Returns
     -------
-    a : np.np.array
+    a : np.array
         The coefficients of the whitening filter of length nTaps, where a[0] is
         the leading coefficient (usually 1) and a[1], a[2], ..., a[nTaps-1] are the estimated filter coefficients.
 
@@ -1862,12 +1862,12 @@ def levinson(r, nTaps):
 
         k = -(r[i] + acc) / e
 
-        a_new = a.copy()
+        aNew = a.copy()
         for j in range(1, i):
-            a_new[j] += k * np.conj(a[i - j])
+            aNew[j] += k * np.conj(a[i - j])
 
-        a_new[i] = k
-        a = a_new
+        aNew[i] = k
+        a = aNew
         e *= 1 - np.abs(k) ** 2
 
     return a
@@ -1880,7 +1880,7 @@ def autocorr(x, nTaps):
 
     Parameters
     ----------
-    x : array-like
+    x : np.array
         The input signal for which to estimate the autocorrelation coefficients.
     nTaps : int
         The number of autocorrelation coefficients to estimate (lags from 0 to nTaps-1).
@@ -1925,7 +1925,7 @@ def estimateWhiteningFilter(x, nTaps):
 
     Parameters
     ----------
-    x : array-like
+    x : np.array
         The input signal from which to estimate the autocorrelation.
     nTaps : int
         The order of the whitening filter (number of coefficients).

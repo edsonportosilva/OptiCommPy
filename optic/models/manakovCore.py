@@ -292,10 +292,10 @@ def propagateManakov(
 
         Ex_conv = Ech_x.copy()
         Ey_conv = Ech_y.copy()
-        z_current = 0
+        zStart = 0
 
         # fiber propagation steps
-        while z_current < Lspan:
+        while zStart < Lspan:
             Pch = Ech_x * xp.conj(Ech_x) + Ech_y * xp.conj(Ech_y)
 
             phiRot = phaseRotation(Ex_conv, Ey_conv, Pch, γ)
@@ -306,11 +306,11 @@ def propagateManakov(
                 if param.nlprMethod
                 else param.hz
             )
-            hz_ = min(hz_, Lspan - z_current)
-            z_next = z_current + hz_
+            hz_ = min(hz_, Lspan - zStart)
+            zEnd = zStart + hz_
 
             # define the linear operator
-            α = stepAttenuation(z_current, z_next)
+            α = stepAttenuation(zStart, zEnd)
             linOperator = xp.exp(direction * (-α / 2 + argDispersion) * (hz_ / 2))
 
             # First linear step (frequency domain)
@@ -348,9 +348,9 @@ def propagateManakov(
             Ech_x, Ech_y = Ech_x_fd, Ech_y_fd
 
             if endStep is not None:
-                Ech_x, Ech_y = endStep(Ech_x, Ech_y, z_current, z_next, α)
+                Ech_x, Ech_y = endStep(Ech_x, Ech_y, zStart, zEnd, α)
 
-            z_current = z_next  # update propagated distance
+            zStart = zEnd  # update propagated distance
 
         if endSpan is not None:
             Ech_x, Ech_y = endSpan(Ech_x, Ech_y)

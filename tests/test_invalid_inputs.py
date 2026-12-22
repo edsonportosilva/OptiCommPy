@@ -13,7 +13,7 @@ from optic.comm.fec import encodeHamming, encodeLDPC, hammingParityCheckMatrix
 from optic.comm.metrics import theoryBER
 from optic.comm.ofdm import demodulateOFDM, modulateOFDM
 from optic.models import amplification
-from optic.models.amplification import edfaArgs, edfaSM, edfParams, get_mode_radius
+from optic.models.amplification import edfaArgs, edfaSM, edfParams, getModeRadius
 from optic.models.tx import simpleWDMTx
 from optic.utils import parameters
 
@@ -47,7 +47,7 @@ pumps = {"pump_signal": np.array([0.1, 0.1]), "pump_lambda": np.array([980e-9])}
         (lambda: theoryBER(4, 10, "apsk"), "constType must be"),
         (lambda: modulateOFDM(np.ones(7, dtype=complex)), "not divisible"),
         (lambda: demodulateOFDM(np.ones(7, dtype=complex)), "not divisible"),
-        (lambda: get_mode_radius("LP99", 1, 2, 1, 1), "model invalid"),
+        (lambda: getModeRadius("LP99", 1, 2, 1, 1), "model invalid"),
         (lambda: edfaArgs(edfa(type="gain")), "edfaSM.type"),
         (lambda: edfaArgs(edfa(file="missing.dat")), "doesn't exist"),
         (lambda: edfaArgs(edfa(algo="Desurvire")), "edfaSM.algo"),

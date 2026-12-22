@@ -205,9 +205,9 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False, prec=None):
         # extract block and compute FFT
         X = fft(x_[blk * d : blk * d + NFFT])
         # frequency domain multiplication and IFFT
-        y_blk = ifft(X * H)
+        yBlk = ifft(X * H)
         # save valid part of the block
-        y[blk * d : (blk + 1) * d] = y_blk[discard:]
+        y[blk * d : (blk + 1) * d] = yBlk[discard:]
 
     y = cp.asnumpy(y)
 

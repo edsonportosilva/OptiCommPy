@@ -137,8 +137,8 @@ def calcPertCoeffMatrix(param):
     nSpans = int(length / lspan)
 
     # Matrix indices
-    m_vals = np.arange(-matrixOrder, matrixOrder + 1)
-    M, N = np.meshgrid(m_vals, m_vals[::-1])
+    mValues = np.arange(-matrixOrder, matrixOrder + 1)
+    M, N = np.meshgrid(mValues, mValues[::-1])
 
     # Calculate C_ispm
     constantIntegral = pulseWidth**4 / (3 * beta2**2)
@@ -209,7 +209,7 @@ def calcPertCoeffMatrix(param):
     C_ixpm = C_ifwm_mask * C_ixpm
 
     # Scale the matrices
-    scale_factor = (
+    scaleFactor = (
         1j
         * (8 / 9)
         * gamma
@@ -220,12 +220,12 @@ def calcPertCoeffMatrix(param):
     )
     if powerWeighted:
         C_ifwm = -(8 / 9) * gamma * pulseWidth**2 / (np.sqrt(3) * beta2) * C_ifwm
-        C_ixpm = scale_factor * C_ixpm
-        C_ispm = scale_factor * C_ispm
+        C_ixpm = scaleFactor * C_ixpm
+        C_ispm = scaleFactor * C_ispm
     else:
-        C_ifwm = scale_factor * C_ifwm
-        C_ixpm = scale_factor * C_ixpm
-        C_ispm = scale_factor * C_ispm
+        C_ifwm = scaleFactor * C_ifwm
+        C_ixpm = scaleFactor * C_ixpm
+        C_ispm = scaleFactor * C_ispm
 
     # Combine results
     C = C_ifwm + C_ixpm

@@ -148,7 +148,7 @@ def prbsGenerator(order=23, length=None, seed=1):
 
     tapMask = taps[order]
     bits = np.zeros(length, dtype=np.int64)
-    max_val = (1 << order) - 1
+    maxValue = (1 << order) - 1
 
     lfsr = seed
     for i in range(length):
@@ -161,7 +161,7 @@ def prbsGenerator(order=23, length=None, seed=1):
             fb ^= tapBits & 1
             tapBits >>= 1
 
-        lfsr = ((lfsr << 1) | fb) & max_val
+        lfsr = ((lfsr << 1) | fb) & maxValue
 
     return bits
 

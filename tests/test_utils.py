@@ -71,12 +71,12 @@ class TestUnitConversions:
 
 
 class TestBitArrayConversions:
-    @pytest.mark.parametrize("bit_width", [1, 4, 8, 16])
-    def test_dec2bitarray_and_bitarray2dec_are_inverse_operations(self, bit_width):
-        for x in range(2**bit_width):
-            bits = dec2bitarray(x, bit_width)
+    @pytest.mark.parametrize("bitWidth", [1, 4, 8, 16])
+    def test_dec2bitarray_and_bitarray2dec_are_inverse_operations(self, bitWidth):
+        for x in range(2**bitWidth):
+            bits = dec2bitarray(x, bitWidth)
 
-            assert len(bits) == bit_width
+            assert len(bits) == bitWidth
             assert bitarray2dec(bits) == x
 
     def test_dec2bitarray_handles_arrays_of_decimals(self):
