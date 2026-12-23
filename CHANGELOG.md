@@ -30,6 +30,7 @@ All notable changes to OptiCommPy are documented in this file.
 
 ### Fixed
 - **Perturbation models:** `calcPertCoeffMatrix` and `perturbationNLIN` failed with `powerWeighted=True`. The IFWM coefficients weighted by the power profile of the spans are now calculated by numerical integration.
+- **Perturbation models:** in `calcNLINperturbation`, `calcNLINperturbationSimplified` and `perturbationNLIN`, the self-phase modulation term used the power of the symbol at the edge of the memory instead of the current symbol, and the additive cross-phase modulation term was `x[0]|y[n]|^2` instead of `y[0]y[m]^*x[m]`. The results are different from the previous versions, and closer to split-step simulations.
 - `encodeLDPC` did not find the ALIST file of the codes with rate 9/10.
 - `edfaSM` failed with parameter files that give the absorption and emission cross-sections, such as `EDF.dat`.
 - `edfaSM` logs an error and returns `None` for the algorithms `Saleh`, `Jopson` and `Inhomogeneous`, which are not implemented, instead of failing with an undefined variable.

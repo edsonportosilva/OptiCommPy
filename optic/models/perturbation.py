@@ -590,7 +590,7 @@ def _fwmKernel(
 
 
 @njit(parallel=True, fastmath=True, cache=True)
-def _xpmKernel(xr, xi, yr, yi, m1, c1i, n2, c2r, c2i, mFirst, spmI, D, N):
+def _xpmKernel(xr, xi, yr, yi, m, cr, ci, spmI, D, N):
     r"""
     Calculate the cross-phase and self-phase modulation terms of the perturbation model.
 
@@ -599,12 +599,8 @@ def _xpmKernel(xr, xi, yr, yi, m1, c1i, n2, c2r, c2i, mFirst, spmI, D, N):
     xr, xi, yr, yi : np.array
         Real and imaginary parts of the signals of the two polarizations, zero-padded
         with D samples at each end.
-    m1, c1i : np.array
-        Offsets and imaginary parts of the coefficients :math:`C_{ixpm}[m, 0]`.
-    n2, c2r, c2i : np.array
-        Offsets and real and imaginary parts of the coefficients :math:`C_{ixpm}[0, n]`.
-    mFirst : int
-        Offset of the symbol used in the self-phase modulation term.
+    m, cr, ci : np.array
+        Offsets and real and imaginary parts of the coefficients :math:`C_{ixpm}[m, 0]`.
     spmI : float
         Imaginary part of the self-phase modulation coefficient.
     D : int
@@ -634,37 +630,40 @@ def _xpmKernel(xr, xi, yr, yi, m1, c1i, n2, c2r, c2i, mFirst, spmI, D, N):
     for t in prange(N):
         p = t + D
 
-        # phase rotations: row L of C_ixpm (n = 0) and self-phase modulation
         sx = 0.0
         sy = 0.0
-        for k in range(len(m1)):
-            q = p + m1[k]
-            px = xr[q] * xr[q] + xi[q] * xi[q]
-            py = yr[q] * yr[q] + yi[q] * yi[q]
-            sx += c1i[k] * (px + px + py)
-            sy += c1i[k] * (py + py + px)
-        q = p + mFirst
-        pf = xr[q] * xr[q] + xi[q] * xi[q] + yr[q] * yr[q] + yi[q] * yi[q]
-        phiX[t] = sx + pf * spmI
-        phiY[t] = sy + pf * spmI
-
-        # additive terms: column L of C_ixpm (m = 0)
         axr = 0.0
         axi = 0.0
         ayr = 0.0
         ayi = 0.0
-        for k in range(len(n2)):
-            q = p + n2[k]
+        for k in range(len(m)):
+            q = p + m[k]
+
+            # phase rotations: powers of the neighboring symbols
             px = xr[q] * xr[q] + xi[q] * xi[q]
             py = yr[q] * yr[q] + yi[q] * yi[q]
-            axr += c2r[k] * py
-            axi += c2i[k] * py
-            ayr += c2r[k] * px
-            ayi += c2i[k] * px
-        dxr[t] = xr[p] * axr - xi[p] * axi
-        dxi[t] = xr[p] * axi + xi[p] * axr
-        dyr[t] = yr[p] * ayr - yi[p] * ayi
-        dyi[t] = yr[p] * ayi + yi[p] * ayr
+            sx += ci[k] * (px + px + py)
+            sy += ci[k] * (py + py + px)
+
+            # additive terms: a = sum of c * x[q] * conj(y[q]) for the polarization X, and
+            # of c * y[q] * conj(x[q]) for the polarization Y
+            wr = xr[q] * yr[q] + xi[q] * yi[q]
+            wi = xi[q] * yr[q] - xr[q] * yi[q]
+            axr += cr[k] * wr - ci[k] * wi
+            axi += cr[k] * wi + ci[k] * wr
+            ayr += cr[k] * wr + ci[k] * wi
+            ayi += ci[k] * wr - cr[k] * wi
+
+        # self-phase modulation: power of the current symbol
+        p0 = xr[p] * xr[p] + xi[p] * xi[p] + yr[p] * yr[p] + yi[p] * yi[p]
+        phiX[t] = sx + p0 * spmI
+        phiY[t] = sy + p0 * spmI
+
+        # the additive terms are multiplied by the current symbol of the other polarization
+        dxr[t] = yr[p] * axr - yi[p] * axi
+        dxi[t] = yr[p] * axi + yi[p] * axr
+        dyr[t] = xr[p] * ayr - xi[p] * ayi
+        dyi[t] = xr[p] * ayi + xi[p] * ayr
 
     return phiX, phiY, dxr, dxi, dyr, dyi
 
@@ -723,17 +722,15 @@ def _nlinPerturbation(C_ifwm, C_ixpm, C_ispm, x, y, ind, prec, block=256):
         oM.astype(np.int64), oN.astype(np.int64), oC.real.astype(dtype), oC.imag.astype(dtype),
         D, N, block,
     )  # fmt: skip
-    # cross-phase and self-phase modulation terms (only the row L and the column L of
-    # C_ixpm are non-zero; the self-phase term uses the field at the offset of the
-    # first coefficient)
-    cx = C_ixpm[ii, jj]
-    row, col = ii == L, jj == L
+    # cross-phase and self-phase modulation terms. The coefficients of the row L (n = 0) are
+    # sufficient, since those of the column L (m = 0) are the same
+    row = ii == L
+    cx = C_ixpm[ii, jj][row]
     x64, xi64, y64, yi64 = (a.astype(np.float64) for a in (xr, xi, yr, yi))
     phi_x, phi_y, pxr, pxi, pyr, pyi = _xpmKernel(
         x64, xi64, y64, yi64,
-        (jj - L)[row].astype(np.int64), cx[row].imag.copy(),
-        (L - ii)[col].astype(np.int64), cx[col].real.copy(), cx[col].imag.copy(),
-        int(jj[0]) - L, float(np.imag(C_ispm)), D, N,
+        (jj - L)[row].astype(np.int64), cx.real.copy(), cx.imag.copy(),
+        float(np.imag(C_ispm)), D, N,
     )  # fmt: skip
 
     dx = (dxr + pxr) + 1j * (dxi + pxi)
@@ -788,14 +785,18 @@ def calcNLINperturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec=np.complex64):
 
     .. math::
         \delta_x[t] = \sum_{m,n} C_{ifwm}[m,n]\left(x_n x^*_{m+n} + y_n y^*_{m+n}\right)x_m
-        + x_0\sum_{n} C_{ixpm}[0,n]\,|y_n|^2, \tag{1}
+        + y_0\sum_{m} C_{ixpm}[m,0]\,y^*_m x_m, \tag{1}
 
     .. math::
         \phi_x[t] = \mathrm{Im}\left\{\sum_{m} C_{ixpm}[m,0]\left(2|x_m|^2 + |y_m|^2\right)
-        + C_{ispm}\left(|x_{-L}|^2 + |y_{-L}|^2\right)\right\}, \tag{2}
+        + C_{ispm}\left(|x_0|^2 + |y_0|^2\right)\right\}, \tag{2}
 
     with :math:`-L \leq m, n \leq L`, and the expressions for the polarization Y are
-    obtained by exchanging :math:`x` and :math:`y`. The coefficient :math:`C[m,n]`
+    obtained by exchanging :math:`x` and :math:`y`. This is the additive-multiplicative
+    model of [1]: among the terms :math:`C[m,n]\left(x_n x^*_{m+n} + y_n y^*_{m+n}\right)x_m` of
+    the first-order perturbation, the ones proportional to the current symbol
+    :math:`x_0` and to the power of other symbols are a rotation of its phase, and are
+    collected in Eq. (2). The remaining ones are in Eq. (1). The coefficient :math:`C[m,n]`
     is stored in the row :math:`L - n` and column :math:`m + L` of the matrices.
 
     The cost is :math:`\mathcal{O}(NL^2)`, dominated by the four-wave mixing sum of
@@ -872,14 +873,9 @@ def calcNLINperturbationSimplified(
     -----
     The model is the one of :func:`calcNLINperturbation` (see Eqs. (1) and (2)
     there), with the sums restricted to the :math:`n_c` largest coefficients of
-    :math:`C = C_{ifwm} + C_{ixpm}` (in which the SPM coefficient replaces the
-    coefficient of the corner :math:`(m,n) = (L,-L)`). The computational cost is
-    proportional to :math:`n_c`.
-
-    The self-phase term of Eq. (2) is evaluated with the field at the offset of the
-    largest retained coefficient (instead of :math:`-L`), so the phase rotations are
-    not exactly those of the full model, even if all the coefficients are kept. The
-    central coefficient of :math:`C` is zero, and is never retained.
+    :math:`C = C_{ifwm} + C_{ixpm}`, with the SPM coefficient in the central position
+    :math:`(m,n) = (0,0)`. The computational cost is proportional to :math:`n_c`. The
+    self-phase term of Eq. (2) is always included.
 
     References
     ----------
@@ -888,11 +884,10 @@ def calcNLINperturbationSimplified(
     [2] E. P. da Silva, et al., "Perturbation-Based FEC-Assisted Iterative Nonlinearity Compensation for WDM Systems," Journal of Lightwave Technology, vol. 37, no. 3, pp. 875-881, 2019.
     """
     L = (C_ifwm.shape[0] - 1) // 2
-    D = 2 * L
 
     # coefficient reduction
     C = C_ifwm + C_ixpm
-    C[D, D] = C_ispm
+    C[L, L] = C_ispm
     absC = np.abs(C).flatten()
     with np.errstate(divide="ignore"):
         nReducedCoeffs = int(np.sum(20 * np.log10(absC / np.max(absC)) > coeffTol))

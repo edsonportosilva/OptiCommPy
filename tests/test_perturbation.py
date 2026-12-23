@@ -37,7 +37,7 @@ def referencePerturbation(C_ifwm, C_ixpm, C_ispm, x, y, ind=None):
     For each symbol, the fields at the offsets of every coefficient are gathered in
     matrices (Xm = x[t+m], Xn = x[t+n], X_NplusM = x[t+m+n]), flattened, and the
     coefficients at the flat positions `ind` (all, by default) are applied. The XPM
-    terms use the row L (n = 0) and the column L (m = 0) of C_ixpm.
+    terms use the row L (n = 0) of C_ixpm.
     """
     L = (C_ifwm.shape[0] - 1) // 2
     D = 2 * L
@@ -46,10 +46,8 @@ def referencePerturbation(C_ifwm, C_ixpm, C_ispm, x, y, ind=None):
 
     rows, cols = np.indices((n_, n_))
     mask1 = (rows == L).astype(float)  # row L
-    mask2 = (cols == L).astype(float)  # column L
     cf = C_ifwm.flatten()[ind]
     c1 = (C_ixpm * mask1).flatten()[ind]
-    c2 = (C_ixpm * mask2).flatten()[ind]
 
     x = x / np.sqrt(np.mean(np.abs(x) ** 2))
     y = y / np.sqrt(np.mean(np.abs(y) ** 2))
@@ -71,11 +69,11 @@ def referencePerturbation(C_ifwm, C_ixpm, C_ispm, x, y, ind=None):
         Ym, Yn, Ynm = wy[idxM], wy[idxN], wy[idxNM]
         A1, A2 = np.abs(Xm) ** 2, np.abs(Ym) ** 2
         M1, M2 = Xn * np.conj(Xnm), Yn * np.conj(Ynm)
-        first = A1[0] + A2[0]
-        phix[t] = np.imag(np.dot(2 * A1 + A2, c1) + first * C_ispm)
-        phiy[t] = np.imag(np.dot(2 * A2 + A1, c1) + first * C_ispm)
-        dx[t] = np.dot((M1 + M2) * Xm, cf) + np.dot(M2 * Xm, c2)
-        dy[t] = np.dot((M1 + M2) * Ym, cf) + np.dot(M1 * Ym, c2)
+        current = np.abs(wx[D]) ** 2 + np.abs(wy[D]) ** 2
+        phix[t] = np.imag(np.dot(2 * A1 + A2, c1) + current * C_ispm)
+        phiy[t] = np.imag(np.dot(2 * A2 + A1, c1) + current * C_ispm)
+        dx[t] = np.dot((M1 + M2) * Xm, cf) + np.dot(M2 * Xm, c1)
+        dy[t] = np.dot((M1 + M2) * Ym, cf) + np.dot(M1 * Ym, c1)
 
     return dx, dy, phix, phiy
 
@@ -91,10 +89,9 @@ def reducedIndexes(coefficients, coeffTol):
     C_ifwm, C_ixpm, C_ispm = coefficients
     L = (C_ifwm.shape[0] - 1) // 2
     C = C_ifwm + C_ixpm
-    C[2 * L, 2 * L] = C_ispm  # as in the model: the self-phase coefficient replaces a corner
+    C[L, L] = C_ispm
     absC = np.abs(C).flatten()
-    with np.errstate(divide="ignore"):  # the central coefficient is zero
-        nKept = int(np.sum(20 * np.log10(absC / absC.max()) > coeffTol))
+    nKept = int(np.sum(20 * np.log10(absC / absC.max()) > coeffTol))
 
     return np.argsort(-absC)[:nKept], absC.size
 
@@ -104,6 +101,28 @@ def relError(out, ref):
 
 
 class TestFirstOrderPerturbation:
+    def test_terms_add_up_to_the_additive_model(self, coefficients):
+        # to first order, exp(j*phi) = 1 + j*phi and the additive-multiplicative model is the sum
+        # over all (m, n) of C[m, n]*(x[n]*x[m+n]^* + y[n]*y[m+n]^*)*x[m]: Eqs. (3) and (5) of
+        # Z. Tao, et al., J. Lightw. Technol., vol. 33, no. 10, pp. 2111-2119, 2015
+        C_ifwm, C_ixpm, C_ispm = coefficients
+        L = (C_ifwm.shape[0] - 1) // 2
+        C = C_ifwm + C_ixpm
+        C[L, L] = C_ispm
+
+        x, y = (s / np.sqrt(np.mean(np.abs(s) ** 2)) for s in (qamSymbols(50, 0), qamSymbols(50, 1)))
+        dx, dy, phix, phiy = pert.calcNLINperturbation(C_ifwm, C_ixpm, C_ispm, x, y, np.complex128)
+
+        px, py = np.pad(x, 2 * L), np.pad(y, 2 * L)
+        t = np.arange(50) + 2 * L
+        ref = np.zeros((2, 50), dtype=complex)
+        for m in range(-L, L + 1):
+            for n in range(-L, L + 1):
+                s = px[t + n] * px[t + m + n].conj() + py[t + n] * py[t + m + n].conj()
+                ref += C[L - n, m + L] * s * np.stack([px[t + m], py[t + m]])
+
+        np.testing.assert_allclose(np.stack([dx + 1j * phix * x, dy + 1j * phiy * y]), ref, rtol=1e-10)
+
     @pytest.mark.parametrize("N", [5, 40, 300])
     def test_full_model_matches_the_reference(self, coefficients, N):
         x, y = qamSymbols(N, 0), qamSymbols(N, 1)
@@ -114,7 +133,19 @@ class TestFirstOrderPerturbation:
         assert [o.shape for o in out] == [(N,)] * 4
         assert relError(out, ref) < 1e-12
 
-    @pytest.mark.parametrize("coeffTol", [-5, -15, -30])
+    def test_reduced_model_with_all_coefficients_is_the_full_model(self, coefficients):
+        x, y = qamSymbols(100, 0), qamSymbols(100, 1)
+
+        full = pert.calcNLINperturbation(*coefficients, x, y, np.complex128)
+        *reduced, nCoeffs, _ = pert.calcNLINperturbationSimplified(
+            *coefficients, x, y, -300, np.complex128
+        )
+
+        assert nCoeffs == coefficients[0].size
+        for out, ref in zip(reduced, full):
+            np.testing.assert_allclose(out, ref, rtol=1e-10)
+
+    @pytest.mark.parametrize("coeffTol", [-10, -15, -30])
     def test_reduced_model_matches_the_reference(self, coefficients, coeffTol):
         x, y = qamSymbols(60, 0), qamSymbols(60, 1)
         out = pert.calcNLINperturbationSimplified(*coefficients, x, y, coeffTol, np.complex128)
@@ -127,21 +158,6 @@ class TestFirstOrderPerturbation:
         assert out[4] == nKept
         assert out[5] == pytest.approx(round(100 * (1 - nKept / size), 2))
         assert relError(out[:4], ref) < 1e-12
-
-    def test_reduced_model_with_all_coefficients_has_the_additive_terms_of_the_full_model(
-        self, coefficients
-    ):
-        x, y = qamSymbols(80, 0), qamSymbols(80, 1)
-
-        full = pert.calcNLINperturbation(*coefficients, x, y, np.complex128)
-        reduced = pert.calcNLINperturbationSimplified(*coefficients, x, y, -1000, np.complex128)
-
-        # the central coefficient of C is zero, so it is never kept
-        assert reduced[4] == 48 and reduced[5] == pytest.approx(round(100 / 49, 2))
-        # the additive terms are the same; the phase terms differ only in the field used
-        # by the self-phase term (the one at the first retained coefficient)
-        np.testing.assert_allclose(reduced[0], full[0], rtol=1e-12, atol=1e-14)
-        np.testing.assert_allclose(reduced[1], full[1], rtol=1e-12, atol=1e-14)
 
     def test_single_precision(self, coefficients):
         x, y = qamSymbols(200, 0), qamSymbols(200, 1)
