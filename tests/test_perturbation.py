@@ -123,7 +123,7 @@ class TestFirstOrderPerturbation:
 
         np.testing.assert_allclose(np.stack([dx + 1j * phix * x, dy + 1j * phiy * y]), ref, rtol=1e-10)
 
-    @pytest.mark.parametrize("N", [5, 40, 300])
+    @pytest.mark.parametrize("N", [5, 40, 1500])
     def test_full_model_matches_the_reference(self, coefficients, N):
         x, y = qamSymbols(N, 0), qamSymbols(N, 1)
 
@@ -169,19 +169,6 @@ class TestFirstOrderPerturbation:
         assert out[2].dtype == np.float64
         assert relError(out, ref) < 2e-5
 
-    @pytest.mark.parametrize("block", [1, 7, 64, 256, 4096])
-    def test_result_does_not_depend_on_the_block_size(self, coefficients, block):
-        x, y = qamSymbols(300, 0), qamSymbols(300, 1)
-        L = 3
-        ind = np.arange((2 * L + 1) ** 2)
-        args = (*coefficients, x, y, ind, np.complex128)
-
-        ref = pert._nlinPerturbation(*args)
-        out = pert._nlinPerturbation(*args, block=block)
-
-        for o, r in zip(out, ref):
-            np.testing.assert_allclose(o, r, rtol=1e-12, atol=1e-13)
-
     def test_xpm_terms_are_included(self, coefficients):
         """The XPM terms (row/column L of C_ixpm) must contribute to every output."""
         C_ifwm, C_ixpm, C_ispm = coefficients
@@ -216,40 +203,32 @@ class TestFirstOrderPerturbation:
             np.testing.assert_allclose(u, v, rtol=1e-12, atol=1e-14)
 
 
-class TestCoefficientPairing:
-    def test_complete_model_uses_only_symmetric_terms(self):
-        """C_ifwm depends only on the product m*n: (m, n) and (n, m) share a coefficient."""
-        L = 6
-        _, C_ifwm, _, _ = pert.calcPertCoeffMatrix(makeParam(matrixOrder=L))
-        n_ = 2 * L + 1
-        ii, jj = np.divmod(np.arange(n_**2), n_)
+class TestTripletSums:
+    @pytest.mark.parametrize("N", [1, 1017, 1018, 1019, 3000])
+    def test_matches_the_direct_sums_with_arbitrary_coefficients(self, N):
+        # N around the size of the blocks (1024 - 2*L), and coefficients without any symmetry
+        L, pValues = 3, [-1, 0, 2]
+        rng = np.random.default_rng(5)
+        C = rng.normal(size=(3, 7, 7)) + 1j * rng.normal(size=(3, 7, 7))
+        x, y = qamSymbols(N, 0), qamSymbols(N, 1)
 
-        (sM, sN, sC), (oM, oN, oC) = pert._pairTerms(C_ifwm, ii, jj, L)
+        ref = np.zeros((2, N), dtype=complex)
+        pad = 2 * L + 2
+        t = np.arange(N) + pad
+        px, py = np.pad(x, pad), np.pad(y, pad)
+        for k, p in enumerate(pValues):
+            for m in range(-L, L + 1):
+                for n in range(-L, L + 1):
+                    q = t + m + n + p
+                    s = px[t + n] * px[q].conj() + py[t + n] * py[q].conj()
+                    ref += C[k, L - n, m + L] * s * np.stack([px[t + m], py[t + m]])
 
-        assert len(oM) == 0
-        assert np.all(sM <= sN)
-        # every ordered pair with a non-zero coefficient is covered exactly once
-        nonzero = np.count_nonzero(C_ifwm)
-        diagonal = np.count_nonzero(sM == sN)
-        assert 2 * (len(sM) - diagonal) + diagonal == nonzero
-        # the diagonal terms have half of the coefficient (they are counted twice)
-        m, n = 2, 2
-        assert sC[(sM == m) & (sN == n)][0] == pytest.approx(0.5 * C_ifwm[L - n, m + L])
+        out = pert._tripletSums(C, pValues, x, y, np.complex128)
+        np.testing.assert_allclose(out, ref, atol=1e-12 * max(np.abs(ref).max(), 1))
 
-    def test_reduced_models_may_have_unpaired_terms(self, coefficients):
-        """The self-phase coefficient replaces one corner of C, which breaks the symmetry."""
-        x, y = qamSymbols(60, 0), qamSymbols(60, 1)
-        L = 3
-        ind, _ = reducedIndexes(coefficients, -20)
-        ii, jj = np.divmod(ind, 2 * L + 1)
-        C_ifwm = coefficients[0]
-
-        (sM, _, _), (oM, _, _) = pert._pairTerms(C_ifwm, ii, jj, L)
-
-        # whichever the split, the result is the one of the reference (see above)
-        assert len(sM) + len(oM) > 0
-        out = pert.calcNLINperturbationSimplified(*coefficients, x, y, -20, np.complex128)
-        assert relError(out[:4], referencePerturbation(*coefficients, x, y, ind)) < 1e-12
+    @pytest.mark.parametrize("shift, expected", [(0, [1, 2, 3]), (1, [2, 3, 0]), (-2, [0, 0, 1])])
+    def test_shift_with_zeros(self, shift, expected):
+        np.testing.assert_array_equal(pert._shiftWithZeros(np.array([1, 2, 3]), shift), expected)
 
 
 def propagatedPulsesCoefficients(L, tau, beta2, alpha, lspan, nSpans):
@@ -442,7 +421,7 @@ class TestRRCPulses:
 
         ref = referenceNeighborTerms(C, x, y)
 
-        assert relError(pert.calcNLINneighborTerms(C, x, y, np.complex128, nBlocks=2), ref) < 1e-12
+        assert relError(pert.calcNLINneighborTerms(C, x, y, np.complex128), ref) < 1e-12
         single = pert.calcNLINneighborTerms(C, x, y)
         assert single[0].dtype == np.complex64
         assert relError(single, ref) < 1e-5
@@ -472,6 +451,19 @@ class TestRRCPulses:
 
         np.testing.assert_array_equal(default, rrc)
         assert not np.allclose(default, gaussian, rtol=1e-2)
+
+    def test_changes_in_the_result_do_not_affect_the_next_calls(self):
+        # the integrals are kept in memory
+        for function in (pert.calcPertCoeffRRC, pert.calcPertCoeffMatrix):
+            first = function(makeParam(powerWeighted=True))
+            first = [first] if isinstance(first, np.ndarray) else first[:3]
+            copies = [c.copy() for c in first]
+            for c in first:
+                c[:] = 0
+            second = function(makeParam(powerWeighted=True))
+            second = [second] if isinstance(second, np.ndarray) else second[:3]
+            for out, ref in zip(second, copies):
+                np.testing.assert_array_equal(out, ref)
 
     def test_unknown_pulse_type(self):
         Ein = np.stack([qamSymbols(20, 0), qamSymbols(20, 1)], axis=1)

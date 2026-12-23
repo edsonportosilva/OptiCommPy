@@ -17,6 +17,9 @@ Perturbation models for fiber nonlinear interference (:mod:`optic.models.perturb
 
 """Perturbation models for NLIN calculation."""
 import logging
+import os
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache, partial
 
 import numpy as np
 from numba import njit, prange
@@ -212,6 +215,7 @@ def calcPertCoeffMatrix(param):
     return C, C_ifwm, C_ixpm, C_ispm
 
 
+@lru_cache(maxsize=4)
 def _powerWeightedIntegral(L, T, tau, beta2, alpha, lspan, length):
     r"""
     Calculate the integral of the power-weighted perturbation coefficients.
@@ -245,6 +249,7 @@ def _powerWeightedIntegral(L, T, tau, beta2, alpha, lspan, length):
     are changed. Therefore, the integral is calculated only for :math:`m \geq |n|`, which is
     about 1/4 of the matrix, and the result is copied to the other positions. For
     example, the value calculated for (3, 1) is also the one of (1, 3), (-3, -1) and (-1, -3).
+    The last results are kept in memory, since the same link is usually simulated many times.
     """
     dispersionLength = tau**2 / np.abs(beta2)
     maxPhaseCoeff = L**2 * T**2 / np.abs(beta2)  # for m = n = L
@@ -538,7 +543,8 @@ def _splitCoefficients(C):
     return C_ifwm, C_ixpm, C_ispm
 
 
-def _rrcPulseIntegral(L, P, rollOff, beta2, alpha, lspan, length, minWindow=1024, nRows=128):
+@lru_cache(maxsize=4)
+def _rrcPulseIntegral(L, P, rollOff, beta2, alpha, lspan, length, minWindow=1024, nRows=64):
     r"""
     Calculate the double integral of the perturbation coefficients of RRC pulses.
 
@@ -587,6 +593,9 @@ def _rrcPulseIntegral(L, P, rollOff, beta2, alpha, lspan, length, minWindow=1024
 
     The matrices with :math:`p < 0` are obtained from the symmetry
     :math:`C_{-p}[m,n] = C_p[-m,-n]`.
+
+    The last results are kept in memory, since the same link is usually simulated many times
+    (e.g. for several launch powers).
     """
     spread = 2 * np.pi * np.abs(beta2) * length
     W = next_fast_len(max(minWindow, int(np.ceil(1.5 * spread)) + 2 * (L + P)))
@@ -607,35 +616,83 @@ def _rrcPulseIntegral(L, P, rollOff, beta2, alpha, lspan, length, minWindow=1024
         rows = shifts[start : start + nRows]
 
         # Q(f) = G(f) G(f + f1), one row for each f1
-        ind = np.arange(nf) + rows[:, None]
-        Q = G * np.where((ind >= 0) & (ind < nf), G[np.clip(ind, 0, nf - 1)], 0)
+        Q = np.stack([G * _shiftWithZeros(G, row) for row in rows])
         Qf = fft(Q, nfft, axis=1, workers=-1)
 
         phaseRate = -4 * np.pi**2 * beta2 * np.outer(rows, shifts) / W**2
         efficiency = _fwmEfficiency(phaseRate, alpha, lspan, length)
 
         for p in pValues:
-            Qp = fft(Q * phases[p], nfft, axis=1, workers=-1)
-            S = ifft(Qp.conj() * Qf, axis=1, workers=-1)[:, shifts]
-            S *= efficiency
+            Qp = Qf if p == 0 else fft(Q * phases[p], nfft, axis=1, workers=-1)
+            S = ifft(Qp.conj() * Qf, axis=1, workers=-1, overwrite_x=True)
+            _foldSpectrum(folded[p], S, efficiency, rows, shifts)
 
-            # fold the frequencies f2 (columns) and f1 (rows)
-            for first in range(0, len(shifts), W):
-                block = S[:, first : first + W]
-                columns = shifts[first : first + W] % W
-                folded[p][np.ix_(rows % W, columns)] += block
-
+    folded /= W  # sum with weights df * df1 * df2 = 1 / W^3 (the inverse FFT includes 1 / W^2)
     integral = np.zeros((2 * P + 1, 2 * L + 1, 2 * L + 1), dtype=complex)
     offsets = np.arange(-L, L + 1)
     for p in pValues:
-        # sum with weights df * df1 * df2 = 1 / W^3 (the inverse FFT includes 1 / W^2)
-        C = ifft2(folded[p], workers=-1) / W
+        C = ifft2(folded[p], workers=-1)
         C = C[np.ix_((offsets[::-1] + p) % W, (offsets + p) % W)]
         C = (C + C[::-1, ::-1].T) / 2  # C[m, n] = C[n, m], without rounding errors
         integral[P - p] = C[::-1, ::-1]
         integral[P + p] = C
 
     return integral
+
+
+def _shiftWithZeros(x, shift):
+    """
+    Shift an array, x[k + shift], with zeros outside of its limits.
+
+    Parameters
+    ----------
+    x : np.array of shape (N,)
+        Input array.
+    shift : int
+        Shift, with absolute value smaller than N.
+
+    Returns
+    -------
+    np.array of shape (N,)
+        Shifted array. For example, [1, 2, 3] with shift = 1 is [2, 3, 0].
+    """
+    pad = abs(shift)
+    padded = np.pad(x, pad)
+
+    return padded[pad + shift : pad + shift + len(x)]
+
+
+@njit(parallel=True, fastmath=True, cache=True)
+def _foldSpectrum(folded, S, efficiency, rows, columns):
+    r"""
+    Add the products :math:`S_p(f_1,f_2)\eta(f_1f_2)` to the folded spectrum.
+
+    Parameters
+    ----------
+    folded : np.array of shape (W, W)
+        Folded spectrum, modified in place.
+    S : np.array of shape (len(rows), nfft)
+        Function :math:`S_p(f_1,f_2)`. The columns are in the order of the FFT, i.e. the values
+        of negative :math:`f_2` are at the end.
+    efficiency : np.array of shape (len(rows), len(columns))
+        Function :math:`\eta(f_1f_2)`.
+    rows, columns : np.array of int
+        Values of :math:`f_1W` and :math:`f_2W`. The number of rows should not be larger than
+        :math:`W`: the rows are processed in parallel, and must not be added to the same row of
+        the folded spectrum.
+
+    Notes
+    -----
+    The frequencies :math:`f` and :math:`f + 1` are added in the same position. For example, with
+    :math:`W = 1024`, the values of :math:`f_2W` equal to -1000 and 24 are added in the column 24.
+    """
+    W = folded.shape[0]
+    nfft = S.shape[1]
+
+    for i in prange(len(rows)):
+        row = rows[i] % W
+        for k in range(len(columns)):
+            folded[row, columns[k] % W] += S[i, columns[k] % nfft] * efficiency[i, k]
 
 
 def _rrcSpectrum(f, rollOff):
@@ -664,13 +721,14 @@ def _rrcSpectrum(f, rollOff):
     return np.cos(np.pi / 2 * transition)
 
 
+@njit(parallel=True, fastmath=True, cache=True)
 def _fwmEfficiency(phaseRate, alpha, lspan, length):
     r"""
     Integrate the power profile and the phase mismatch of four-wave mixing along the link.
 
     Parameters
     ----------
-    phaseRate : np.array
+    phaseRate : np.array of shape (nRows, nColumns)
         Phase mismatch :math:`\psi` [rad/km].
     alpha : float
         Fiber attenuation coefficient [1/km].
@@ -698,27 +756,33 @@ def _fwmEfficiency(phaseRate, alpha, lspan, length):
     """
     nSpans = int(length / lspan + 1e-9)
     lastSpan = length - nSpans * lspan
+    hasPartialSpan = lastSpan > 1e-9 * lspan
 
-    spanPhase = np.exp(1j * phaseRate * lspan)
-    arrayFactor = np.zeros_like(spanPhase)
-    for _ in range(nSpans):
-        arrayFactor = arrayFactor * spanPhase + 1
-    efficiency = arrayFactor * _spanIntegral(phaseRate, alpha, lspan)
+    efficiency = np.empty(phaseRate.shape, dtype=np.complex128)
+    for i in prange(phaseRate.shape[0]):
+        for k in range(phaseRate.shape[1]):
+            psi = phaseRate[i, k]
+            spanPhase = np.exp(1j * psi * lspan)
+            arrayFactor = 0j
+            for _ in range(nSpans):
+                arrayFactor = arrayFactor * spanPhase + 1
+            efficiency[i, k] = arrayFactor * _spanIntegral(psi, alpha, lspan)
 
-    if lastSpan > 1e-9 * lspan:
-        phase = np.exp(1j * phaseRate * nSpans * lspan)
-        efficiency += phase * _spanIntegral(phaseRate, alpha, lastSpan)
+            if hasPartialSpan:
+                phase = np.exp(1j * psi * nSpans * lspan)
+                efficiency[i, k] += phase * _spanIntegral(psi, alpha, lastSpan)
 
     return efficiency
 
 
+@njit(fastmath=True, cache=True)
 def _spanIntegral(phaseRate, alpha, lspan):
     r"""
     Integrate :math:`e^{(-\alpha + j\psi)z}` over a span.
 
     Parameters
     ----------
-    phaseRate : np.array
+    phaseRate : float
         Phase mismatch :math:`\psi` [rad/km].
     alpha : float
         Fiber attenuation coefficient [1/km].
@@ -727,323 +791,300 @@ def _spanIntegral(phaseRate, alpha, lspan):
 
     Returns
     -------
-    np.array of complex
-        Integral for each value of `phaseRate` [km].
+    complex
+        Integral [km].
     """
+    if alpha == 0 and phaseRate == 0:
+        return complex(lspan)
+
     rate = -alpha + 1j * phaseRate
-    isZero = rate == 0  # fiber without loss and without phase mismatch
-    rate = np.where(isZero, 1, rate)
 
-    return np.where(isZero, lspan, (np.exp(rate * lspan) - 1) / rate)
+    return (np.exp(rate * lspan) - 1) / rate
 
 
-def _pairTerms(Cf, ii, jj, L):
+def _tripletSums(C, pValues, x, y, prec, averagePower=0):
     r"""
-    Split the FWM coefficients at the positions (ii, jj) into symmetric and ordered terms.
+    Calculate the sums of products of three symbols of the perturbation models.
 
     Parameters
     ----------
-    Cf : np.array of shape (2L+1, 2L+1)
-        Matrix of FWM coefficients.
-    ii, jj : np.array of int
-        Rows and columns of the coefficients used in the calculation.
-    L : int
-        Memory of the model.
+    C : np.array of shape (len(pValues), 2L+1, 2L+1)
+        Matrices of coefficients :math:`C_p[m,n]`, with :math:`n` in the rows (from :math:`L` to
+        :math:`-L`) and :math:`m` in the columns (from :math:`-L` to :math:`L`).
+    pValues : list of int
+        Value of :math:`p` of each matrix.
+    x, y : np.array of shape (N,)
+        Signals of the two polarizations, with unit average power.
+    prec : data-type
+        Precision of the computation (`np.complex64` or `np.complex128`).
+    averagePower : float, optional
+        Value subtracted from the power of the symbols, :math:`s_0[t]`. [default: 0]
 
     Returns
     -------
-    sym : tuple of np.array
-        (m, n, coefficient) of the symmetric terms, with :math:`m \le n` (the
-        coefficient of the diagonal terms is halved, since they are counted twice).
-    ordered : tuple of np.array
-        (m, n, coefficient) of the terms whose partner is absent or different.
+    np.array of shape (2, N)
+        Sums for the polarizations X and Y.
 
     Notes
     -----
-    The coefficient of the four-wave mixing term :math:`x_{t+m}x_{t+n}x^*_{t+m+n}`
-    is stored at the row :math:`i = L - n` and column :math:`j = m + L`. When the
-    coefficients of :math:`(m, n)` and :math:`(n, m)` are equal (which is the case of
-    the complete model, where they depend on the product :math:`mn`), the two terms
-    are evaluated together, with half of the memory accesses.
-    """
-    n_ = 2 * L + 1
-    W = np.zeros((n_, n_), dtype=Cf.dtype)
-    W[ii, jj] = Cf[ii, jj]
-
-    partner = W[::-1, ::-1].T  # coefficient of (n, m) at the position of (m, n)
-    paired = (W != 0) & (W == partner)
-    ordered = (W != 0) & ~paired
-
-    iGrid, jGrid = np.indices((n_, n_))
-    canonical = paired & (iGrid + jGrid <= 2 * L)  # m <= n
-
-    weight = np.where(iGrid + jGrid == 2 * L, 0.5, 1.0)  # diagonal: m == n
-
-    return _selectTerms(W * weight, canonical, L), _selectTerms(W, ordered, L)
-
-
-def _selectTerms(W, mask, L):
-    """
-    List the terms of the perturbation model at the selected positions of the matrix.
-
-    Parameters
-    ----------
-    W : np.array of shape (2L+1, 2L+1)
-        Matrix of coefficients.
-    mask : np.array of bool, of shape (2L+1, 2L+1)
-        Positions of the terms.
-    L : int
-        Memory of the model.
-
-    Returns
-    -------
-    tuple of np.array
-        Indexes m and n and coefficient of each term (see :func:`_pairTerms`).
-    """
-    i, j = np.nonzero(mask)
-
-    return j - L, L - i, W[i, j]
-
-
-@njit(parallel=True, fastmath=True, cache=True)
-def _fwmKernel(
-    xr, xi, yr, yi, symM, symN, symR, symI, ordM, ordN, ordR, ordI, D, N, block
-):
-    r"""
-    Calculate the four-wave mixing sums of the first-order perturbation model.
-
-    Parameters
-    ----------
-    xr, xi, yr, yi : np.array
-        Real and imaginary parts of the signals of the two polarizations, zero-padded
-        with D samples at each end.
-    symM, symN, symR, symI : np.array
-        Offsets m and n, and real and imaginary parts of the coefficients of the symmetric
-        terms (see :func:`_pairTerms`).
-    ordM, ordN, ordR, ordI : np.array
-        The same for the ordered terms.
-    D : int
-        Number of zeros at each end of the signals.
-    N : int
-        Number of symbols.
-    block : int
-        Number of symbols of the blocks processed in parallel.
-
-    Returns
-    -------
-    dxr, dxi, dyr, dyi : np.array
-        Real and imaginary parts of the perturbations of the two polarizations.
-
-    Notes
-    -----
-    For each ordered term :math:`(m, n)`, of coefficient :math:`c`, the kernel accumulates
+    The sum for the polarization X is
 
     .. math::
-        \delta_x[t] \leftarrow \delta_x[t] + c\left(x_{t+n}x^*_{t+m+n}
-        + y_{t+n}y^*_{t+m+n}\right)x_{t+m}, \tag{1}
+        \delta_x[t] = \sum_p\sum_{m,n} C_p[m,n]\,
+        \left(x_{t+n}x^*_{t+m+n+p} + y_{t+n}y^*_{t+m+n+p}\right)x_{t+m}. \tag{1}
 
-    and the same with :math:`y_{t+m}` for the polarization Y. The symmetric terms accumulate
-    the sum of the terms :math:`(m, n)` and :math:`(n, m)`. The loops over the time samples
-    are innermost, and are performed on blocks that fit in the L1 cache.
+    The direct calculation has a cost of :math:`\mathcal{O}(L^2)` products per symbol. However,
+    defining :math:`s_q[t] = x_tx^*_{t+q} + y_ty^*_{t+q}`, the term in parentheses is
+    :math:`s_{m+p}[t+n]`, and Eq. (1) can be written as
+
+    .. math::
+        \delta_x[t] = \sum_m x_{t+m}\,v_m[t], \qquad
+        v_m[t] = \sum_p\sum_n C_p[m,n]\,s_{m+p}[t+n], \tag{2}
+
+    i.e. each row of coefficients is a FIR filter applied to :math:`s_{m+p}`. With filters
+    implemented in the frequency domain, the cost per symbol is
+    :math:`\mathcal{O}(L\log L)`. For example, for :math:`L = 150` there are 90601 products of
+    three symbols, which are replaced by 301 filters.
+
+    The signals are divided in blocks (overlap-save method), which are processed in parallel by
+    :func:`_tripletBlock`. The threads are effective because both the FFTs and the compiled
+    kernels release the global lock of the Python interpreter.
     """
-    dxr = np.zeros(N, dtype=xr.dtype)
-    dxi = np.zeros(N, dtype=xr.dtype)
-    dyr = np.zeros(N, dtype=xr.dtype)
-    dyi = np.zeros(N, dtype=xr.dtype)
-    nBlocks = (N + block - 1) // block
+    L = (C.shape[1] - 1) // 2
+    N = len(x)
+    pad = 2 * L + max(abs(p) for p in pValues)  # largest offset, |m + n + p|
+    nfft = next_fast_len(max(1024, 8 * L))
+    blockSize = nfft - 2 * L  # number of valid outputs of each block
 
-    for b in prange(nBlocks):
-        t0 = b * block
-        nt = min(N - t0, block)
-        axr = np.zeros(nt, dtype=xr.dtype)
-        axi = np.zeros(nt, dtype=xr.dtype)
-        ayr = np.zeros(nt, dtype=xr.dtype)
-        ayi = np.zeros(nt, dtype=xr.dtype)
+    signals = np.zeros((2, N + 2 * pad + nfft), dtype=prec)
+    signals[:, pad : pad + N] = x, y
 
-        # symmetric terms: (m, n) + (n, m)
-        for k in range(len(symM)):
-            om = t0 + D + symM[k]
-            on = t0 + D + symN[k]
-            os_ = t0 + D + symM[k] + symN[k]
-            cr = symR[k]
-            ci = symI[k]
-            for t in range(nt):
-                xmr = xr[om + t]
-                xmi = xi[om + t]
-                xnr = xr[on + t]
-                xni = xi[on + t]
-                ymr = yr[om + t]
-                ymi = yi[om + t]
-                ynr = yr[on + t]
-                yni = yi[on + t]
-                xsr = xr[os_ + t]
-                xsi = -xi[os_ + t]  # conjugate
-                ysr = yr[os_ + t]
-                ysi = -yi[os_ + t]
+    # frequency responses of the filters: impulse response h[-n] = C_p[m, n]
+    responses = np.zeros((len(pValues), 2 * L + 1, nfft), dtype=complex)
+    responses[:, :, np.arange(-L, L + 1) % nfft] = C.transpose(0, 2, 1)
+    responses = fft(responses, axis=-1, workers=-1).astype(prec)
 
-                pr = xmr * xnr - xmi * xni  # p = xm * xn
-                pi = xmr * xni + xmi * xnr
-                qr = ymr * ynr - ymi * yni  # q = ym * yn
-                qi = ymr * yni + ymi * ynr
-                wr = (xmr * ynr - xmi * yni) + (
-                    xnr * ymr - xni * ymi
-                )  # w = xm*yn + xn*ym
-                wi = (xmr * yni + xmi * ynr) + (xnr * ymi + xni * ymr)
+    processBlock = partial(
+        _tripletBlock,
+        signals=signals,
+        responses=responses,
+        pValues=np.array(pValues),
+        averagePower=averagePower,
+    )
+    with ThreadPoolExecutor(max_workers=os.cpu_count()) as executor:
+        blocks = list(executor.map(processBlock, range(pad, pad + N, blockSize)))
 
-                # A = 2 p conj(xs) + w conj(ys),  B = w conj(xs) + 2 q conj(ys)
-                # (the factors 2 are additions: an integer literal would promote
-                # single-precision arrays to double precision)
-                p2r = pr + pr
-                p2i = pi + pi
-                q2r = qr + qr
-                q2i = qi + qi
-                ar = (p2r * xsr - p2i * xsi) + (wr * ysr - wi * ysi)
-                ai = (p2r * xsi + p2i * xsr) + (wr * ysi + wi * ysr)
-                br = (wr * xsr - wi * xsi) + (q2r * ysr - q2i * ysi)
-                bi = (wr * xsi + wi * xsr) + (q2r * ysi + q2i * ysr)
+    return np.concatenate(blocks, axis=1)[:, :N]
 
-                axr[t] += cr * ar - ci * ai
-                axi[t] += cr * ai + ci * ar
-                ayr[t] += cr * br - ci * bi
-                ayi[t] += cr * bi + ci * br
 
-        # ordered terms
-        for k in range(len(ordM)):
-            om = t0 + D + ordM[k]
-            on = t0 + D + ordN[k]
-            os_ = t0 + D + ordM[k] + ordN[k]
-            cr = ordR[k]
-            ci = ordI[k]
-            for t in range(nt):
-                xnr = xr[on + t]
-                xni = xi[on + t]
-                ynr = yr[on + t]
-                yni = yi[on + t]
-                xsr = xr[os_ + t]
-                xsi = -xi[os_ + t]
-                ysr = yr[os_ + t]
-                ysi = -yi[os_ + t]
+def _tripletBlock(start, signals, responses, pValues, averagePower):
+    r"""
+    Calculate a block of symbols of the sums of :func:`_tripletSums`.
 
-                sr = (xnr * xsr - xni * xsi) + (ynr * ysr - yni * ysi)
-                si = (xnr * xsi + xni * xsr) + (ynr * ysi + yni * ysr)
-                tr = cr * sr - ci * si
-                ti = cr * si + ci * sr
+    Parameters
+    ----------
+    start : int
+        Position of the first symbol of the block.
+    signals : np.array of shape (2, Ns)
+        Signals of the two polarizations, padded with zeros.
+    responses : np.array of shape (len(pValues), 2L+1, nfft)
+        Frequency responses of the filters, for each :math:`p` and :math:`m`.
+    pValues : np.array of int
+        Values of :math:`p`.
+    averagePower : float
+        Value subtracted from :math:`s_0[t]`.
 
-                xmr = xr[om + t]
-                xmi = xi[om + t]
-                ymr = yr[om + t]
-                ymi = yi[om + t]
-                axr[t] += tr * xmr - ti * xmi
-                axi[t] += tr * xmi + ti * xmr
-                ayr[t] += tr * ymr - ti * ymi
-                ayi[t] += tr * ymi + ti * ymr
+    Returns
+    -------
+    np.array of shape (2, nfft-2L)
+        Sums for the polarizations X and Y.
+    """
+    L = (responses.shape[1] - 1) // 2
+    nfft = responses.shape[2]
+    P = np.max(np.abs(pValues))
+    qMax = L + P
 
-        for t in range(nt):
-            dxr[t0 + t] = axr[t]
-            dxi[t0 + t] = axi[t]
-            dyr[t0 + t] = ayr[t]
-            dyi[t0 + t] = ayi[t]
+    # s_q[t] for all the values of q = m + p
+    products = _symbolProducts(signals, start - L, qMax, nfft)
+    products[qMax] -= averagePower
 
-    return dxr, dxi, dyr, dyi
+    # v_m[t]: filters applied in the frequency domain
+    spectra = fft(products, axis=1, overwrite_x=True)
+    filtered = _applyFilters(spectra, responses, pValues + P)
+    filtered = ifft(filtered, axis=1, overwrite_x=True)
+
+    # the first and the last L outputs are affected by the circular convolution
+    return _sumFilterOutputs(filtered[:, L : nfft - L], signals, start - L)
+
+
+@njit(fastmath=True, nogil=True, cache=True)
+def _symbolProducts(signals, start, qMax, nSamples):
+    r"""
+    Calculate :math:`s_q[t] = x_tx^*_{t+q} + y_ty^*_{t+q}`.
+
+    Parameters
+    ----------
+    signals : np.array of shape (2, Ns)
+        Signals of the two polarizations.
+    start : int
+        Position of the first sample.
+    qMax : int
+        Largest offset, :math:`-q_{max} \leq q \leq q_{max}`.
+    nSamples : int
+        Number of samples.
+
+    Returns
+    -------
+    products : np.array of shape (2*qMax+1, nSamples)
+        Products for each offset (rows) and sample (columns).
+    """
+    x, y = signals[0], signals[1]
+    products = np.empty((2 * qMax + 1, nSamples), dtype=signals.dtype)
+
+    for row in range(2 * qMax + 1):
+        shifted = start + row - qMax
+        for t in range(nSamples):
+            products[row, t] = (
+                x[start + t] * x[shifted + t].conjugate()
+                + y[start + t] * y[shifted + t].conjugate()
+            )
+
+    return products
+
+
+@njit(fastmath=True, nogil=True, cache=True)
+def _applyFilters(spectra, responses, firstRow):
+    r"""
+    Apply the filters of :func:`_tripletSums` in the frequency domain and add the terms in p.
+
+    Parameters
+    ----------
+    spectra : np.array of shape (nq, nfft)
+        Spectrum of :math:`s_q[t]` for each :math:`q`.
+    responses : np.array of shape (nP, 2L+1, nfft)
+        Frequency responses of the filters, for each :math:`p` and :math:`m`.
+    firstRow : np.array of int, of shape (nP,)
+        For each :math:`p`, row of `spectra` used with the first :math:`m`, i.e. the one with
+        :math:`q = -L + p`.
+
+    Returns
+    -------
+    filtered : np.array of shape (2L+1, nfft)
+        Spectrum of :math:`v_m[t]` for each :math:`m`.
+    """
+    nP, nM, nfft = responses.shape
+    filtered = np.zeros((nM, nfft), dtype=spectra.dtype)
+
+    for m in range(nM):
+        for p in range(nP):
+            q = firstRow[p] + m
+            for f in range(nfft):
+                filtered[m, f] += spectra[q, f] * responses[p, m, f]
+
+    return filtered
+
+
+@njit(fastmath=True, nogil=True, cache=True)
+def _sumFilterOutputs(filtered, signals, start):
+    r"""
+    Calculate the sum over m in Eq. (2) of :func:`_tripletSums`.
+
+    Parameters
+    ----------
+    filtered : np.array of shape (2L+1, nSamples)
+        Outputs of the filters, :math:`v_m[t]`.
+    signals : np.array of shape (2, Ns)
+        Signals of the two polarizations.
+    start : int
+        Position of the symbol multiplied by the first output of the filter :math:`m = -L`.
+
+    Returns
+    -------
+    total : np.array of shape (2, nSamples)
+        Sums for the polarizations X and Y.
+    """
+    nM, nSamples = filtered.shape
+    total = np.zeros((2, nSamples), dtype=signals.dtype)
+
+    for m in range(nM):
+        for pol in range(2):
+            for t in range(nSamples):
+                total[pol, t] += filtered[m, t] * signals[pol, start + m + t]
+
+    return total
 
 
 @njit(parallel=True, fastmath=True, cache=True)
-def _xpmKernel(xr, xi, yr, yi, m, cr, ci, spmI, D, N):
+def _xpmKernel(x, y, m, c, spm, pad):
     r"""
     Calculate the cross-phase and self-phase modulation terms of the perturbation model.
 
     Parameters
     ----------
-    xr, xi, yr, yi : np.array
-        Real and imaginary parts of the signals of the two polarizations, zero-padded
-        with D samples at each end.
-    m, cr, ci : np.array
-        Offsets and real and imaginary parts of the coefficients :math:`C_{ixpm}[m, 0]`.
-    spmI : float
-        Imaginary part of the self-phase modulation coefficient.
-    D : int
+    x, y : np.array of complex
+        Signals of the two polarizations, padded with zeros at each end.
+    m, c : np.array
+        Offsets and coefficients :math:`C_{ixpm}[m, 0]`.
+    spm : complex
+        Self-phase modulation coefficient.
+    pad : int
         Number of zeros at each end of the signals.
-    N : int
-        Number of symbols.
 
     Returns
     -------
-    phiX, phiY : np.array
+    phi : np.array of shape (2, N)
         Phase rotations of the two polarizations [rad].
-    dxr, dxi, dyr, dyi : np.array
-        Real and imaginary parts of the additive terms of the two polarizations.
+    delta : np.array of shape (2, N)
+        Additive terms of the two polarizations.
 
     Notes
     -----
     The terms are defined in :func:`calcNLINperturbation`. The computational cost is
     :math:`\mathcal{O}(L)` operations per symbol.
     """
-    phiX = np.zeros(N)
-    phiY = np.zeros(N)
-    dxr = np.zeros(N)
-    dxi = np.zeros(N)
-    dyr = np.zeros(N)
-    dyi = np.zeros(N)
+    N = len(x) - 2 * pad
+    powerX, powerY = np.abs(x) ** 2, np.abs(y) ** 2
+    phi = np.zeros((2, N))
+    delta = np.zeros((2, N), dtype=x.dtype)
 
     for t in prange(N):
-        p = t + D
-
-        sx = 0.0
-        sy = 0.0
-        axr = 0.0
-        axi = 0.0
-        ayr = 0.0
-        ayi = 0.0
+        current = t + pad
+        phiX = spm.imag * (powerX[current] + powerY[current])
+        phiY = phiX
+        sumX = 0j
+        sumY = 0j
         for k in range(len(m)):
-            q = p + m[k]
-
+            q = current + m[k]
             # phase rotations: powers of the neighboring symbols
-            px = xr[q] * xr[q] + xi[q] * xi[q]
-            py = yr[q] * yr[q] + yi[q] * yi[q]
-            sx += ci[k] * (px + px + py)
-            sy += ci[k] * (py + py + px)
+            phiX += c[k].imag * (2 * powerX[q] + powerY[q])
+            phiY += c[k].imag * (2 * powerY[q] + powerX[q])
+            # additive terms: products of the two polarizations
+            product = x[q] * y[q].conjugate()
+            sumX += c[k] * product
+            sumY += c[k] * product.conjugate()
 
-            # additive terms: a = sum of c * x[q] * conj(y[q]) for the polarization X, and
-            # of c * y[q] * conj(x[q]) for the polarization Y
-            wr = xr[q] * yr[q] + xi[q] * yi[q]
-            wi = xi[q] * yr[q] - xr[q] * yi[q]
-            axr += cr[k] * wr - ci[k] * wi
-            axi += cr[k] * wi + ci[k] * wr
-            ayr += cr[k] * wr + ci[k] * wi
-            ayi += ci[k] * wr - cr[k] * wi
-
-        # self-phase modulation: power of the current symbol
-        p0 = xr[p] * xr[p] + xi[p] * xi[p] + yr[p] * yr[p] + yi[p] * yi[p]
-        phiX[t] = sx + p0 * spmI
-        phiY[t] = sy + p0 * spmI
-
+        phi[0, t], phi[1, t] = phiX, phiY
         # the additive terms are multiplied by the current symbol of the other polarization
-        dxr[t] = yr[p] * axr - yi[p] * axi
-        dxi[t] = yr[p] * axi + yi[p] * axr
-        dyr[t] = xr[p] * ayr - xi[p] * ayi
-        dyi[t] = xr[p] * ayi + xi[p] * ayr
+        delta[0, t], delta[1, t] = sumX * y[current], sumY * x[current]
 
-    return phiX, phiY, dxr, dxi, dyr, dyi
+    return phi, delta
 
 
-def _nlinPerturbation(C_ifwm, C_ixpm, C_ispm, x, y, ind, prec, block=256):
+def _nlinPerturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec):
     """
     Calculate the first-order perturbations using a given set of coefficients.
 
     Parameters
     ----------
     C_ifwm, C_ixpm : np.array of shape (2L+1, 2L+1)
-        Coefficients of the intrachannel FWM and XPM terms.
+        Coefficients of the intrachannel FWM and XPM terms. The terms with coefficients equal to
+        zero are not included in the model.
     C_ispm : complex
         Coefficient of the intrachannel SPM term.
     x, y : np.array of shape (N,)
         Signals of the two polarizations.
-    ind : np.array of int
-        Flat (row-major) indexes of the coefficients used in the calculation.
     prec : data type
         Precision of the additive terms.
-    block : int, optional
-        Number of symbols of the blocks processed in parallel. [default: 256]
 
     Returns
     -------
@@ -1059,42 +1100,38 @@ def _nlinPerturbation(C_ifwm, C_ixpm, C_ispm, x, y, ind, prec, block=256):
     :func:`calcNLINperturbation`.
     """
     L = (C_ifwm.shape[0] - 1) // 2
-    D = 2 * L
-    n_ = 2 * L + 1
-    N = len(x)
-    dtype = np.finfo(prec).dtype
-    ii, jj = np.divmod(np.asarray(ind), n_)
-
-    # normalize power, split in real and imaginary parts, and zero-pad
-    x = x / np.sqrt(np.mean(np.abs(x) ** 2))
-    y = y / np.sqrt(np.mean(np.abs(y) ** 2))
-    xr, xi, yr, yi = (np.zeros(N + 2 * D, dtype=dtype) for _ in range(4))
-    xr[D : D + N], xi[D : D + N] = x.real, x.imag
-    yr[D : D + N], yi[D : D + N] = y.real, y.imag
+    x, y = _normalizePower(x), _normalizePower(y)
 
     # four-wave mixing terms
-    (sM, sN, sC), (oM, oN, oC) = _pairTerms(C_ifwm, ii, jj, L)
-    dxr, dxi, dyr, dyi = _fwmKernel(
-        xr, xi, yr, yi,
-        sM.astype(np.int64), sN.astype(np.int64), sC.real.astype(dtype), sC.imag.astype(dtype),
-        oM.astype(np.int64), oN.astype(np.int64), oC.real.astype(dtype), oC.imag.astype(dtype),
-        D, N, block,
-    )  # fmt: skip
+    delta = _tripletSums(C_ifwm[None], [0], x, y, prec)
+
     # cross-phase and self-phase modulation terms. The coefficients of the row L (n = 0) are
     # sufficient, since those of the column L (m = 0) are the same
-    row = ii == L
-    cx = C_ixpm[ii, jj][row]
-    x64, xi64, y64, yi64 = (a.astype(np.float64) for a in (xr, xi, yr, yi))
-    phi_x, phi_y, pxr, pxi, pyr, pyi = _xpmKernel(
-        x64, xi64, y64, yi64,
-        (jj - L)[row].astype(np.int64), cx.real.copy(), cx.imag.copy(),
-        float(np.imag(C_ispm)), D, N,
-    )  # fmt: skip
+    phi, deltaXPM = _xpmKernel(
+        np.pad(x, L), np.pad(y, L), np.arange(-L, L + 1), C_ixpm[L].copy(), complex(C_ispm), L
+    )
+    dx, dy = (delta + deltaXPM).astype(prec)
 
-    dx = (dxr + pxr) + 1j * (dxi + pxi)
-    dy = (dyr + pyr) + 1j * (dyi + pyi)
+    return dx, dy, phi[0], phi[1]
 
-    return dx.astype(prec), dy.astype(prec), phi_x, phi_y
+
+def _normalizePower(x):
+    """
+    Normalize a signal to unit average power, in double precision.
+
+    Parameters
+    ----------
+    x : np.array
+        Signal (not modified).
+
+    Returns
+    -------
+    np.array of complex
+        Normalized signal.
+    """
+    x = np.asarray(x, dtype=complex)
+
+    return x / np.sqrt(np.mean(np.abs(x) ** 2))
 
 
 def calcNLINperturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec=np.complex64):
@@ -1157,12 +1194,11 @@ def calcNLINperturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec=np.complex64):
     collected in Eq. (2). The remaining ones are in Eq. (1). The coefficient :math:`C[m,n]`
     is stored in the row :math:`L - n` and column :math:`m + L` of the matrices.
 
-    The cost is :math:`\mathcal{O}(NL^2)`, dominated by the four-wave mixing sum of
-    Eq. (1). It is evaluated in parallel by compiled kernels (cached on disk after the
-    first call) that process the symbols in blocks, and that compute the terms
-    :math:`(m,n)` and :math:`(n,m)` together, since :math:`C_{ifwm}[m,n] =
-    C_{ifwm}[n,m]`. The additive terms are computed with the precision `prec`,
-    while the phase rotations are always double-precision.
+    The direct calculation of the four-wave mixing sum of Eq. (1) has a cost of
+    :math:`\mathcal{O}(NL^2)`. Here, it is implemented as a set of filters in the frequency
+    domain, with a cost of :math:`\mathcal{O}(NL\log L)`, and the blocks of symbols are processed
+    in parallel (see :func:`_tripletSums`). This sum is computed with the precision `prec`,
+    while the other terms are always computed in double precision.
 
     References
     ----------
@@ -1170,10 +1206,7 @@ def calcNLINperturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec=np.complex64):
 
     [2] E. P. da Silva, et al., "Perturbation-Based FEC-Assisted Iterative Nonlinearity Compensation for WDM Systems," Journal of Lightwave Technology, vol. 37, no. 3, pp. 875-881, 2019.
     """
-    L = (C_ifwm.shape[0] - 1) // 2
-    ind = np.arange((2 * L + 1) ** 2)
-
-    return _nlinPerturbation(C_ifwm, C_ixpm, C_ispm, x, y, ind, prec)
+    return _nlinPerturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec)
 
 
 def calcNLINperturbationSimplified(
@@ -1202,7 +1235,7 @@ def calcNLINperturbationSimplified(
     coeffTol : float, optional
         Coefficient magnitude tolerance in dB, relative to the largest coefficient.
         Only the coefficients whose magnitude is above this threshold are used in the
-        calculation, which reduces its computational complexity. Default is -20 dB.
+        calculation. Default is -20 dB.
 
     prec : dtype, optional
         The precision of the computation. Default is `np.complex64`.
@@ -1232,8 +1265,12 @@ def calcNLINperturbationSimplified(
     The model is the one of :func:`calcNLINperturbation` (see Eqs. (1) and (2)
     there), with the sums restricted to the :math:`n_c` largest coefficients of
     :math:`C = C_{ifwm} + C_{ixpm}`, with the SPM coefficient in the central position
-    :math:`(m,n) = (0,0)`. The computational cost is proportional to :math:`n_c`. The
-    self-phase term of Eq. (2) is always included.
+    :math:`(m,n) = (0,0)`. The self-phase term of Eq. (2) is always included.
+
+    In a direct implementation of the sums, e.g. in hardware, the number of products per symbol
+    is proportional to :math:`n_c`. This function is meant to evaluate the accuracy of such
+    implementations: here the sums are calculated in the frequency domain (see
+    :func:`_tripletSums`), and the processing time does not depend on :math:`n_c`.
 
     References
     ----------
@@ -1249,17 +1286,19 @@ def calcNLINperturbationSimplified(
     absC = np.abs(C).flatten()
     with np.errstate(divide="ignore"):
         nReducedCoeffs = int(np.sum(20 * np.log10(absC / np.max(absC)) > coeffTol))
-    indSort = np.argsort(-absC)[:nReducedCoeffs]
+    selected = np.zeros(C.size, dtype=bool)
+    selected[np.argsort(-absC)[:nReducedCoeffs]] = True
+    selected = selected.reshape(C.shape)
     reductionFactor = np.round(100 * (1 - nReducedCoeffs / len(absC)), 2)
 
     dx, dy, phi_ixpm_x, phi_ixpm_y = _nlinPerturbation(
-        C_ifwm, C_ixpm, C_ispm, x, y, indSort, prec
+        C_ifwm * selected, C_ixpm * selected, C_ispm, x, y, prec
     )
 
     return dx, dy, phi_ixpm_x, phi_ixpm_y, nReducedCoeffs, reductionFactor
 
 
-def calcNLINneighborTerms(C, x, y, prec=np.complex64, nBlocks=8):
+def calcNLINneighborTerms(C, x, y, prec=np.complex64):
     r"""
     Calculate the perturbation terms of Nyquist pulses that are not in the model of Gaussian pulses.
 
@@ -1271,8 +1310,6 @@ def calcNLINneighborTerms(C, x, y, prec=np.complex64, nBlocks=8):
         Signals of the two polarizations (complex-valued).
     prec : data-type, optional
         Precision of the computation (`np.complex64` or `np.complex128`), by default `np.complex64`.
-    nBlocks : int, optional
-        Number of blocks of symbols processed at a time. [default: 8]
 
     Returns
     -------
@@ -1292,14 +1329,7 @@ def calcNLINneighborTerms(C, x, y, prec=np.complex64, nBlocks=8):
     :func:`calcNLINperturbation`. For example, for :math:`p = 1`, the symbols 2 and 3 also
     interact with the symbol 6, and not only with the symbol 5.
 
-    Defining :math:`s_q[t] = x_tx^*_{t+q} + y_ty^*_{t+q}`, Eq. (1) is written as
-
-    .. math::
-        \delta_x[t] = \sum_m x_m\sum_{p \neq 0}\left(\sum_n C_p[m,n]\,s_{m+p}[t+n]\right), \tag{2}
-
-    where the sum over :math:`n` is a filter applied to :math:`s_{m+p}`. The filters are
-    implemented with FFTs in blocks of symbols (overlap-save method), and the cost is
-    :math:`\mathcal{O}(NLP)` products, besides :math:`\mathcal{O}(L)` FFTs of the signals.
+    These sums are implemented as filters in the frequency domain (see :func:`_tripletSums`).
 
     **Average power.** Some of the terms contain the power of a symbol, e.g.
     :math:`|x_m|^2x_{-p}` for :math:`n = -p`. Their average is proportional to
@@ -1313,50 +1343,18 @@ def calcNLINneighborTerms(C, x, y, prec=np.complex64, nBlocks=8):
     [1] Z. Tao, et al., "Analytical Intrachannel Nonlinear Models to Predict the Nonlinear Noise Waveform," Journal of Lightwave Technology, vol. 33, no. 10, pp. 2111-2119, 2015.
     """
     P, L = (C.shape[0] - 1) // 2, (C.shape[1] - 1) // 2
-    N = len(x)
-    offsets = np.arange(-L, L + 1)
     neighbors = [p for p in range(-P, P + 1) if p != 0]
+    x, y = _normalizePower(x), _normalizePower(y)
 
-    nfft = next_fast_len(max(1024, 8 * L))
-    blockSize = nfft - 2 * L  # number of valid outputs of each block
-    pad = 2 * L + P
+    # the average of s_0 is the total power of the two polarizations
+    delta = _tripletSums(np.delete(C, P, axis=0), neighbors, x, y, prec, averagePower=2)
 
-    # normalize power and pad with zeros, up to an integer number of blocks
-    signals = np.zeros((2, 2 * pad + N + nfft), dtype=prec)
-    for k, signal in enumerate((x, y)):
-        signals[k, pad : pad + N] = signal / np.sqrt(np.mean(np.abs(signal) ** 2))
-
-    # frequency responses of the filters, h[-n] = C_p[m, n]
-    responses = np.zeros((2 * P + 1, 2 * L + 1, nfft), dtype=complex)
-    responses[:, :, -offsets[::-1] % nfft] = C.transpose(0, 2, 1)
-    responses = fft(responses, axis=-1, workers=-1).astype(prec)
-
-    delta = np.zeros((2, N + nfft), dtype=prec)
-    starts = np.arange(0, N, blockSize)
-    for first in range(0, len(starts), nBlocks):
-        # position of each output symbol (one row for each block), and of the filter inputs
-        outputs = starts[first : first + nBlocks, None] + np.arange(blockSize)
-        inputs = starts[first : first + nBlocks, None] + pad - L + np.arange(nfft)
-
-        # spectra of s_q for each q = m + p
-        spectra = {}
-        for q in range(-L - P, L + P + 1):
-            s = np.sum(signals[:, inputs] * signals[:, inputs + q].conj(), axis=0)
-            if q == 0:
-                s -= 2  # average power of the two polarizations
-            spectra[q] = fft(s, axis=-1, workers=-1)
-
-        for m in offsets:
-            filtered = sum(spectra[m + p] * responses[p + P, m + L] for p in neighbors)
-            filtered = ifft(filtered, axis=-1, workers=-1)[:, L : L + blockSize]
-            delta[:, outputs] += filtered * signals[:, outputs + pad + m]
-
-    delta = delta[:, :N]
+    # average of the terms |x_m|^2 x_{-p}, of the offset n = -p
     for p in neighbors:
         if abs(p) <= L:
-            # terms |x_m|^2 x_{-p}, of the offset n = -p
             average = np.sum(C[p + P, L + p])
-            delta -= (average * signals[:, pad - p : pad - p + N]).astype(prec)
+            xShifted, yShifted = (np.pad(s, P)[P - p : P - p + len(s)] for s in (x, y))
+            delta -= (average * np.stack([xShifted, yShifted])).astype(prec)
 
     return delta[0], delta[1]
 
