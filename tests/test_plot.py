@@ -7,6 +7,8 @@ matplotlib artists (axes, lines, collections, images).
 
 """
 
+from unittest import mock
+
 import matplotlib
 
 matplotlib.use("Agg")
@@ -28,6 +30,11 @@ pytestmark = [
 def closeFigures():
     yield
     plt.close("all")
+
+
+def numVertices(ax):
+    """Number of vertices of the contours of the decision regions."""
+    return sum(len(path.vertices) for path in ax.collections[0].get_paths())
 
 
 def qamSymbols(N=400, nModes=1, seed=0):
@@ -187,8 +194,7 @@ class TestColoredConstellationsAndBoundaries:
         fig1, ax1 = oplot.plotDecisionBoundaries(CONST16, px=None, SNR=8, gridStep=0.05)
         fig2, ax2 = oplot.plotDecisionBoundaries(CONST16, px=px / px.sum(), SNR=8, gridStep=0.05)
 
-        area = lambda ax: sum(len(p.vertices) for p in ax.collections[0].get_paths())  # noqa: E731
-        assert area(ax1) != area(ax2)
+        assert numVertices(ax1) != numVertices(ax2)
 
     def test_plotDecisionBoundaries_uses_the_given_axes(self):
         fig, ax = plt.subplots()
@@ -408,18 +414,16 @@ class TestAnimationAndColormap:
         assert plt.get_fignums() == []  # the figure is closed
 
     @pytest.mark.parametrize("squareAxes", [True, False])
-    def test_animateConstGIF_square_axes_option(self, tmp_path, monkeypatch, squareAxes):
-        aspects = []
-        original = matplotlib.axes.Axes.set_aspect
+    def test_animateConstGIF_square_axes_option(self, tmp_path, squareAxes):
+        Axes = matplotlib.axes.Axes
 
-        def spy(self, aspect, *args, **kwargs):
-            aspects.append(aspect)
-            return original(self, aspect, *args, **kwargs)
+        # record the calls of set_aspect, which is still executed
+        with mock.patch.object(Axes, "set_aspect", autospec=True, side_effect=Axes.set_aspect) as spy:
+            oplot.animateConstGIF(
+                qamSymbols(300), str(tmp_path / "c.gif"), fram=3, squareAxes=squareAxes
+            )
 
-        monkeypatch.setattr(matplotlib.axes.Axes, "set_aspect", spy)
-
-        oplot.animateConstGIF(qamSymbols(300), str(tmp_path / "c.gif"), fram=3, squareAxes=squareAxes)
-
+        aspects = [call.args[1] for call in spy.call_args_list]
         assert ("equal" in aspects) == squareAxes
 
     def test_animateConstGIF_short_signals(self, tmp_path):

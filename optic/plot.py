@@ -20,6 +20,7 @@ Customized functions for plotting and vizualization (:mod:`optic.plot`)
 import copy
 import logging as logg
 import warnings
+from functools import partial
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
@@ -725,22 +726,53 @@ def animateConstGIF(
     indx = np.arange(0, len(x), period)
     nFrames = min(fram, len(indx))
 
-    def init():
-        line.set_data([], [])
-        return (line,)
-
-    def animate(i):
-        frame = x[indx[i] - period : indx[i]]
-        line.set_data(frame.real, frame.imag)
-        return (line,)
-
     anim = animation.FuncAnimation(
-        fig, animate, init_func=init, frames=nFrames, interval=inter, blit=True
+        fig,
+        partial(_drawFrame, line=line, x=x, indx=indx, period=period),
+        init_func=partial(_clearLine, line),
+        frames=nFrames,
+        interval=inter,
+        blit=True,
     )
 
     writer = "imagemagick" if animation.writers.is_available("imagemagick") else "pillow"
     anim.save(figName, dpi=200, writer=writer)
     plt.close(fig)
+
+
+def _clearLine(line):
+    """Remove the points of a line. Returns the artists to be redrawn in the animation."""
+    line.set_data([], [])
+
+    return (line,)
+
+
+def _drawFrame(i, line, x, indx, period):
+    """
+    Draw a frame of the animation created by :func:`animateConstGIF`.
+
+    Parameters
+    ----------
+    i : int
+        Index of the frame.
+    line : matplotlib.lines.Line2D
+        Line with the points of the constellation.
+    x : np.array
+        Complex-valued signal.
+    indx : np.array of int
+        Position in `x` of the end of each frame.
+    period : int
+        Number of symbols of each frame.
+
+    Returns
+    -------
+    tuple of matplotlib.lines.Line2D
+        Artists to be redrawn.
+    """
+    frame = x[indx[i] - period : indx[i]]
+    line.set_data(frame.real, frame.imag)
+
+    return (line,)
 
 
 def randomCmap(nColors=100, low=0.1, high=0.99):
