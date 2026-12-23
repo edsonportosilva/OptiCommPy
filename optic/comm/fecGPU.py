@@ -951,9 +951,13 @@ def encodeTriang(bits, P1, P2):
     :math:`P_1` and :math:`P_2` obtained by :func:`optic.comm.fec.triangP1P2`, the codewords are
 
     .. math::
-        \mathbf{c} = [\mathbf{u} \,|\, \mathbf{p}_1 \,|\, \mathbf{p}_2], \qquad
-        \begin{bmatrix}\mathbf{p}_1^T \\ \mathbf{p}_2^T\end{bmatrix} =
-        \begin{bmatrix}P_1 \\ P_2\end{bmatrix}\mathbf{u}^T \pmod 2. \tag{1}
+        :nowrap:
+
+        \begin{equation}
+            \mathbf{c} = [\mathbf{u} \,|\, \mathbf{p}_1 \,|\, \mathbf{p}_2], \qquad
+            \begin{bmatrix} \mathbf{p}_1^T \\ \mathbf{p}_2^T \end{bmatrix} =
+            \begin{bmatrix} P_1 \\ P_2 \end{bmatrix}\mathbf{u}^T \pmod 2. \tag{1}
+        \end{equation}
 
     References
     ----------
