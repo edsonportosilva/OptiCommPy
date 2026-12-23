@@ -11,6 +11,7 @@ Models for Raman distributed amplification (:mod:`optic.models.raman`)
    calcRamanPumpPower   -- Calculate the pump power required to achieve a given Raman gain.
    calcStepAttenuation  -- Calculate the net attenuation between two points of the fiber.
    calcStepNoise        -- Calculate the noise power to be added between two points of the fiber.
+   ramanStepAttenuation -- Net attenuation coefficient of a step of the split-step Fourier method.
 
 """
 
@@ -307,6 +308,32 @@ def calcStepAttenuation(zNext, zCurrent, zValues, Pz_dBm):
     pCurrent = np.interp(zCurrent, zValues, Pz_dBm)
 
     return -(pNext - pCurrent) / (zNext - zCurrent)
+
+
+def ramanStepAttenuation(zCurrent, zNext, zValues, Pz_dBm):
+    """
+    Net attenuation coefficient of a step of the split-step Fourier method, in 1/km.
+
+    Parameters
+    ----------
+    zCurrent : float
+        Position of the beginning of the step [km].
+    zNext : float
+        Position of the end of the step [km].
+    zValues : np.array
+        Positions where the power profile is known [km].
+    Pz_dBm : np.array
+        Signal power profile along the fiber [dBm].
+
+    Returns
+    -------
+    float
+        Fiber loss minus Raman gain in the step [1/km], i.e. the result of
+        :func:`calcStepAttenuation` converted from dB/km.
+    """
+    return calcStepAttenuation(zNext, zCurrent, zValues, Pz_dBm) / (
+        10 * np.log10(np.exp(1))
+    )
 
 
 @njit(cache=True)

@@ -8,7 +8,9 @@ Numerical core of the Manakov models (:mod:`optic.models.manakovCore`)
 
    propagateManakov      -- Symmetric split-step Fourier solution of the Manakov equations.
    backpropagateManakov  -- Backward propagation used in digital backpropagation.
+   constantAttenuation   -- Attenuation coefficient of the steps of a fiber with uniform loss.
    lumpedAmplification   -- Amplification and extra losses at the end of a span.
+   undoAmplification     -- Remove the gain of the amplifier of a span, for backpropagation.
    setDefaultParameters  -- Set the default values of the parameters of the Manakov models.
    amplifierParameters   -- Get the parameters of the EDFA placed at the end of each span.
    nlinPhaseRot          -- Calculate the nonlinear phase-shift per unit length.
@@ -17,6 +19,7 @@ Numerical core of the Manakov models (:mod:`optic.models.manakovCore`)
 
 """Functions shared by the CPU (NumPy) and GPU (CuPy) versions of the Manakov models."""
 import logging as logg
+from functools import partial
 
 import numpy as np
 import scipy.constants as const
@@ -105,6 +108,33 @@ def amplifierParameters(param, netLoss):
     return paramAmp
 
 
+def constantAttenuation(zCurrent, zNext, α):
+    """
+    Get the attenuation coefficient of a step in a fiber with uniform loss.
+
+    Parameters
+    ----------
+    zCurrent : scalar
+        Position of the beginning of the step [km], not used.
+    zNext : scalar
+        Position of the end of the step [km], not used.
+    α : scalar
+        Power attenuation coefficient of the fiber [1/km].
+
+    Returns
+    -------
+    α : scalar
+        Power attenuation coefficient of the step [1/km].
+
+    Notes
+    -----
+    This function is used as the argument `stepAttenuation` of :func:`propagateManakov`, which
+    requires a function of the positions of the step because the net attenuation varies along
+    the fiber if there is distributed amplification.
+    """
+    return α
+
+
 def lumpedAmplification(Ex, Ey, param, amplifier):
     r"""
     Apply the lumped amplification and the extra losses at the end of a span.
@@ -155,6 +185,32 @@ def lumpedAmplification(Ex, Ey, param, amplifier):
         Ex, Ey = Ex * gain, Ey * gain
 
     return Ex * halfLoss, Ey * halfLoss
+
+
+def undoAmplification(Ex, Ey, param):
+    r"""
+    Remove the gain of the amplifier of a span, assumed equal to the loss of the fiber.
+
+    Parameters
+    ----------
+    Ex : np.array
+        Field of x-polarization at the output of the span.
+    Ey : np.array
+        Field of y-polarization at the output of the span.
+    param : optic.utils.parameters object
+        Parameters of the optical channel.
+
+    Returns
+    -------
+    tuple of np.array
+        Fields of x and y-polarizations at the end of the fiber, i.e. multiplied by
+        :math:`e^{-\alpha L_{span}/2}` if ``param.amp`` is 'edfa' or 'ideal', and
+        unchanged if there is no amplifier.
+    """
+    α = param.alpha / (10 * np.log10(np.exp(1)))  # [1/km]
+    gain = np.exp(-α / 2 * param.Lspan) if param.amp in {"edfa", "ideal"} else 1
+
+    return Ex * gain, Ey * gain
 
 
 def propagateManakov(
@@ -498,17 +554,11 @@ def backpropagateManakov(Ei, param, xp=np):
 
     α = param.alpha / (10 * np.log10(np.exp(1)))  # [1/km]
 
-    def undoAmplification(Ex, Ey):
-        """Remove the gain of the amplifier, assumed equal to the fiber loss."""
-        gain = np.exp(-α / 2 * param.Lspan) if param.amp in {"edfa", "ideal"} else 1
-
-        return Ex * gain, Ey * gain
-
     return propagateManakov(
         Ei,
         param,
-        stepAttenuation=lambda zCurrent, zNext: α,
-        startSpan=undoAmplification,
+        stepAttenuation=partial(constantAttenuation, α=α),
+        startSpan=partial(undoAmplification, param=param),
         direction=-1,
         xp=xp,
     )

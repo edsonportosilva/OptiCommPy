@@ -14,6 +14,7 @@ Models for fiber optic channels (:mod:`optic.models.channels`)
 
 """Basic physical models for optical channels."""
 import logging as logg
+from functools import partial
 
 import numpy as np
 import scipy.constants as const
@@ -24,6 +25,7 @@ from optic.dsp.core import gaussianComplexNoise, gaussianNoise, sigPow
 from optic.models.devices import edfa
 from optic.models.manakovCore import (
     amplifierParameters,
+    constantAttenuation,
     lumpedAmplification,
     propagateManakov,
     setDefaultParameters,
@@ -407,26 +409,48 @@ def manakovSSF(Ei, param):
     paramAmp = amplifierParameters(param, netLoss)
 
     # independent noise seeds for each span and polarization
+    seeds = None
     if param.seed is not None:
         Nspans = int(np.floor(param.Ltotal / param.Lspan))
         seeds = iter(np.random.SeedSequence(param.seed).generate_state(2 * Nspans))
 
-    def amplifier(E):
-        """Amplify one polarization with a new realization of the ASE noise."""
-        if param.seed is not None:
-            paramAmp.seed = next(seeds)
-
-        return edfa(E, paramAmp)
+    amplifier = partial(_amplifyPolarization, paramAmp=paramAmp, seeds=seeds)
 
     logg.info("Running Manakov SSF model on CPU...")
     Ech = propagateManakov(
         Ei,
         param,
-        stepAttenuation=lambda zCurrent, zNext: α,
-        endSpan=lambda Ex, Ey: lumpedAmplification(Ex, Ey, param, amplifier),
+        stepAttenuation=partial(constantAttenuation, α=α),
+        endSpan=partial(lumpedAmplification, param=param, amplifier=amplifier),
     )
 
     return (Ech, param) if param.returnParameters else Ech
+
+
+def _amplifyPolarization(E, paramAmp, seeds=None):
+    """
+    Amplify one polarization with a new realization of the ASE noise.
+
+    Parameters
+    ----------
+    E : np.array
+        Input optical field of one polarization.
+    paramAmp : optic.utils.parameters object
+        Parameters of the amplifier (see :func:`optic.models.devices.edfa`). The attribute
+        `seed` is updated if `seeds` is given.
+    seeds : iterator of int, optional
+        Seeds of the noise generator, one for each call of this function. If None, the noise
+        is not reproducible.
+
+    Returns
+    -------
+    np.array
+        Amplified optical field.
+    """
+    if seeds is not None:
+        paramAmp.seed = next(seeds)
+
+    return edfa(E, paramAmp)
 
 
 def awgn(sig, param):

@@ -18,6 +18,7 @@ Functions adapted to run with GPU (CuPy) processing (:mod:`optic.models.modelsGP
 
 """Functions from models.py adapted to run with GPU (CuPy) processing."""
 import logging as logg
+from functools import partial
 
 import cupy as cp
 import numpy as np
@@ -30,15 +31,16 @@ from optic.dsp.core import signalPower
 from optic.models.manakovCore import (
     amplifierParameters,
     backpropagateManakov,
+    constantAttenuation,
     lumpedAmplification,
     propagateManakov,
     setDefaultParameters,
 )
 from optic.models.raman import (
     calcRamanPumpPower,
-    calcStepAttenuation,
     calcStepNoise,
     ramanPowerProfile,
+    ramanStepAttenuation,
 )
 from optic.utils import parameters
 
@@ -396,14 +398,14 @@ def manakovSSF(Ei, param):
     if param.seed is not None:
         cp.random.seed(param.seed)
 
+    amplifier = partial(edfa, param=paramAmp)
+
     logg.info("Running Manakov SSF model on GPU...")
     Ech = propagateManakov(
         Ei,
         param,
-        stepAttenuation=lambda zCurrent, zNext: α,
-        endSpan=lambda Ex, Ey: lumpedAmplification(
-            Ex, Ey, param, lambda E: edfa(E, paramAmp)
-        ),
+        stepAttenuation=partial(constantAttenuation, α=α),
+        endSpan=partial(lumpedAmplification, param=param, amplifier=amplifier),
         xp=cp,
     )
 
@@ -636,33 +638,55 @@ def manakovSSFwRaman(Ei, param):
 
     Pz, Nase, zSpan = ramanPowerProfile(paramRaman)
 
-    def stepAttenuation(zCurrent, zNext):
-        """Net attenuation of the step (fiber loss minus Raman gain) [1/km]."""
-        return calcStepAttenuation(zNext, zCurrent, zSpan, Pz) / (
-            10 * np.log10(np.exp(1))
-        )
-
-    def addRamanNoise(Ex, Ey, zCurrent, zNext, α):
-        """Add the Raman ASE noise generated in the step."""
-        stepNoise = calcStepNoise(zNext, zCurrent, zSpan, Nase, α)
-        Ex = ramanASEnoise(Ex, stepNoise, param.Fs, prec=param.prec)
-        Ey = ramanASEnoise(Ey, stepNoise, param.Fs, prec=param.prec)
-
-        return Ex, Ey
+    amplifier = partial(edfa, param=paramAmp)
 
     logg.info("Running Manakov SSF model with Raman amplification on GPU...")
     Ech = propagateManakov(
         Ei,
         param,
-        stepAttenuation=stepAttenuation,
-        endStep=addRamanNoise,
-        endSpan=lambda Ex, Ey: lumpedAmplification(
-            Ex, Ey, param, lambda E: edfa(E, paramAmp)
-        ),
+        stepAttenuation=partial(ramanStepAttenuation, zValues=zSpan, Pz_dBm=Pz),
+        endStep=partial(_addStepRamanNoise, zValues=zSpan, Nase=Nase, param=param),
+        endSpan=partial(lumpedAmplification, param=param, amplifier=amplifier),
         xp=cp,
     )
 
     return (Ech, param) if param.returnParameters else Ech
+
+
+def _addStepRamanNoise(Ex, Ey, zCurrent, zNext, α, zValues, Nase, param):
+    """
+    Add the Raman ASE noise generated in a step of the split-step Fourier method.
+
+    Parameters
+    ----------
+    Ex : cp.array
+        Field of x-polarization at the end of the step.
+    Ey : cp.array
+        Field of y-polarization at the end of the step.
+    zCurrent : float
+        Position of the beginning of the step [km].
+    zNext : float
+        Position of the end of the step [km].
+    α : float
+        Net attenuation coefficient of the step [1/km].
+    zValues : np.array
+        Positions where the noise profile is known [km].
+    Nase : np.array
+        Power spectral density of the ASE noise along the fiber [W/Hz].
+    param : optic.utils.parameters object
+        Parameters of the optical channel.
+
+    Returns
+    -------
+    tuple of cp.array
+        Fields of x and y-polarizations with the noise of the step, given by
+        :func:`optic.models.raman.calcStepNoise`.
+    """
+    stepNoise = calcStepNoise(zNext, zCurrent, zValues, Nase, α)
+    Ex = ramanASEnoise(Ex, stepNoise, param.Fs, prec=param.prec)
+    Ey = ramanASEnoise(Ey, stepNoise, param.Fs, prec=param.prec)
+
+    return Ex, Ey
 
 
 def ramanASEnoise(Ei, N_ase, Fs, seed=None, prec=cp.complex128):

@@ -16,7 +16,7 @@ Physical Models
     :noindex:
 
 .. automodule:: optic.models.manakovCore
-    :members: propagateManakov, backpropagateManakov, lumpedAmplification
+    :members: propagateManakov, backpropagateManakov, lumpedAmplification, undoAmplification
     :noindex:
 
 .. automodule:: optic.models.raman
