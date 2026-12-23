@@ -310,11 +310,9 @@ def ssprq():
         [prbsGenerator(31, n + 31, seed)[31:] for seed, n in zip(seeds, lengths)]
     )
 
-    gray = np.array([0, 1, 3, 2])  # bit pairs 00, 01, 10, 11 -> labels 0, 1, 3, 2
     pairBits = np.array([[0, 0], [0, 1], [1, 1], [1, 0]])  # labels 0..3 -> bit pairs
-    toLabels = lambda b: gray[2 * b[0::2] + b[1::2]]
 
-    first = toLabels(bits)
+    first = _bitPairsToLabels(bits)
     second = 3 - first  # first bit of each pair inverted
 
     # bits of A followed by the complement of the bits of the second block, without
@@ -322,13 +320,32 @@ def ssprq():
     lastBits = bits.copy()
     lastBits[-1] = 0
     complement = 1 - pairBits[second].ravel()
-    third = toLabels(np.concatenate([lastBits, complement])[1:-1])
+    third = _bitPairsToLabels(np.concatenate([lastBits, complement])[1:-1])
 
     labels = np.concatenate([first, second, third])
 
     # 4-PAM levels (in increasing order) on which the labels 0, 1, 2, 3 are transmitted
     levels = pamConst(4) / np.sqrt(5)
     return levels[np.array([2, 1, 0, 3])[labels]]
+
+
+def _bitPairsToLabels(bits):
+    """
+    Map pairs of bits to the labels of the 4-PAM symbols, with Gray mapping.
+
+    Parameters
+    ----------
+    bits : np.array of int
+        Sequence with an even number of bits.
+
+    Returns
+    -------
+    np.array of int
+        Labels: the pairs 00, 01, 10 and 11 are mapped to 0, 1, 3 and 2, respectively.
+    """
+    gray = np.array([0, 1, 3, 2])
+
+    return gray[2 * bits[0::2] + bits[1::2]]
 
 
 def cazacSequence(N, M=1):

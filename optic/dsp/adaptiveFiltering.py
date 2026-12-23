@@ -1990,6 +1990,29 @@ def _nearestNeighborIndex(values, alphabet):
     return np.argmin(dist, axis=-1)
 
 
+def _standardizePower(x):
+    """
+    Calculate the instantaneous power of each mode, with zero mean and unit variance.
+
+    Parameters
+    ----------
+    x : np.array
+        Input sequences, one mode per column.
+
+    Returns
+    -------
+    np.array
+        Standardized power of each mode. It is zero for sequences of constant modulus, which
+        carry no information in the power.
+    """
+    power = np.abs(x).astype(np.float64) ** 2
+    std = np.std(power, axis=0)
+
+    return (power - np.mean(power, axis=0)) * np.where(
+        std > 1e-3, 1 / (std + 1e-12), 0
+    )
+
+
 def _matchModes(sigIn, symbRef, SpS, nTaps):
     """
     Match input modes and reference sequences by means of their power correlation.
@@ -2016,17 +2039,11 @@ def _matchModes(sigIn, symbRef, SpS, nTaps):
     if nModes == 1 or L < 2:
         return identity
 
-    def standardize(x):
-        x = np.abs(x).astype(np.float64) ** 2
-        std = np.std(x, axis=0)
-        # constant modulus sequences carry no information
-        return (x - np.mean(x, axis=0)) * np.where(std > 1e-3, 1 / (std + 1e-12), 0)
-
-    ref = standardize(symbRef[:L, :])
+    ref = _standardizePower(symbRef[:L, :])
     corr = np.zeros((nModes, nModes))  # (input mode, reference mode)
     scale = np.sqrt(np.mean(np.abs(sigIn) ** 2))
     for t in range(nTaps):
-        x = standardize(sigIn[t : t + L * SpS : SpS, :][:L] / (scale + 1e-30))
+        x = _standardizePower(sigIn[t : t + L * SpS : SpS, :][:L] / (scale + 1e-30))
         corr = np.maximum(corr, np.abs(x.T @ ref) / L)
 
     _, outMode = linear_sum_assignment(corr, maximize=True)

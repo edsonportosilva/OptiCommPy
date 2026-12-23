@@ -41,6 +41,7 @@ from scipy.special import erfc, erfcinv
 
 from optic.comm.modulation import demodulateGray, grayMapping, minEuclid
 from optic.dsp.core import (
+    bandPower,
     firFilter,
     lowPassFIR,
     pnorm,
@@ -2140,18 +2141,15 @@ def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM=None, noiseBand=None):
 
     """
     Bref = 12.5e9
-    df = freqs[1] - freqs[0]
 
-    def bandPower(fmin, fmax):
-        return np.sum(Psd[(freqs >= fmin) & (freqs < fmax)]) * df
-
-    P = bandPower(Fc - Bsig / 2, Fc + Bsig / 2)
+    P = bandPower(Psd, freqs, Fc - Bsig / 2, Fc + Bsig / 2)
 
     # noise power spectral density
     if noiseBand is not None:
-        N0 = bandPower(*noiseBand) / (noiseBand[1] - noiseBand[0])
+        N0 = bandPower(Psd, freqs, *noiseBand) / (noiseBand[1] - noiseBand[0])
     elif BWDM is not None and BWDM > Bsig:
-        N0 = (bandPower(Fc - BWDM / 2, Fc + BWDM / 2) - P) / (BWDM - Bsig)
+        Pslot = bandPower(Psd, freqs, Fc - BWDM / 2, Fc + BWDM / 2)
+        N0 = (Pslot - P) / (BWDM - Bsig)
     else:
         logg.error("Provide either noiseBand or a BWDM larger than Bsig.")
         return None
@@ -2288,6 +2286,28 @@ def _tdecqSER(yi, prob, lvl, L, σ):
 
 
 @njit(cache=True)
+def _tdecqLogSER(logσ, yi, prob, lvl, L, Ceq):
+    """
+    Logarithm of the average SER as a function of the logarithm of the added noise.
+
+    Parameters
+    ----------
+    logσ : float
+        Natural logarithm of the standard deviation of the noise at the equalizer input.
+    yi, prob, lvl, L : np.array
+        Histograms of the eye and decision thresholds (see :func:`_tdecqSER`).
+    Ceq : float
+        Noise enhancement coefficient of the equalizer (linear).
+
+    Returns
+    -------
+    float
+        Natural logarithm of the average SER.
+    """
+    return np.log(_tdecqSER(yi, prob, lvl, L, Ceq * np.exp(logσ)) + 1e-300)
+
+
+@njit(cache=True)
 def _tdecqEyeClosure(eye, labels, OMA, Ceq, Qt, targetSER, bins, histRange, σmin, σmax):
     r"""
     TDECQ of a 4-PAM eye from the vertical histograms of one sampling window.
@@ -2378,24 +2398,23 @@ def _tdecqEyeClosure(eye, labels, OMA, Ceq, Qt, targetSER, bins, histRange, σmi
     # at σ -> 0 to 3/4 at σ -> ∞). The search interval is expanded until it brackets
     # the solution; if the error floor already exceeds the target, the target cannot
     # be attained and the TDECQ is infinite.
-    logSER = lambda σ: np.log(_tdecqSER(yi, prob, lvl, L, Ceq * σ) + 1e-300)
     logTarget = np.log(targetSER)
     lo, hi = np.log(σmin), np.log(σmax)
     attainable = False
     for _ in range(200):  # lower bound (down to σ ~ 1e-87 σmin)
-        if logSER(np.exp(lo)) < logTarget:
+        if _tdecqLogSER(lo, yi, prob, lvl, L, Ceq) < logTarget:
             attainable = True
             break
         lo -= 1.0
     if not attainable:
         return np.inf
     for _ in range(200):  # upper bound (the SER tends to 3/4 > targetSER)
-        if logSER(np.exp(hi)) > logTarget:
+        if _tdecqLogSER(hi, yi, prob, lvl, L, Ceq) > logTarget:
             break
         hi += 1.0
     for _ in range(60):
         mid = (lo + hi) / 2
-        if logSER(np.exp(mid)) < logTarget:
+        if _tdecqLogSER(mid, yi, prob, lvl, L, Ceq) < logTarget:
             lo = mid
         else:
             hi = mid

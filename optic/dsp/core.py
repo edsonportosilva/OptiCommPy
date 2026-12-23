@@ -8,6 +8,7 @@ Core digital signal processing utilities (:mod:`optic.dsp.core`)
 
    sigPow                  -- Calculate the average power of x.
    signalPower             -- Calculate the total average power of x.
+   bandPower               -- Calculate the power of a signal within a frequency band from its PSD.
    firFilter               -- Perform FIR filtering and compensate for filter delay.
    rrcFilterTaps           -- Generate Root-Raised Cosine (RRC) filter coefficients.
    rcFilterTaps            -- Generate Raised Cosine (RC) filter coefficients.
@@ -103,6 +104,40 @@ def signalPower(x):
         P = \sum_{k=1}^{K} \frac{1}{N}\sum_{n=0}^{N-1} |x_k[n]|^2. \tag{1}
     """
     return np.sum(np.mean(x * np.conj(x), axis=0).real)
+
+
+def bandPower(Psd, freqs, fmin, fmax):
+    r"""
+    Calculate the power of a signal within a frequency band from its power spectral density (PSD).
+
+    Parameters
+    ----------
+    Psd : np.array
+        PSD [W/Hz] at each frequency in freqs.
+    freqs : np.array
+        Uniformly spaced and increasing frequencies of the PSD samples [Hz].
+    fmin : scalar
+        Lower limit of the band [Hz], included.
+    fmax : scalar
+        Upper limit of the band [Hz], not included.
+
+    Returns
+    -------
+    scalar
+        Power within the band [W].
+
+    Notes
+    -----
+    The integral of the PSD :math:`S(f)` over the band is approximated by the sum of its
+    samples, spaced by :math:`\Delta f`,
+
+    .. math::
+        P = \int_{f_{min}}^{f_{max}} S(f)\,df \approx
+        \Delta f\sum_{f_{min} \le f_k < f_{max}} S(f_k). \tag{1}
+    """
+    df = freqs[1] - freqs[0]
+
+    return np.sum(Psd[(freqs >= fmin) & (freqs < fmax)]) * df
 
 
 def firFilter(h, x):
@@ -971,15 +1006,12 @@ def _assignTributaries(featRx, featTx, guard=2):
         Delay between transmitted and received modes, in samples.
     """
     nRx, nTx = featRx.shape[1], featTx[0].shape[1]
-    Lrx, Ltx = featRx.shape[0], featTx[0].shape[0]
-
-    def xcorr(x, y):
-        return np.max([np.abs(signal.correlate(f, y)) for f in x], axis=0)
+    Lrx = featRx.shape[0]
 
     # corr[n, m, :]: correlation between received mode n and transmitted mode m
     corr = np.array(
         [
-            [xcorr([f[:, m] for f in featTx], featRx[:, n]) for m in range(nTx)]
+            [_maxCorrelation([f[:, m] for f in featTx], featRx[:, n]) for m in range(nTx)]
             for n in range(nRx)
         ]
     )
@@ -997,24 +1029,9 @@ def _assignTributaries(featRx, featTx, guard=2):
     specTx = [np.fft.fft(f, axis=0) for f in featTx]
     normTx = np.sqrt(np.sum(featTx[0] ** 2, axis=0))
 
-    def sameTributary(i, lag):
-        # entries of corr[n] corresponding to the sequence i delayed by lag. Copies of
-        # it are searched in all the transmitted modes and, since the reference may be
-        # periodic or oversampled, in all delays, with the circular cross-correlation
-        mask = np.zeros(corr.shape[1:], dtype=bool)
-        for m in range(nTx):
-            cmi = np.max(
-                [np.abs(np.fft.ifft(X[:, m] * specTx[0][:, i].conj())) for X in specTx],
-                axis=0,
-            )
-            same = cmi > 0.5 * normTx[m] * normTx[i]
-            near = same.copy()
-            for d in range(1, guard + 1):
-                near |= np.roll(same, d) | np.roll(same, -d)
-            mask[m] = near[np.mod(lags - lag, Ltx)]
-        return mask
-
-    masks = [sameTributary(m, lags[ind]) for m, ind in best]
+    masks = [
+        _sameTributary(m, lags[ind], lags, specTx, normTx, guard) for m, ind in best
+    ]
     if not any(masks[k][best[n]] for n in range(nRx) for k in range(n)):
         return swap, delay
 
@@ -1031,7 +1048,8 @@ def _assignTributaries(featRx, featTx, guard=2):
                 "symbolSync: different received modes were synchronized to the same transmitted tributary."
             )
             return swap, delay
-        masks.append(sameTributary(m, lags[ind]) & available)
+        mask = _sameTributary(m, lags[ind], lags, specTx, normTx, guard)
+        masks.append(mask & available)
         available &= ~masks[-1]
 
     # one-to-one assignment maximizing the total correlation
@@ -1042,6 +1060,72 @@ def _assignTributaries(featRx, featTx, guard=2):
         swap[n], delay[n] = m, lags[ind]
 
     return swap, delay
+
+
+def _maxCorrelation(features, y):
+    """
+    Calculate the largest cross-correlation magnitude between a sequence and a set of features.
+
+    Parameters
+    ----------
+    features : list of np.array
+        Real-valued features of a transmitted mode.
+    y : np.array
+        Real-valued feature of a received mode.
+
+    Returns
+    -------
+    np.array
+        Magnitude of the cross-correlation at each lag, maximized over the features.
+    """
+    return np.max([np.abs(signal.correlate(f, y)) for f in features], axis=0)
+
+
+def _sameTributary(i, lag, lags, specTx, normTx, guard):
+    """
+    Find the transmitted modes and delays that correspond to the same tributary.
+
+    Parameters
+    ----------
+    i : int
+        Index of the transmitted mode with the tributary.
+    lag : int
+        Delay of the tributary, in samples.
+    lags : np.array of int
+        Delays where the correlations were calculated.
+    specTx : list of np.array
+        FFT of each feature of the transmitted modes, one mode per column.
+    normTx : np.array
+        Norm of the first feature of each transmitted mode.
+    guard : int
+        Delays differing by up to `guard` samples are assumed to belong to the same tributary.
+
+    Returns
+    -------
+    mask : np.array of bool, of shape (number of transmitted modes, len(lags))
+        True for the modes and delays with a copy of the sequence `i` delayed by `lag`.
+
+    Notes
+    -----
+    Copies of the sequence are searched in all the transmitted modes and, since the
+    reference may be periodic or oversampled, in all delays, with the circular
+    cross-correlation.
+    """
+    Ltx, nTx = specTx[0].shape
+
+    mask = np.zeros((nTx, len(lags)), dtype=bool)
+    for m in range(nTx):
+        cmi = np.max(
+            [np.abs(np.fft.ifft(X[:, m] * specTx[0][:, i].conj())) for X in specTx],
+            axis=0,
+        )
+        same = cmi > 0.5 * normTx[m] * normTx[i]
+        near = same.copy()
+        for d in range(1, guard + 1):
+            near |= np.roll(same, d) | np.roll(same, -d)
+        mask[m] = near[np.mod(lags - lag, Ltx)]
+
+    return mask
 
 
 def _applySymbolSync(tx, swap, rot, conj, delay):

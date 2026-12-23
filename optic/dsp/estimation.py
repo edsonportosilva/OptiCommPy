@@ -457,22 +457,14 @@ def estimateIQImbalanceBlind(sigIn, param=None):
         w = np.sqrt(Sp * Sn)
         sw = np.sqrt(w / np.max(w))
 
-        def residuals(θ):
-            lg, φ, τn = θ  # log(g), phase, skew in symbol periods
-            τ = τn / Rs
-            zp = np.exp(lg + 1j * φ - 1j * 2 * np.pi * fu * τ)
-            zn = np.exp(lg + 1j * φ + 1j * 2 * np.pi * fu * τ)
-            ρp = (zp - 1) / (zp + 1)
-            ρn = (zn - 1) / (zn + 1)
-            Pc = Pp + ρn * Sp + ρp * Sn + ρp * ρn * np.conj(Pp)
-            Scp = Sp + np.abs(ρp) ** 2 * Sn + 2 * np.real(np.conj(ρp) * Pp)
-            Scn = Sn + np.abs(ρn) ** 2 * Sp + 2 * np.real(np.conj(ρn) * Pp)
-            γ = sw * Pc / np.sqrt(Scp * Scn)
-            return np.concatenate((γ.real, γ.imag))
-
         best = None
         for τ0 in (-0.25, 0.0, 0.25):  # a few starting points for the skew
-            sol = least_squares(residuals, x0=[0.0, 0.0, τ0], method="lm")
+            sol = least_squares(
+                _improprietyResiduals,
+                x0=[0.0, 0.0, τ0],
+                method="lm",
+                args=(fu, Sp, Sn, Pp, sw, Rs),
+            )
             if best is None or sol.cost < best.cost:
                 best = sol
 
@@ -490,6 +482,48 @@ def estimateIQImbalanceBlind(sigIn, param=None):
         )
 
     return ampImb, phaseImb, timeSkew
+
+
+def _improprietyResiduals(θ, f, Sp, Sn, Pp, weights, Rs):
+    """
+    Calculate the residual impropriety of a signal after the correction of the IQ impairments.
+
+    Parameters
+    ----------
+    θ : array_like
+        Parameters of the impairments: logarithm of the gain, phase [rad] and IQ skew in
+        symbol periods.
+    f : np.array
+        Positive frequencies used in the estimation [Hz].
+    Sp, Sn : np.array
+        Power spectral density of the received signal at the frequencies f and -f.
+    Pp : np.array
+        Complementary spectral density of the received signal at the frequencies f.
+    weights : np.array
+        Weight of each frequency.
+    Rs : float
+        Symbol rate [baud].
+
+    Returns
+    -------
+    np.array
+        Real and imaginary parts of the weighted complementary coherence of the corrected
+        signal, which is zero if the signal is proper (see :func:`estimateIQImbalanceBlind`).
+    """
+    lg, φ, τn = θ
+    τ = τn / Rs
+    zp = np.exp(lg + 1j * φ - 1j * 2 * np.pi * f * τ)
+    zn = np.exp(lg + 1j * φ + 1j * 2 * np.pi * f * τ)
+    ρp = (zp - 1) / (zp + 1)
+    ρn = (zn - 1) / (zn + 1)
+
+    # complementary and power spectral densities of the corrected signal
+    Pc = Pp + ρn * Sp + ρp * Sn + ρp * ρn * np.conj(Pp)
+    Scp = Sp + np.abs(ρp) ** 2 * Sn + 2 * np.real(np.conj(ρp) * Pp)
+    Scn = Sn + np.abs(ρn) ** 2 * Sp + 2 * np.real(np.conj(ρn) * Pp)
+    γ = weights * Pc / np.sqrt(Scp * Scn)
+
+    return np.concatenate((γ.real, γ.imag))
 
 
 def wlIdentifiabilityIndex(sigIn, param=None):
