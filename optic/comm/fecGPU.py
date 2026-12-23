@@ -68,7 +68,7 @@ ROWS = 16
 # Options to compile the decoder for each precision: data type of the messages and LLRs in
 # memory (msg_t), data type of the calculations (real_t) and largest magnitude of the messages.
 PRECISION_OPTIONS = {
-    "float16": ("-Dmsg_t=float16", "-Dreal_t=float", "-DMAX_MSG=2000.0f"),
+    "float16": ("-Dmsg_t=half_t", "-Dreal_t=float", "-DMAX_MSG=2000.0f"),
     "float32": ("-Dmsg_t=float", "-Dreal_t=float", "-DMAX_MSG=1e30f"),
     "float64": ("-Dmsg_t=double", "-Dreal_t=double", "-DMAX_MSG=1e30"),
 }
@@ -201,12 +201,28 @@ extern "C" __global__ void nextPivot(int* state, const int nRows)
 """,
 )
 
+# Half-precision floating-point type, converted from and to single precision by instructions
+# of the GPU. It is defined here because the header files with the equivalent types of CuPy
+# and CUDA depend on the version, and may not be available when the kernels are compiled.
+halfPrecisionCode = r"""
+struct half_t {
+    unsigned short bits;
+
+    __device__ explicit half_t(float x) {
+        asm("cvt.rn.f16.f32 %0, %1;" : "=h"(bits) : "f"(x));
+    }
+    __device__ operator float() const {
+        float x;
+        asm("cvt.f32.f16 %0, %1;" : "=f"(x) : "h"(bits));
+        return x;
+    }
+};
+"""
+
 # The messages and LLRs are stored with the type msg_t, and calculated with the type real_t.
 # The codewords are contiguous in memory, i.e. the message of the edge e and codeword b
 # is ctv[e * B + b], so that neighboring threads access neighboring positions.
 checkUpdateCode = r"""
-#include <cupy/carray.cuh>
-
 #if DEGREE <= 64
 #define UNROLL _Pragma("unroll")  // the messages of the check node fit in registers
 #else
@@ -277,8 +293,6 @@ extern "C" __global__ void checkUpdate(
 """
 
 varUpdateCode = r"""
-#include <cupy/carray.cuh>
-
 // Update the a posteriori LLRs of the codewords that are still being decoded.
 extern "C" __global__ void varUpdate(
     const msg_t* llr, const msg_t* ctv, const int* varStart, const int* varEdges,
@@ -354,7 +368,7 @@ def getDecodingKernel(name, prec, alg="MSA", degree=1):
         options += (f"-D{alg}", f"-DDEGREE={degree}")
 
     code = {"checkUpdate": checkUpdateCode, "varUpdate": varUpdateCode}[name]
-    return cp.RawModule(code=code, options=options).get_function(name)
+    return cp.RawModule(code=halfPrecisionCode + code, options=options).get_function(name)
 
 
 def processBatches(func, x, batchSize, *args):
