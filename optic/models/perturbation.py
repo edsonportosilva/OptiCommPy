@@ -19,8 +19,8 @@ import logging
 import numpy as np
 from numba import njit, prange
 from scipy.constants import c as c_light
-from scipy.integrate import quad
-from scipy.special import comb, exp1, gammaincc
+from scipy.integrate import quad, quad_vec
+from scipy.special import exp1
 
 from optic.dsp.core import pnorm
 from optic.utils import dBm2W
@@ -86,20 +86,27 @@ def calcPertCoeffMatrix(param):
         \kappa = \frac{8}{9}\frac{\gamma\tau^2}{\sqrt{3}|\beta_2|}\frac{L_{eff}}{L_{span}},
         \qquad L_{eff} = \frac{1 - e^{-\alpha L_{span}}}{\alpha}. \tag{4}
 
-    In Eq. (4), the power variation due to the fiber loss is replaced by its average over the
-    span. The power-weighted calculation takes into account the power profile of each span.
+    Eqs. (1) to (3) are derived in [1] for a fiber without loss. The factor
+    :math:`L_{eff}/L_{span}` in Eq. (4), which is not in [1], replaces the power variation due to
+    the fiber loss by its average over the span. With ``param.powerWeighted = True``, the
+    IFWM coefficients take into account the power profile :math:`p(z)` of each span,
+
+    .. math::
+        C_{ifwm}[m,n] = j\kappa\frac{L_{span}}{L_{eff}}\int_0^{L_t}\frac{p(z)}{z}
+        \exp\left(\frac{jmnT^2}{\beta_2 z}\right)dz, \qquad
+        p(z) = \left[1 + \frac{\alpha(z - z_s)}{N}\right]^{-N}, \tag{5}
+
+    where :math:`z_s` is the beginning of the span and :math:`N` is ``param.powerWeightN``.
+    The function :math:`p(z)` tends to the exponential decay :math:`e^{-\alpha(z - z_s)}` as
+    :math:`N` increases, and Eq. (5) is equal to Eq. (1) if :math:`p(z)` is replaced by its
+    average. The IXPM and ISPM coefficients are the same in both calculations.
 
     In the matrices, the coefficient at the row :math:`i` and column :math:`j`
     corresponds to the symbol offsets :math:`n = L - i` and :math:`m = j - L`
-    (:math:`L` is ``param.matrixOrder``), see :func:`calcNLINperturbation`. In the
-    standard calculation, the IFWM coefficients depend only on the product :math:`mn`,
-    so that :math:`C_{ifwm}[m,n] = C_{ifwm}[n,m]`, and the IXPM coefficients are
-    non-zero only in the column :math:`m = 0` and in the row :math:`n = 0`.
-
-    The power-weighted calculation (``param.powerWeighted = True``) requires the
-    incomplete gamma function of a complex argument, which
-    :func:`scipy.special.gammaincc` does not support, so it currently raises a
-    ``TypeError``.
+    (:math:`L` is ``param.matrixOrder``), see :func:`calcNLINperturbation`. The IFWM
+    coefficients depend only on the product :math:`mn`, so that
+    :math:`C_{ifwm}[m,n] = C_{ifwm}[n,m]`, and the IXPM coefficients are non-zero only in the
+    column :math:`m = 0` and in the row :math:`n = 0`.
 
     References
     ----------
@@ -146,44 +153,10 @@ def calcPertCoeffMatrix(param):
 
     # Calculate C_ifwm
     if powerWeighted:
-        Acoeff = M * N * symbolPeriod**2 / beta2
-        sum1 = np.zeros_like(M, dtype=complex)
-        Norder = powerWeightN
-
         log.info("Calculating matrix of perturbation coefficients (power-weighted)...")
-        for indSpan in range(1, nSpans + 1):
-            Bcoeff = -Norder / (alpha * Acoeff) + ((indSpan - 1) * lspan) / Acoeff
-
-            sum2 = np.zeros_like(M, dtype=complex)
-            for kk in range(1, Norder + 1):
-                if indSpan != 1:
-                    GammaPrevious = gammaincc(
-                        1 - kk, 1j * (1 / Bcoeff - Acoeff / ((indSpan - 1) * lspan))
-                    )
-                else:
-                    GammaPrevious = np.zeros_like(M, dtype=complex)
-                GammaNext = gammaincc(
-                    1 - kk, 1j * (1 / Bcoeff - Acoeff / (indSpan * lspan))
-                )
-
-                term = (
-                    (-1) ** (kk + Norder)
-                    * comb(Norder - 1, kk - 1)
-                    * (1j / Bcoeff) ** kk
-                    * (GammaPrevious - GammaNext)
-                )
-
-                if kk == 1:
-                    sum2 = term
-                else:
-                    sum2 += term
-
-            if indSpan == 1:
-                sum1 = (np.exp(1j / Bcoeff) / Bcoeff ** (Norder - 1)) * sum2
-            else:
-                sum1 += (np.exp(1j / Bcoeff) / Bcoeff ** (Norder - 1)) * sum2
-
-        C_ifwm = (Norder / alpha) ** Norder * (Acoeff**-Norder) * sum1
+        C_ifwm = _powerWeightedIFWM(
+            M * N, symbolPeriod**2 / beta2, alpha, lspan, nSpans, powerWeightN
+        )
     else:
         log.info("Calculating matrix of perturbation coefficients (standard)...")
         C_ifwm = exp1(-1j * M * N * symbolPeriod**2 / (beta2 * length))
@@ -196,16 +169,10 @@ def calcPertCoeffMatrix(param):
         / (3 * np.abs(beta2) ** 2 * length**2)
     )
 
-    # Handle inf and nan values
-    if powerWeighted:
-        C_ifwm_mask = np.isnan(np.abs(C_ifwm)).astype(float)
-        C_ifwm[np.isnan(np.abs(C_ifwm))] = 0
-    else:
-        C_ifwm_mask = np.isinf(np.abs(C_ifwm)).astype(float)
-        C_ifwm[np.isinf(np.abs(C_ifwm))] = 0
-
-    C_ixpm[np.isinf(np.abs(C_ixpm))] = 0
-    C_ixpm = C_ifwm_mask * C_ixpm
+    # the IFWM terms have mn != 0, and the IXPM terms have mn = 0, except m = n = 0
+    isIFWM = M * N != 0
+    C_ifwm[~isIFWM] = 0
+    C_ixpm[isIFWM | (M == N)] = 0
 
     # Scale the matrices
     scaleFactor = (
@@ -218,13 +185,12 @@ def calcPertCoeffMatrix(param):
         / lspan
     )
     if powerWeighted:
-        C_ifwm = -(8 / 9) * gamma * pulseWidth**2 / (np.sqrt(3) * beta2) * C_ifwm
-        C_ixpm = scaleFactor * C_ixpm
-        C_ispm = scaleFactor * C_ispm
+        # the power profile is already included, instead of its average Leff / lspan
+        C_ifwm = scaleFactor * lspan / Leff * C_ifwm
     else:
         C_ifwm = scaleFactor * C_ifwm
-        C_ixpm = scaleFactor * C_ixpm
-        C_ispm = scaleFactor * C_ispm
+    C_ixpm = scaleFactor * C_ixpm
+    C_ispm = scaleFactor * C_ispm
 
     # Combine results
     C = C_ifwm + C_ixpm
@@ -237,6 +203,161 @@ def calcPertCoeffMatrix(param):
     )
 
     return C, C_ifwm, C_ixpm, C_ispm
+
+
+def _powerWeightedIFWM(mn, phaseCoeff, alpha, lspan, nSpans, N):
+    r"""
+    Calculate the integral of the IFWM coefficients, weighted by the power profile of the spans.
+
+    Parameters
+    ----------
+    mn : np.array of int
+        Products of the symbol offsets m and n.
+    phaseCoeff : float
+        Ratio :math:`T^2/\beta_2` between the square of the symbol period and the dispersion
+        parameter [km].
+    alpha : float
+        Fiber attenuation coefficient [1/km].
+    lspan : float
+        Span length [km].
+    nSpans : int
+        Number of spans.
+    N : int
+        Order of the approximation of the power profile.
+
+    Returns
+    -------
+    np.array of complex
+        Integral in Eq. (5) of :func:`calcPertCoeffMatrix` for each element of `mn`, and zero
+        where `mn` is zero.
+
+    Notes
+    -----
+    With :math:`x = |mn|T^2/|\beta_2|`, the integral to be calculated is
+
+    .. math::
+        I(x) = \int_0^{L_t}\frac{p(z)}{z}e^{jx/z}dz. \tag{1}
+
+    The result for the opposite sign of the phase is the complex conjugate of :math:`I(x)`.
+
+    In the first span, the integrand oscillates infinitely many times as :math:`z \to 0`.
+    With the change of variable :math:`t = 1/z`, the integral is calculated from
+    :math:`t = 1/L_{span}` to infinity. Since the integrand is an analytic function, the path
+    can be moved to the complex plane, :math:`t = 1/L_{span} + jv/x`, where the
+    oscillation :math:`e^{jxt}` becomes the exponential decay :math:`e^{-v}` (see
+    :func:`_firstSpanIntegrand`).
+
+    In the other spans, the number of oscillations is finite, and the integral is calculated
+    directly (see :func:`_nextSpansIntegral`).
+
+    This integral can also be written in terms of incomplete gamma functions of complex
+    argument [1], but that expression is a sum of large terms of alternating signs, which
+    is not accurate in double precision.
+
+    References
+    ----------
+    [1] Z. Tao, et al., "Analytical Intrachannel Nonlinear Models to Predict the Nonlinear Noise Waveform," Journal of Lightwave Technology, vol. 33, no. 10, pp. 2111-2119, 2015.
+    """
+    # the integral depends only on |mn|: calculate it once for each value
+    absProducts, ind = np.unique(np.abs(mn), return_inverse=True)
+    x = absProducts[absProducts > 0] * np.abs(phaseCoeff)
+
+    integral, _ = quad_vec(
+        _firstSpanIntegrand, 0, np.inf, epsrel=1e-10, args=(x, alpha, lspan, N)
+    )
+    integral = np.exp(1j * x / lspan) * integral
+    integral += _nextSpansIntegral(x, alpha, lspan, nSpans, N)
+
+    values = np.zeros(len(absProducts), dtype=complex)
+    values[absProducts > 0] = integral
+    values = values[ind].reshape(mn.shape)
+
+    return np.where(mn * phaseCoeff < 0, values.conj(), values)
+
+
+def _firstSpanIntegrand(v, x, alpha, lspan, N):
+    r"""
+    Integrand of the first span in :func:`_powerWeightedIFWM`, along the complex path.
+
+    Parameters
+    ----------
+    v : float
+        Integration variable, :math:`z = 1/(1/L_{span} + jv/x)`.
+    x : np.array
+        Phase coefficients :math:`|mn|T^2/|\beta_2|` [km].
+    alpha : float
+        Fiber attenuation coefficient [1/km].
+    lspan : float
+        Span length [km].
+    N : int
+        Order of the approximation of the power profile.
+
+    Returns
+    -------
+    np.array of complex
+        Integrand for each element of `x`, without the constant factor
+        :math:`e^{jx/L_{span}}`.
+    """
+    xt = x / lspan + 1j * v  # x / z
+
+    return 1j * np.exp(-v) / xt * (1 + alpha * x / xt / N) ** -N
+
+
+def _nextSpansIntegral(x, alpha, lspan, nSpans, N, nNodes=32, maxPhase=40):
+    r"""
+    Calculate the integral of the spans after the first one in :func:`_powerWeightedIFWM`.
+
+    Parameters
+    ----------
+    x : np.array
+        Phase coefficients :math:`|mn|T^2/|\beta_2|` [km].
+    alpha : float
+        Fiber attenuation coefficient [1/km].
+    lspan : float
+        Span length [km].
+    nSpans : int
+        Number of spans.
+    N : int
+        Order of the approximation of the power profile.
+    nNodes : int, optional
+        Number of points of the quadrature in each interval. [default: 32]
+    maxPhase : float, optional
+        Maximum phase variation of the integrand in each interval [rad]. [default: 40]
+
+    Returns
+    -------
+    np.array of complex
+        Integral for each element of `x`.
+
+    Notes
+    -----
+    With the change of variable :math:`t = 1/z`, the integral of the span that begins at
+    :math:`z_s` is
+
+    .. math::
+        \int_{1/(z_s + L_{span})}^{1/z_s}\frac{p(1/t)}{t}e^{jxt}dt,
+
+    where the phase :math:`xt` is linear, i.e. the oscillations are uniform. Each span is
+    divided in intervals of the same size, in which the phase varies at most `maxPhase` for
+    the largest :math:`x`, and the Gauss-Legendre quadrature is applied to each interval.
+    For example, for :math:`x = 10^4` km the phase varies 62.5 rad between
+    :math:`z = 80` km and :math:`z = 160` km, and two intervals are used.
+    """
+    nodes, weights = np.polynomial.legendre.leggauss(nNodes)  # quadrature in [-1, 1]
+    integral = np.zeros(len(x), dtype=complex)
+
+    for zStart in lspan * np.arange(1, nSpans):
+        tStart, tEnd = 1 / (zStart + lspan), 1 / zStart
+        nIntervals = int(np.ceil(np.max(x) * (tEnd - tStart) / maxPhase))
+        halfSize = (tEnd - tStart) / (2 * nIntervals)
+        centers = tStart + halfSize * (2 * np.arange(nIntervals) + 1)
+
+        for center in centers:
+            t = center + halfSize * nodes
+            profile = (1 + alpha * (1 / t - zStart) / N) ** -N
+            integral += np.exp(1j * np.outer(x, t)) @ (halfSize * weights * profile / t)
+
+    return integral
 
 
 def _ispmIntegrand(z, a):

@@ -29,6 +29,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- **Perturbation models:** `calcPertCoeffMatrix` and `perturbationNLIN` failed with `powerWeighted=True`. The IFWM coefficients weighted by the power profile of the spans are now calculated by numerical integration.
 - `encodeLDPC` did not find the ALIST file of the codes with rate 9/10.
 - `edfaSM` failed with parameter files that give the absorption and emission cross-sections, such as `EDF.dat`.
 - `edfaSM` logs an error and returns `None` for the algorithms `Saleh`, `Jopson` and `Inhomogeneous`, which are not implemented, instead of failing with an undefined variable.

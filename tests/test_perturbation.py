@@ -7,6 +7,7 @@ implementation of its equations, which is slow and used here as the reference.
 
 """
 
+import mpmath
 import numpy as np
 import pytest
 
@@ -233,6 +234,61 @@ class TestCoefficientPairing:
         assert len(sM) + len(oM) > 0
         out = pert.calcNLINperturbationSimplified(*coefficients, x, y, -20, np.complex128)
         assert relError(out[:4], referencePerturbation(*coefficients, x, y, ind)) < 1e-12
+
+
+def weightedIntegralGamma(mn, phaseCoeff, alpha, lspan, nSpans, N):
+    """Integral of the power-weighted IFWM coefficients with incomplete gamma functions [1].
+
+    The terms of the sums almost cancel each other, hence they need a high precision.
+
+    [1] Z. Tao, et al., J. Lightw. Technol., vol. 33, no. 10, pp. 2111-2119, 2015.
+    """
+    with mpmath.workdps(60):
+        A = mpmath.mpf(mn) * phaseCoeff
+        total = 0
+        for span in range(nSpans):
+            zStart, zEnd = mpmath.mpf(span * lspan), mpmath.mpf((span + 1) * lspan)
+            B = (zStart - N / mpmath.mpf(alpha)) / A
+            spanSum = 0
+            for k in range(1, N + 1):
+                start = mpmath.gammainc(1 - k, 1j * (1 / B - A / zStart)) if span else 0
+                end = mpmath.gammainc(1 - k, 1j * (1 / B - A / zEnd))
+                spanSum += (
+                    (-1) ** (k + N) * mpmath.binomial(N - 1, k - 1) * (1j / B) ** k * (start - end)
+                )
+            total += mpmath.exp(1j / B) / B ** (N - 1) * spanSum
+
+        return complex((N / mpmath.mpf(alpha)) ** N * A**-N * total / 1j)
+
+
+class TestPowerWeightedCoefficients:
+    @pytest.mark.parametrize("lspan, nSpans, N", [(80, 1, 4), (50, 6, 10)])
+    def test_integral_matches_the_expression_with_gamma_functions(self, lspan, nSpans, N):
+        mn = np.array([[1, -1, 7], [0, -40, 22801]])
+        phaseCoeff, alpha = -45.0, 0.046
+        out = pert._powerWeightedIFWM(mn, phaseCoeff, alpha, lspan, nSpans, N)
+
+        for value, product in zip(out.flat, mn.flat):
+            ref = weightedIntegralGamma(int(product), phaseCoeff, alpha, lspan, nSpans, N) if product else 0
+            assert abs(value - ref) <= 1e-8 * abs(ref)
+
+    def test_lossless_fiber_gives_the_standard_coefficients(self):
+        standard = pert.calcPertCoeffMatrix(makeParam(alpha=1e-9))
+        weighted = pert.calcPertCoeffMatrix(makeParam(alpha=1e-9, powerWeighted=True))
+
+        for ref, out in zip(standard, weighted):
+            np.testing.assert_allclose(out, ref, rtol=1e-6)
+
+    def test_only_the_ifwm_coefficients_depend_on_the_power_profile(self):
+        _, ifwm, ixpm, ispm = pert.calcPertCoeffMatrix(makeParam())
+        C, ifwmW, ixpmW, ispmW = pert.calcPertCoeffMatrix(makeParam(powerWeighted=True))
+
+        assert np.all(np.isfinite(C))
+        assert not np.allclose(ifwmW, ifwm, rtol=1e-2)
+        np.testing.assert_array_equal(ifwmW == 0, ifwm == 0)
+        np.testing.assert_array_equal(ifwmW, ifwmW[::-1, ::-1].T)  # C[m, n] = C[n, m]
+        np.testing.assert_array_equal(ixpmW, ixpm)
+        assert ispmW == ispm
 
 
 class TestPerturbationNLIN:
