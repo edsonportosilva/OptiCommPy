@@ -13,7 +13,10 @@ Forward error correction (FEC) functions adapted to run with GPU (:mod:`optic.co
    encodeHamming       -- Encode binary sequences using a Hamming code [GPU].
    encoder             -- Perform linear block encoding [GPU].
    encodeWithParity    -- Encode binary sequences with the matrix that gives the parity bits.
+   encodeBatch         -- Encode a batch of binary sequences with the matrix that gives the parity bits.
+   encodeBatchDVBS2    -- Encode a batch of binary sequences with a DVB-S2 LDPC code.
    decodeLDPC          -- Decode multiple LDPC codewords using belief propagation [GPU].
+   decodeBatch         -- Decode a batch of LDPC codewords, with depuncturing and hard decision.
    beliefPropagation   -- Decode a batch of codewords in parallel with belief propagation.
    tannerGraph         -- Edge lists of the Tanner graph of a parity-check matrix.
    par2gen             -- Parity-check matrix to generator matrix conversion [GPU].
@@ -354,19 +357,22 @@ def getDecodingKernel(name, prec, alg="MSA", degree=1):
     return cp.RawModule(code=code, options=options).get_function(name)
 
 
-def processBatches(func, x, batchSize):
+def processBatches(func, x, batchSize, *args):
     """
     Apply a GPU function to the columns of a matrix, in batches.
 
     Parameters
     ----------
     func : callable
-        Function that receives a cp.array of shape (rows, B) and returns a tuple of cp.array,
-        whose last dimensions have size B.
+        Function called as ``func(batch, *args)``, where `batch` is a cp.array of shape
+        (rows, B). It returns a cp.array or a tuple of cp.array, whose last dimensions have
+        size B.
     x : np.array or cp.array of shape (rows, N)
         Input matrix, with one codeword (or sequence of bits) per column.
     batchSize : int
         Maximum number of columns processed at a time.
+    args : optional
+        Additional arguments of `func`, which are the same for all batches.
 
     Returns
     -------
@@ -377,13 +383,15 @@ def processBatches(func, x, batchSize):
     xp = cp.get_array_module(x)
     toOutput = cp.asnumpy if xp is np else cp.asarray
 
-    if N <= batchSize:
-        return [toOutput(result) for result in func(cp.asarray(x))]
-
     outputs = None
     for start in range(0, N, batchSize):
         batch = slice(start, min(start + batchSize, N))
-        results = func(cp.asarray(x[:, batch]))
+        results = func(cp.asarray(x[:, batch]), *args)
+        if not isinstance(results, tuple):
+            results = (results,)
+
+        if N <= batchSize:
+            return [toOutput(result) for result in results]
 
         if outputs is None:
             outputs = [xp.empty(r.shape[:-1] + (N,), dtype=r.dtype) for r in results]
@@ -551,16 +559,16 @@ def par2gen(H):
     return G, colSwaps, H[:, colSwaps]
 
 
-def parityProduct(P, bits):
+def parityProduct(bits, P):
     r"""
     Calculate the product of a packed and an unpacked binary matrix over GF(2).
 
     Parameters
     ----------
-    P : cp.array of uint32, of shape (rows, ceil(k / 32))
-        Matrix :math:`P`, packed by :func:`packBits`.
     bits : cp.array of shape (k, N)
         Binary sequences :math:`U`, one per column.
+    P : cp.array of uint32, of shape (rows, ceil(k / 32))
+        Matrix :math:`P`, packed by :func:`packBits`.
 
     Returns
     -------
@@ -606,6 +614,27 @@ def parityProduct(P, bits):
     return parity
 
 
+def encodeBatch(bits, P):
+    """
+    Encode a batch of binary sequences with the matrix that gives the parity bits.
+
+    Parameters
+    ----------
+    bits : cp.array of shape (k, B)
+        Binary input sequences to be encoded, one per column.
+    P : cp.array of uint32, of shape (m, ceil(k / 32))
+        Matrix that gives the :math:`m` parity bits, packed by :func:`packBits`.
+
+    Returns
+    -------
+    codewords : cp.array of uint8, of shape (k + m, B)
+        Systematic codewords, one per column.
+    """
+    bits = bits.astype(cp.uint8)
+
+    return cp.concatenate((bits, parityProduct(bits, P)))
+
+
 def encodeWithParity(bits, P):
     r"""
     Encode binary sequences with the matrix that gives the parity bits.
@@ -623,13 +652,10 @@ def encodeWithParity(bits, P):
         Codewords :math:`[\mathbf{u} \,|\, \mathbf{p}]`, with
         :math:`\mathbf{p}^T = P\mathbf{u}^T \pmod 2`, in the same memory as `bits`.
     """
-
-    def encodeBatch(u):
-        u = u.astype(cp.uint8)
-        return (cp.concatenate((u, parityProduct(P, u))),)
-
     n = bits.shape[0] + P.shape[0]
-    return processBatches(encodeBatch, bits, max(BATCH_BITS // n, 1))[0]
+    batchSize = max(BATCH_BITS // n, 1)
+
+    return processBatches(encodeBatch, bits, batchSize, P)[0]
 
 
 def encoder(G, bits, systematic=True):
@@ -661,10 +687,9 @@ def encoder(G, bits, systematic=True):
     if systematic:
         return encodeWithParity(bits, packBits(G[:, G.shape[0] :].T))
 
-    packedG = packBits(G.T)
-    return processBatches(
-        lambda u: (parityProduct(packedG, u),), bits, max(BATCH_BITS // G.shape[1], 1)
-    )[0]
+    batchSize = max(BATCH_BITS // G.shape[1], 1)
+
+    return processBatches(parityProduct, bits, batchSize, packBits(G.T))[0]
 
 
 def encodeTriang(bits, P1, P2):
@@ -702,6 +727,46 @@ def encodeTriang(bits, P1, P2):
     return encodeWithParity(bits, packBits(np.vstack((P1, P2))))
 
 
+def encodeBatchDVBS2(bits, rowStart, cols):
+    r"""
+    Encode a batch of binary sequences with a DVB-S2 LDPC code.
+
+    Parameters
+    ----------
+    bits : cp.array of shape (k, B)
+        Binary input sequences to be encoded, one per column.
+    rowStart : cp.array of int32, of shape (m + 1,)
+        The nonzero elements of the row :math:`i` of the matrix :math:`A` (see
+        :func:`encodeDVBS2`) are given by the elements of `cols` from ``rowStart[i]`` to
+        ``rowStart[i + 1] - 1``.
+    cols : cp.array of int32
+        Columns of the nonzero elements of :math:`A`, sorted by row.
+
+    Returns
+    -------
+    codewords : cp.array of uint8, of shape (k + m, B)
+        Systematic codewords, one per column.
+    """
+    bits = bits.astype(cp.uint8)
+    k, B = bits.shape
+    m = len(rowStart) - 1
+
+    words = cp.ascontiguousarray(packBits(bits).T)  # one row per group of 32 codewords
+    parity = cp.empty((len(words), m), dtype=cp.uint32)
+
+    launchKernel(
+        encodingKernels.get_function("accumulateParity"),
+        len(words) * THREADS,  # one block of threads per group of codewords
+        words,
+        rowStart,
+        cols,
+        parity,
+        k,
+        m,
+    )
+    return cp.concatenate((bits, unpackBits(parity.T, B)))
+
+
 def encodeDVBS2(bits, A):
     r"""
     Encode multiple binary sequences using a DVB-S2 LDPC parity-check matrix.
@@ -737,27 +802,9 @@ def encodeDVBS2(bits, A):
     m, k = A.shape
     rowStart = cp.asarray(A.indptr, dtype=cp.int32)
     cols = cp.asarray(A.indices, dtype=cp.int32)
-    accumulateParity = encodingKernels.get_function("accumulateParity")
+    batchSize = max(BATCH_BITS // (k + m), 1)
 
-    def encodeBatch(u):
-        u = u.astype(cp.uint8)
-        N = u.shape[1]
-        words = cp.ascontiguousarray(packBits(u).T)  # one row per group of 32 codewords
-        parity = cp.empty((len(words), m), dtype=cp.uint32)
-
-        launchKernel(
-            accumulateParity,
-            len(words) * THREADS,  # one block of threads per group of codewords
-            words,
-            rowStart,
-            cols,
-            parity,
-            k,
-            m,
-        )
-        return (cp.concatenate((u, unpackBits(parity.T, N))),)
-
-    return processBatches(encodeBatch, bits, max(BATCH_BITS // (k + m), 1))[0]
+    return processBatches(encodeBatchDVBS2, bits, batchSize, rowStart, cols)[0]
 
 
 def packParity(param, *matrices):
@@ -1125,6 +1172,52 @@ def beliefPropagation(llrs, graph, maxIter, alg="SPA"):
     return finalLLR, cp.asarray(lastIter), cp.asarray(frameDecodingFail)
 
 
+def decodeBatch(llrs, graph, maxIter, alg, prec):
+    """
+    Decode a batch of LDPC codewords, with depuncturing and hard decision.
+
+    Parameters
+    ----------
+    llrs : cp.array of shape (n, B)
+        LLRs of the received codeword bits, one codeword per column. The number of rows is
+        smaller than the length of the code if the codewords are punctured.
+    graph : tuple
+        Edge lists of the Tanner graph, as returned by :func:`tannerGraph`.
+    maxIter : int
+        Maximum number of iterations.
+    alg : str
+        Decoding algorithm ('SPA' for sum-product or 'MSA' for min-sum).
+    prec : np.dtype
+        Data type of the messages and LLRs (np.float16, np.float32 or np.float64).
+
+    Returns
+    -------
+    decodedBits : cp.array of int8, of shape (n, B)
+        Decoded bits.
+    outputLLRs : cp.array of shape (n, B)
+        A posteriori LLRs after decoding.
+    frameErrors : cp.array of int8, of shape (B,)
+        Flags indicating decoding success (0) or failure (1) for each codeword.
+    lastIter : cp.array of int32, of shape (B,)
+        Index of the last iteration executed for each codeword.
+    """
+    numReceived, B = llrs.shape
+    varStart = graph[2]
+    n = len(varStart) - 1  # length of the code, including punctured bits
+
+    # clip LLRs, and depuncture them if necessary
+    channelLLR = cp.zeros((n, B), dtype=prec)
+    channelLLR[:numReceived] = cp.clip(llrs, -200, 200)
+
+    outputLLRs, lastIter, frameErrors = beliefPropagation(
+        channelLLR, graph, maxIter, alg
+    )
+    outputLLRs = outputLLRs[:numReceived]  # remove punctured bits
+    decodedBits = (outputLLRs < 0).astype(cp.int8)
+
+    return decodedBits, outputLLRs, frameErrors, lastIter
+
+
 def decodeLDPC(llrs, param):
     r"""
     Decode multiple LDPC codewords using the belief propagation algorithms.
@@ -1196,8 +1289,7 @@ def decodeLDPC(llrs, param):
         )
         return None, None, None
 
-    n = H.shape[1]
-    n_, numCodewords = llrs.shape
+    numCodewords = llrs.shape[1]
 
     # the Tanner graph is kept for the next calls with the same parity-check matrix
     stored = getattr(param, "graphGPU", None)
@@ -1211,22 +1303,9 @@ def decodeLDPC(llrs, param):
         batchSize = max(BATCH_EDGES // numEdges, 1)
     batchSize = min(batchSize, MAX_THREADS // numEdges)
 
-    def decodeBatch(llrs):
-        # clip LLRs, and depuncture them if necessary
-        channelLLR = cp.zeros((n, llrs.shape[1]), dtype=prec)
-        channelLLR[:n_] = cp.clip(llrs, -200, 200)
-
-        outputLLRs, lastIter, frameErrors = beliefPropagation(
-            channelLLR, graph, maxIter, alg
-        )
-        outputLLRs = outputLLRs[:n_]  # remove punctured bits
-        decodedBits = (outputLLRs < 0).astype(cp.int8)
-
-        return decodedBits, outputLLRs, frameErrors, lastIter
-
     logg.info(f"Decoding {numCodewords} LDPC codewords with {alg}")
     decodedBits, outputLLRs, frameErrors, lastIter = processBatches(
-        decodeBatch, llrs, batchSize
+        decodeBatch, llrs, batchSize, graph, maxIter, alg, prec
     )
     # reductions such as cp.sum fail with some CuPy versions on GPUs with compute capability
     # below 7.0, hence the statistics are calculated in the CPU
