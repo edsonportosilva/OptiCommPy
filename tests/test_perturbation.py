@@ -348,11 +348,141 @@ class TestPowerWeightedCoefficients:
         assert weights.sum() == pytest.approx(expected, rel=1e-12)
 
 
+def propagatedRRCCoefficients(L, P, rollOff, beta2, alpha, lspan, nSpans):
+    """
+    Integrals of the coefficients of RRC pulses, from the overlap of the pulses along the link.
+
+    Literal implementation of the definition: the pulses are dispersed at each position, and the
+    products g_0^* g_m g_n g_{m+n+p}^* are integrated. Time in units of the symbol period.
+    """
+    SpS, window = 4, 256
+    f = np.fft.fftfreq(window * SpS, 1 / SpS)
+    spectrum = pert._rrcSpectrum(f, rollOff) * SpS
+    nodes, weights = np.polynomial.legendre.leggauss(40)
+
+    integral = np.zeros((2 * P + 1, 2 * L + 1, 2 * L + 1), dtype=complex)
+    for span in range(nSpans):
+        for node, weight in zip(nodes, weights):
+            zLocal = lspan * (node + 1) / 2
+            dispersion = np.exp(0.5j * beta2 * (span * lspan + zLocal) * (2 * np.pi * f) ** 2)
+            pulse = np.fft.ifft(spectrum * dispersion)
+            g = {k: np.roll(pulse, k * SpS) for k in range(-2 * L - P, 2 * L + P + 1)}
+            for p, m, n in np.ndindex(2 * P + 1, 2 * L + 1, 2 * L + 1):
+                p, m, n = p - P, m - L, n - L
+                overlap = np.sum(g[0].conj() * g[m] * g[n] * g[m + n + p].conj()) / SpS
+                integral[p + P, L - n, m + L] += weight * lspan / 2 * np.exp(-alpha * zLocal) * overlap
+
+    return integral
+
+
+def referenceNeighborTerms(C, x, y):
+    """Literal implementation of the sums of calcNLINneighborTerms, without the average power."""
+    P, L = (C.shape[0] - 1) // 2, (C.shape[1] - 1) // 2
+    N, pad = len(x), 2 * L + P
+    t = np.arange(N) + pad
+    x, y = (np.pad(s / np.sqrt(np.mean(np.abs(s) ** 2)), pad) for s in (x, y))
+
+    dx, dy = np.zeros(N, complex), np.zeros(N, complex)
+    for p, m, n in np.ndindex(2 * P + 1, 2 * L + 1, 2 * L + 1):
+        p, m, n = p - P, m - L, n - L
+        if p != 0:
+            c = C[p + P, L - n, m + L]
+            s = x[t + n] * x[t + m + n + p].conj() + y[t + n] * y[t + m + n + p].conj()
+            dx += c * (s * x[t + m] - (2 * (m == -p) + (n == -p)) * x[t - p])
+            dy += c * (s * y[t + m] - (2 * (m == -p) + (n == -p)) * y[t - p])
+
+    return dx, dy
+
+
+class TestRRCPulses:
+    @pytest.mark.parametrize("rollOff, D", [(0.2, 17), (1.0, -8)])
+    def test_coefficients_match_the_propagation_of_the_pulses(self, rollOff, D):
+        L, P, lspan, nSpans, Rs, gamma = 2, 1, 40, 2, 32e9, 1.3
+        param = makeParam(
+            matrixOrder=L, nNeighbors=P, rollOff=rollOff, D=D, Rs=Rs,
+            lspan=lspan, length=nSpans * lspan, gamma=gamma, alpha=0.2, Fc=193.1e12,
+        )  # fmt: skip
+        C = pert.calcPertCoeffRRC(param)
+
+        beta2 = -D * 1e-6 * (c_light / 193.1e12) ** 2 / (2 * np.pi * c_light) * 1e3 * Rs**2
+        integral = propagatedRRCCoefficients(L, P, rollOff, beta2, 0.2 / (10 * np.log10(np.e)), lspan, nSpans)
+        ref = 1j * 8 / 9 * gamma * integral
+
+        assert C.shape == (2 * P + 1, 2 * L + 1, 2 * L + 1)
+        np.testing.assert_allclose(C, ref, atol=1e-5 * np.abs(ref).max())
+
+    def test_symmetry_of_the_coefficients(self):
+        C = pert.calcPertCoeffRRC(makeParam(matrixOrder=4, nNeighbors=2))
+
+        np.testing.assert_array_equal(C, C[:, ::-1, ::-1].transpose(0, 2, 1))  # C_p[m, n] = C_p[n, m]
+        np.testing.assert_allclose(C, C[::-1, ::-1, ::-1], atol=1e-12 * np.abs(C).max())  # C_p[m, n] = C_-p[-m, -n]
+
+    @pytest.mark.parametrize("alpha", [0.0, 0.046])
+    def test_efficiency_along_the_link(self, alpha):
+        # 50 + 50 + 30 km, compared with the numerical integration
+        phaseRate = np.array([[0.0, 0.01], [-0.3, 2 * np.pi / 50]])
+        out = pert._fwmEfficiency(phaseRate, alpha, 50, 130)
+
+        nodes, weights = np.polynomial.legendre.leggauss(60)
+        ref = np.zeros((2, 2), dtype=complex)
+        for zStart, size in ((0, 50), (50, 50), (100, 30)):
+            for zLocal, weight in zip(size * (nodes + 1) / 2, size * weights / 2):
+                ref += weight * np.exp(-alpha * zLocal + 1j * phaseRate * (zStart + zLocal))
+        np.testing.assert_allclose(out, ref, rtol=1e-10, atol=1e-10)
+
+    @pytest.mark.parametrize("N, L, P", [(40, 3, 1), (2500, 2, 2), (30, 1, 3)])
+    def test_neighbor_terms_match_the_reference(self, N, L, P):
+        rng = np.random.default_rng(3)
+        shape = (2 * P + 1, 2 * L + 1, 2 * L + 1)
+        C = rng.normal(size=shape) + 1j * rng.normal(size=shape)
+        x, y = 3 * qamSymbols(N, 0), qamSymbols(N, 1)
+        if P > L:
+            # the average of |x_m|^2 x_{-p} and the terms with m = -p are not in the sums
+            C[[0, -1]] = 0
+
+        ref = referenceNeighborTerms(C, x, y)
+
+        assert relError(pert.calcNLINneighborTerms(C, x, y, np.complex128, nBlocks=2), ref) < 1e-12
+        single = pert.calcNLINneighborTerms(C, x, y)
+        assert single[0].dtype == np.complex64
+        assert relError(single, ref) < 1e-5
+
+    def test_perturbation_is_the_sum_of_the_terms(self):
+        Ein = np.stack([qamSymbols(200, 0), qamSymbols(200, 1)], axis=1)
+        kwargs = dict(pulseType="rrc", rollOff=0.1, prec=np.complex128, Pin=3.0, Fc=193.1e12)
+        out = pert.perturbationNLIN(Ein.copy(), makeParam(nNeighbors=2, **kwargs))
+        central = pert.perturbationNLIN(Ein.copy(), makeParam(nNeighbors=0, **kwargs))
+
+        C = pert.calcPertCoeffRRC(makeParam(nNeighbors=2, rollOff=0.1, Fc=193.1e12))
+        terms = pert._splitCoefficients(C[2])
+        L = 3
+        np.testing.assert_array_equal(terms[0] + terms[1] + terms[2] * (np.eye(7)[L][:, None] * np.eye(7)[L]), C[2])
+
+        dx, dy = pert.calcNLINneighborTerms(C, Ein[:, 0], Ein[:, 1], np.complex128)
+        _, _, phix, phiy = pert.calcNLINperturbation(*terms, Ein[:, 0], Ein[:, 1], np.complex128)
+        P = 0.5e-3 * 10**0.3
+        neighbors = P**1.5 * np.stack([dx * np.exp(1j * P * phix), dy * np.exp(1j * P * phiy)], axis=1)
+        np.testing.assert_allclose(out, central + neighbors, atol=1e-12 * np.abs(out).max())
+
+    def test_default_pulses_are_rrc_with_roll_off_of_1_percent(self):
+        Ein = np.stack([qamSymbols(100, 0), qamSymbols(100, 1)], axis=1)
+        default = pert.perturbationNLIN(Ein.copy(), makeParam())
+        rrc = pert.perturbationNLIN(Ein.copy(), makeParam(pulseType="rrc", rollOff=0.01, nNeighbors=3))
+        gaussian = pert.perturbationNLIN(Ein.copy(), makeParam(pulseType="gaussian"))
+
+        np.testing.assert_array_equal(default, rrc)
+        assert not np.allclose(default, gaussian, rtol=1e-2)
+
+    def test_unknown_pulse_type(self):
+        Ein = np.stack([qamSymbols(20, 0), qamSymbols(20, 1)], axis=1)
+        assert pert.perturbationNLIN(Ein, makeParam(pulseType="sinc")) is None
+
+
 class TestPerturbationNLIN:
     @pytest.mark.parametrize("mode", ["AM", "AMR"])
     def test_matches_the_reference(self, mode):
         Ein = np.stack([qamSymbols(120, 0), qamSymbols(120, 1)], axis=1)
-        param = makeParam(mode=mode, coeffTol=-15, prec=np.complex128, Pin=3.0)
+        param = makeParam(pulseType="gaussian", mode=mode, coeffTol=-15, prec=np.complex128, Pin=3.0)
 
         out = pert.perturbationNLIN(Ein.copy(), param)
 

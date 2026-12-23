@@ -7,8 +7,10 @@ Perturbation models for fiber nonlinear interference (:mod:`optic.models.perturb
    :toctree: generated/
 
    calcPertCoeffMatrix                 -- Calculate the coefficients for the intrachannel nonlinear first-order perturbation model.
+   calcPertCoeffRRC                    -- Calculate the coefficients of the first-order perturbation model for root-raised cosine pulses.
    calcNLINperturbation                -- Fast calculation of the first-order perturbation model.
    calcNLINperturbationSimplified      -- Fast calculation of the first-order perturbation model with reduced number of coefficients.
+   calcNLINneighborTerms               -- Calculate the perturbation terms of Nyquist pulses that are not in the model of Gaussian pulses.
    perturbationNLIN                    -- Calculate the intrachannel NLIN via first-order perturbation models.
 
 """
@@ -19,6 +21,7 @@ import logging
 import numpy as np
 from numba import njit, prange
 from scipy.constants import c as c_light
+from scipy.fft import fft, ifft, ifft2, next_fast_len
 from scipy.integrate import quad
 from scipy.special import exp1
 
@@ -411,6 +414,327 @@ def _ispmIntegrand(z, a):
         Value of :math:`1/\sqrt{a + z^2}`.
     """
     return 1.0 / np.sqrt(a + z**2)
+
+
+def calcPertCoeffRRC(param):
+    r"""
+    Calculate the coefficients of the first-order perturbation model for root-raised cosine pulses.
+
+    Parameters
+    ----------
+    param : optic.utils.parameters object
+        Object with physical/simulation parameters of the optical channel.
+
+        - param.D : chromatic dispersion parameter [ps/nm/km] [default: 17 ps/nm/km]
+        - param.alpha : fiber attenuation parameter [dB/km] [default: 0.2 dB/km]
+        - param.lspan : span length [km] [default: 50 km]
+        - param.length : total fiber length [km] [default: 800 km]
+        - param.gamma : fiber nonlinear coefficient [1/W/km] [default: 1.3 1/W/km]
+        - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
+        - param.Rs : symbol rate [baud] [default: 32e9 baud]
+        - param.rollOff : roll-off factor of the pulses, between 0 and 1 [default: 0.01]
+        - param.matrixOrder : nonlinear memory matrix order [default: 25]
+        - param.nNeighbors : maximum value of :math:`|p|` in Eq. (1) [default: 3]
+
+    Returns
+    -------
+    C : np.array of shape (2P+1, 2L+1, 2L+1)
+        Perturbation coefficients, where :math:`P` is ``param.nNeighbors`` and :math:`L` is
+        ``param.matrixOrder``. The coefficient :math:`C_p[m,n]` is ``C[p + P, L - n, m + L]``,
+        i.e. each matrix is organized as the ones of :func:`calcPertCoeffMatrix`.
+
+    Notes
+    -----
+    In the first-order perturbation theory, the interference in the symbol :math:`t = 0` is a
+    sum of products of three symbols, :math:`x_mx_nx^*_k`, with coefficients given by the
+    overlap of the dispersed pulses along the link. With :math:`k = m + n + p`,
+
+    .. math::
+        C_p[m,n] = j\frac{8}{9}\gamma\int_0^{L_t}e^{-\alpha(z - z_s)}\int
+        g_0^*\,g_m\,g_n\,g_{m+n+p}^*\,dt\,dz, \tag{1}
+
+    where :math:`g_k(z,t)` is the pulse of the symbol :math:`k` at the position :math:`z`, and
+    :math:`z_s` is the beginning of the span. The model of Gaussian pulses only has the terms
+    with :math:`p = 0`, which are the ones that add up along the link. The spectrum of Nyquist
+    pulses is almost rectangular, and the terms with small :math:`p \neq 0` are also
+    significant (see :func:`calcNLINneighborTerms`).
+
+    Eq. (1) is calculated in the frequency domain. For pulses with a real spectrum
+    :math:`G(f)`, and with the time in units of the symbol period :math:`T`,
+
+    .. math::
+        C_p[m,n] = j\frac{8}{9}\gamma\iint S_p(f_1,f_2)\,\eta(f_1f_2)\,
+        e^{j2\pi[(n+p)f_1 + (m+p)f_2]}\,df_1df_2, \tag{2}
+
+    .. math::
+        S_p(f_1,f_2) = \int G(f)G(f+f_1)G(f+f_2)G(f+f_1+f_2)\,e^{j2\pi pf}df, \tag{3}
+
+    .. math::
+        \eta(f_1f_2) = \int_0^{L_t}e^{-\alpha(z - z_s)}
+        e^{-j4\pi^2\beta_2f_1f_2z/T^2}dz. \tag{4}
+
+    The function :math:`\eta` is the efficiency of the four-wave mixing between the
+    frequencies :math:`f+f_1`, :math:`f+f_2`, :math:`f+f_1+f_2` and :math:`f`, and has a closed
+    form. In this way, the integration along the link is not performed numerically, and
+    all the coefficients with the same :math:`p` are given by a single two-dimensional FFT
+    (see :func:`_rrcPulseIntegral`).
+
+    References
+    ----------
+    [1] Z. Tao, et al., "Analytical Intrachannel Nonlinear Models to Predict the Nonlinear Noise Waveform," Journal of Lightwave Technology, vol. 33, no. 10, pp. 2111-2119, 2015.
+
+    [2] A. Mecozzi and R.-J. Essiambre, "Nonlinear Shannon Limit in Pseudolinear Coherent Systems," Journal of Lightwave Technology, vol. 30, no. 12, pp. 2011-2024, 2012.
+    """
+    D = getattr(param, "D", 17)  # Dispersion parameter (ps/nm/km)
+    alpha = getattr(param, "alpha", 0.2)  # Attenuation (dB/km)
+    lspan = getattr(param, "lspan", 50)  # Span length (km)
+    length = getattr(param, "length", 800)  # Total length (km)
+    gamma = getattr(param, "gamma", 1.3)  # Nonlinear coefficient (1/W/km)
+    Fc = getattr(param, "Fc", 193.1e12)  # Carrier frequency (Hz)
+    Rs = getattr(param, "Rs", 32e9)  # Symbol rate (baud)
+    rollOff = getattr(param, "rollOff", 0.01)  # Roll-off factor of the pulses
+    matrixOrder = getattr(param, "matrixOrder", 25)  # Matrix order (int)
+    nNeighbors = getattr(param, "nNeighbors", 3)  # Maximum |p| (int)
+
+    c_kms = c_light / 1e3
+    alpha = alpha / (10 * np.log10(np.e))
+    beta2 = -D * (c_kms / Fc) ** 2 / (2 * np.pi * c_kms)
+
+    logging.info("Calculating matrices of perturbation coefficients (RRC pulses)...")
+    integral = _rrcPulseIntegral(
+        matrixOrder, nNeighbors, rollOff, beta2 * Rs**2, alpha, lspan, length
+    )
+
+    return 1j * (8 / 9) * gamma * integral
+
+
+def _splitCoefficients(C):
+    """
+    Split a matrix of perturbation coefficients in the IFWM, IXPM and ISPM terms.
+
+    Parameters
+    ----------
+    C : np.array of shape (2L+1, 2L+1)
+        Matrix of perturbation coefficients.
+
+    Returns
+    -------
+    C_ifwm : np.array of shape (2L+1, 2L+1)
+        Coefficients with m and n different from zero.
+    C_ixpm : np.array of shape (2L+1, 2L+1)
+        Coefficients with either m or n equal to zero.
+    C_ispm : complex
+        Coefficient with m = n = 0.
+    """
+    L = (C.shape[0] - 1) // 2
+    C_ispm = C[L, L]
+
+    C_ifwm = C.copy()
+    C_ifwm[L, :] = 0
+    C_ifwm[:, L] = 0
+    C_ixpm = C - C_ifwm
+    C_ixpm[L, L] = 0
+
+    return C_ifwm, C_ixpm, C_ispm
+
+
+def _rrcPulseIntegral(L, P, rollOff, beta2, alpha, lspan, length, minWindow=1024, nRows=128):
+    r"""
+    Calculate the double integral of the perturbation coefficients of RRC pulses.
+
+    Parameters
+    ----------
+    L : int
+        Matrix order.
+    P : int
+        Maximum value of :math:`|p|`.
+    rollOff : float
+        Roll-off factor of the pulses.
+    beta2 : float
+        Dispersion parameter, normalized by the square of the symbol period [1/km].
+    alpha : float
+        Fiber attenuation coefficient [1/km].
+    lspan : float
+        Span length [km].
+    length : float
+        Total length of the link [km].
+    minWindow : int, optional
+        Minimum number of symbols of the time window. [default: 1024]
+    nRows : int, optional
+        Number of values of :math:`f_1` processed at a time. [default: 128]
+
+    Returns
+    -------
+    np.array of complex, of shape (2P+1, 2L+1, 2L+1)
+        Integrals in Eq. (2) of :func:`calcPertCoeffRRC` [km], organized as its output.
+
+    Notes
+    -----
+    The frequencies are multiples of :math:`1/W`, where :math:`W` is the time window in symbol
+    periods. The window has to contain the pulses broadened by the dispersion, over
+    :math:`2\pi|\beta_2|L_t/T^2` symbols (e.g. 280 symbols for 2000 km at 32 GBd).
+
+    The function :math:`S_p(f_1,f_2)` is, for each :math:`f_1`, the correlation over :math:`f`
+
+    .. math::
+        S_p(f_1,f_2) = \int\left[Q(f)e^{j2\pi pf}\right]Q(f + f_2)\,df,
+        \qquad Q(f) = G(f)G(f + f_1),
+
+    which is calculated with FFTs. Since only integer values of :math:`m` and :math:`n` are
+    necessary, frequencies that differ by an integer have the same exponential in Eq. (2).
+    Their contributions are added in a matrix of size :math:`W \times W` (the spectrum is
+    folded) before the two-dimensional FFT.
+
+    The matrices with :math:`p < 0` are obtained from the symmetry
+    :math:`C_{-p}[m,n] = C_p[-m,-n]`.
+    """
+    spread = 2 * np.pi * np.abs(beta2) * length
+    W = next_fast_len(max(minWindow, int(np.ceil(1.5 * spread)) + 2 * (L + P)))
+
+    # spectrum of the pulse, at frequencies (i + 1/2) / W that cover its whole band
+    halfBand = int(np.ceil(W * (1 + rollOff) / 2))
+    f = (np.arange(-halfBand, halfBand) + 0.5) / W
+    G = _rrcSpectrum(f, rollOff)
+    nf = len(f)
+    nfft = next_fast_len(2 * nf)
+    pValues = np.arange(P + 1)
+    phases = np.exp(-2j * np.pi * np.outer(pValues, f))
+
+    shifts = np.arange(-nf + 1, nf)  # f1 * W and f2 * W
+    folded = np.zeros((P + 1, W, W), dtype=complex)
+
+    for start in range(0, len(shifts), nRows):
+        rows = shifts[start : start + nRows]
+
+        # Q(f) = G(f) G(f + f1), one row for each f1
+        ind = np.arange(nf) + rows[:, None]
+        Q = G * np.where((ind >= 0) & (ind < nf), G[np.clip(ind, 0, nf - 1)], 0)
+        Qf = fft(Q, nfft, axis=1, workers=-1)
+
+        phaseRate = -4 * np.pi**2 * beta2 * np.outer(rows, shifts) / W**2
+        efficiency = _fwmEfficiency(phaseRate, alpha, lspan, length)
+
+        for p in pValues:
+            Qp = fft(Q * phases[p], nfft, axis=1, workers=-1)
+            S = ifft(Qp.conj() * Qf, axis=1, workers=-1)[:, shifts]
+            S *= efficiency
+
+            # fold the frequencies f2 (columns) and f1 (rows)
+            for first in range(0, len(shifts), W):
+                block = S[:, first : first + W]
+                columns = shifts[first : first + W] % W
+                folded[p][np.ix_(rows % W, columns)] += block
+
+    integral = np.zeros((2 * P + 1, 2 * L + 1, 2 * L + 1), dtype=complex)
+    offsets = np.arange(-L, L + 1)
+    for p in pValues:
+        # sum with weights df * df1 * df2 = 1 / W^3 (the inverse FFT includes 1 / W^2)
+        C = ifft2(folded[p], workers=-1) / W
+        C = C[np.ix_((offsets[::-1] + p) % W, (offsets + p) % W)]
+        C = (C + C[::-1, ::-1].T) / 2  # C[m, n] = C[n, m], without rounding errors
+        integral[P - p] = C[::-1, ::-1]
+        integral[P + p] = C
+
+    return integral
+
+
+def _rrcSpectrum(f, rollOff):
+    r"""
+    Calculate the spectrum of the root-raised cosine pulse.
+
+    Parameters
+    ----------
+    f : np.array
+        Frequencies, normalized by the symbol rate.
+    rollOff : float
+        Roll-off factor :math:`\beta`.
+
+    Returns
+    -------
+    np.array
+        Spectrum :math:`G(f)`: one for :math:`|f| \leq (1-\beta)/2`, zero for
+        :math:`|f| \geq (1+\beta)/2`, and :math:`\cos\left[\frac{\pi}{2\beta}\left(|f| -
+        \frac{1-\beta}{2}\right)\right]` between them. The energy of the pulse is one.
+    """
+    if rollOff == 0:
+        return (np.abs(f) <= 0.5).astype(float)
+
+    transition = np.clip((np.abs(f) - (1 - rollOff) / 2) / rollOff, 0, 1)
+
+    return np.cos(np.pi / 2 * transition)
+
+
+def _fwmEfficiency(phaseRate, alpha, lspan, length):
+    r"""
+    Integrate the power profile and the phase mismatch of four-wave mixing along the link.
+
+    Parameters
+    ----------
+    phaseRate : np.array
+        Phase mismatch :math:`\psi` [rad/km].
+    alpha : float
+        Fiber attenuation coefficient [1/km].
+    lspan : float
+        Span length [km].
+    length : float
+        Total length of the link [km]. The last span may be shorter than the other ones.
+
+    Returns
+    -------
+    np.array of complex
+        Integral for each value of `phaseRate` [km].
+
+    Notes
+    -----
+    For :math:`N_s` spans of length :math:`L_s`, the integral is the one of a single span
+    multiplied by a sum of phases (the phased-array factor):
+
+    .. math::
+        \int_0^{N_sL_s}e^{-\alpha(z - z_s)}e^{j\psi z}dz =
+        \frac{e^{(-\alpha + j\psi)L_s} - 1}{-\alpha + j\psi}\sum_{s=0}^{N_s-1}e^{j\psi sL_s}.
+
+    The sum is calculated with the Horner's method, which avoids the division by zero of the
+    closed form of the geometric series.
+    """
+    nSpans = int(length / lspan + 1e-9)
+    lastSpan = length - nSpans * lspan
+
+    spanPhase = np.exp(1j * phaseRate * lspan)
+    arrayFactor = np.zeros_like(spanPhase)
+    for _ in range(nSpans):
+        arrayFactor = arrayFactor * spanPhase + 1
+    efficiency = arrayFactor * _spanIntegral(phaseRate, alpha, lspan)
+
+    if lastSpan > 1e-9 * lspan:
+        phase = np.exp(1j * phaseRate * nSpans * lspan)
+        efficiency += phase * _spanIntegral(phaseRate, alpha, lastSpan)
+
+    return efficiency
+
+
+def _spanIntegral(phaseRate, alpha, lspan):
+    r"""
+    Integrate :math:`e^{(-\alpha + j\psi)z}` over a span.
+
+    Parameters
+    ----------
+    phaseRate : np.array
+        Phase mismatch :math:`\psi` [rad/km].
+    alpha : float
+        Fiber attenuation coefficient [1/km].
+    lspan : float
+        Span length [km].
+
+    Returns
+    -------
+    np.array of complex
+        Integral for each value of `phaseRate` [km].
+    """
+    rate = -alpha + 1j * phaseRate
+    isZero = rate == 0  # fiber without loss and without phase mismatch
+    rate = np.where(isZero, 1, rate)
+
+    return np.where(isZero, lspan, (np.exp(rate * lspan) - 1) / rate)
 
 
 def _pairTerms(Cf, ii, jj, L):
@@ -935,6 +1259,108 @@ def calcNLINperturbationSimplified(
     return dx, dy, phi_ixpm_x, phi_ixpm_y, nReducedCoeffs, reductionFactor
 
 
+def calcNLINneighborTerms(C, x, y, prec=np.complex64, nBlocks=8):
+    r"""
+    Calculate the perturbation terms of Nyquist pulses that are not in the model of Gaussian pulses.
+
+    Parameters
+    ----------
+    C : np.array of shape (2P+1, 2L+1, 2L+1)
+        Perturbation coefficients calculated by :func:`calcPertCoeffRRC`.
+    x, y : np.array of shape (N,)
+        Signals of the two polarizations (complex-valued).
+    prec : data-type, optional
+        Precision of the computation (`np.complex64` or `np.complex128`), by default `np.complex64`.
+    nBlocks : int, optional
+        Number of blocks of symbols processed at a time. [default: 8]
+
+    Returns
+    -------
+    dx, dy : np.array of shape (N,)
+        Additive perturbations of the two polarizations.
+
+    Notes
+    -----
+    The signals are normalized to unit average power (the inputs are not modified). With the
+    notation of :func:`calcNLINperturbation`, the perturbation of the polarization X is
+
+    .. math::
+        \delta_x[t] = \sum_{p \neq 0}\sum_{m,n} C_p[m,n]
+        \left(x_n x^*_{m+n+p} + y_n y^*_{m+n+p}\right)x_m, \tag{1}
+
+    to be added to the terms with :math:`p = 0`, which are calculated by
+    :func:`calcNLINperturbation`. For example, for :math:`p = 1`, the symbols 2 and 3 also
+    interact with the symbol 6, and not only with the symbol 5.
+
+    Defining :math:`s_q[t] = x_tx^*_{t+q} + y_ty^*_{t+q}`, Eq. (1) is written as
+
+    .. math::
+        \delta_x[t] = \sum_m x_m\sum_{p \neq 0}\left(\sum_n C_p[m,n]\,s_{m+p}[t+n]\right), \tag{2}
+
+    where the sum over :math:`n` is a filter applied to :math:`s_{m+p}`. The filters are
+    implemented with FFTs in blocks of symbols (overlap-save method), and the cost is
+    :math:`\mathcal{O}(NLP)` products, besides :math:`\mathcal{O}(L)` FFTs of the signals.
+
+    **Average power.** Some of the terms contain the power of a symbol, e.g.
+    :math:`|x_m|^2x_{-p}` for :math:`n = -p`. Their average is proportional to
+    :math:`x_{-p}`, i.e. it is a linear intersymbol interference. The average power only
+    rotates the phase of the whole signal, and this interference is zero if all the
+    symbols are included in the sums. However, that is not the case if the sums are truncated to
+    :math:`|m|, |n| \leq L`. Therefore, the average power is subtracted from these terms.
+
+    References
+    ----------
+    [1] Z. Tao, et al., "Analytical Intrachannel Nonlinear Models to Predict the Nonlinear Noise Waveform," Journal of Lightwave Technology, vol. 33, no. 10, pp. 2111-2119, 2015.
+    """
+    P, L = (C.shape[0] - 1) // 2, (C.shape[1] - 1) // 2
+    N = len(x)
+    offsets = np.arange(-L, L + 1)
+    neighbors = [p for p in range(-P, P + 1) if p != 0]
+
+    nfft = next_fast_len(max(1024, 8 * L))
+    blockSize = nfft - 2 * L  # number of valid outputs of each block
+    pad = 2 * L + P
+
+    # normalize power and pad with zeros, up to an integer number of blocks
+    signals = np.zeros((2, 2 * pad + N + nfft), dtype=prec)
+    for k, signal in enumerate((x, y)):
+        signals[k, pad : pad + N] = signal / np.sqrt(np.mean(np.abs(signal) ** 2))
+
+    # frequency responses of the filters, h[-n] = C_p[m, n]
+    responses = np.zeros((2 * P + 1, 2 * L + 1, nfft), dtype=complex)
+    responses[:, :, -offsets[::-1] % nfft] = C.transpose(0, 2, 1)
+    responses = fft(responses, axis=-1, workers=-1).astype(prec)
+
+    delta = np.zeros((2, N + nfft), dtype=prec)
+    starts = np.arange(0, N, blockSize)
+    for first in range(0, len(starts), nBlocks):
+        # position of each output symbol (one row for each block), and of the filter inputs
+        outputs = starts[first : first + nBlocks, None] + np.arange(blockSize)
+        inputs = starts[first : first + nBlocks, None] + pad - L + np.arange(nfft)
+
+        # spectra of s_q for each q = m + p
+        spectra = {}
+        for q in range(-L - P, L + P + 1):
+            s = np.sum(signals[:, inputs] * signals[:, inputs + q].conj(), axis=0)
+            if q == 0:
+                s -= 2  # average power of the two polarizations
+            spectra[q] = fft(s, axis=-1, workers=-1)
+
+        for m in offsets:
+            filtered = sum(spectra[m + p] * responses[p + P, m + L] for p in neighbors)
+            filtered = ifft(filtered, axis=-1, workers=-1)[:, L : L + blockSize]
+            delta[:, outputs] += filtered * signals[:, outputs + pad + m]
+
+    delta = delta[:, :N]
+    for p in neighbors:
+        if abs(p) <= L:
+            # terms |x_m|^2 x_{-p}, of the offset n = -p
+            average = np.sum(C[p + P, L + p])
+            delta -= (average * signals[:, pad - p : pad - p + N]).astype(prec)
+
+    return delta[0], delta[1]
+
+
 def perturbationNLIN(Ein, param):
     r"""
     Calculate the intrachannel NLIN via first-order perturbation models.
@@ -954,10 +1380,13 @@ def perturbationNLIN(Ein, param):
         - param.alpha : fiber attenuation parameter [dB/km] [default: 0.2 dB/km]
         - param.lspan : span length [km] [default: 50 km]
         - param.length : total fiber length [km] [default: 800 km]
-        - param.pulseWidth : pulse width (fraction of symbol period) [default: 0.5]
+        - param.pulseType : 'rrc' for root-raised cosine (Nyquist) pulses or 'gaussian' for Gaussian pulses [default: 'rrc']
+        - param.pulseWidth : width of the pulses (fraction of symbol period), only for Gaussian pulses [default: 0.5]
+        - param.rollOff : roll-off factor of the RRC pulses [default: 0.01]
+        - param.nNeighbors : number of neighboring terms of the RRC pulses at each side, see :func:`calcNLINneighborTerms` [default: 3]
         - param.gamma : fiber nonlinear coefficient [1/W/km] [default: 1.3 1/W/km]
         - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
-        - param.powerWeighted : power-weighted coefficient calculation? Boolean variable [default: False]
+        - param.powerWeighted : power-weighted coefficient calculation? Boolean variable, only for Gaussian pulses [default: False]
         - param.Rs : symbol rate [baud] [default: 32e9 baud]
         - param.matrixOrder : nonlinear memory matrix order [default: 25]
         - param.mode : 'AM' for standard perturbation calculation or 'AMR' for reduced complexity calculation [default: 'AM']
@@ -974,8 +1403,7 @@ def perturbationNLIN(Ein, param):
     Notes
     -----
     The perturbations :math:`\delta` and :math:`\phi` of :func:`calcNLINperturbation`
-    (or :func:`calcNLINperturbationSimplified`, if ``param.mode = 'AMR'``), calculated
-    with the coefficients of :func:`calcPertCoeffMatrix`, are scaled with the peak
+    (or :func:`calcNLINperturbationSimplified`, if ``param.mode = 'AMR'``) are scaled with the peak
     power :math:`P` of the launched signal, which is half of the launch power
     :math:`P_{in}` (in W), and the nonlinear perturbation
     of the polarization X is
@@ -985,6 +1413,15 @@ def perturbationNLIN(Ein, param):
         + P^{3/2}\delta_x[t]\,e^{j P \phi_x[t]},
 
     where :math:`x` is the normalized signal (and similarly for the polarization Y).
+
+    By default (``param.pulseType = 'rrc'``), the coefficients are calculated by
+    :func:`calcPertCoeffRRC`. The ones with :math:`p = 0` are used as described above, and
+    the terms of :func:`calcNLINneighborTerms` are added to :math:`\delta`. This option is more
+    accurate for signals with Nyquist pulse shaping, and always takes into account the power
+    profile of the spans. Most of its advantage comes from the neighboring terms.
+
+    With ``param.pulseType = 'gaussian'``, the coefficients are calculated by
+    :func:`calcPertCoeffMatrix`, and there are no neighboring terms.
 
     References
     ----------
@@ -999,6 +1436,9 @@ def perturbationNLIN(Ein, param):
     param.pulseWidth = getattr(
         param, "pulseWidth", 0.5
     )  # Pulse width (fraction of symbol period)
+    param.pulseType = getattr(param, "pulseType", "rrc")  # Pulse shape
+    param.rollOff = getattr(param, "rollOff", 0.01)  # Roll-off factor (RRC pulses)
+    param.nNeighbors = getattr(param, "nNeighbors", 3)  # Neighboring terms (RRC pulses)
     param.gamma = getattr(param, "gamma", 1.3)  # Nonlinear coefficient (1/W/km)
     param.Fc = getattr(param, "Fc", 193.1e12)  # Carrier frequency (Hz)
     param.powerWeighted = getattr(
@@ -1021,7 +1461,19 @@ def perturbationNLIN(Ein, param):
     Ein[:, 1] = pnorm(Ein[:, 1])
 
     # Calculate the perturbation coefficients matrix
-    C, C_ifwm, C_ixpm, C_ispm = calcPertCoeffMatrix(param)
+    if param.pulseType == "rrc":
+        if param.powerWeighted:
+            logging.warning(
+                "param.powerWeighted is only used with param.pulseType = 'gaussian'. "
+                "The power profile is always included for RRC pulses."
+            )
+        C = calcPertCoeffRRC(param)
+        C_ifwm, C_ixpm, C_ispm = _splitCoefficients(C[param.nNeighbors])
+    elif param.pulseType == "gaussian":
+        _, C_ifwm, C_ixpm, C_ispm = calcPertCoeffMatrix(param)
+    else:
+        logging.error("Unknown pulse type: %s. Use 'gaussian' or 'rrc'.", param.pulseType)
+        return None
 
     nlin = np.zeros((len(Ein), 2), dtype=Ein.dtype)
     if mode == "AM":
@@ -1039,6 +1491,11 @@ def perturbationNLIN(Ein, param):
         logging.info(
             f"Reduced complexity perturbation calculation: {nReducedCoeffs} coefficients used, reduction factor: {reductionFactor:.2f}%"
         )
+
+    if param.pulseType == "rrc" and param.nNeighbors > 0:
+        dxNeighbors, dyNeighbors = calcNLINneighborTerms(C, Ein[:, 0], Ein[:, 1], prec)
+        dx = dx + dxNeighbors
+        dy = dy + dyNeighbors
 
     # Scale the perturbation results according to the peak power
     deltaX = PeakPower ** (3 / 2) * dx
