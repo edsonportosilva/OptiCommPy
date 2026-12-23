@@ -7,6 +7,7 @@ General utilities (:mod:`optic.utils`)
    :toctree: generated/
 
    parameters             -- Class to be used as a struct of parameters.
+   setDefaults            -- Add the missing attributes of an object, with their default values.
    lin2dB                 -- Convert linear value to dB (decibels).
    dB2lin                 -- Convert dB (decibels) to a linear value.
    dBm2W                  -- Convert dBm to Watts.
@@ -146,6 +147,30 @@ class parameters:
     # previous names, kept for backward compatibility
     to_engineering_notation = toEngineeringNotation
     latex_table = latexTable
+
+
+def setDefaults(obj, **defaults):
+    """
+    Add the missing attributes of an object, with their default values.
+
+    Parameters
+    ----------
+    obj : optic.utils.parameters object
+        Struct of parameters, which is modified in place.
+    defaults : optional
+        Default value of each attribute. The attributes that `obj` already has are not changed.
+
+    Examples
+    --------
+    >>> param = parameters()
+    >>> param.Rs = 32e9
+    >>> setDefaults(param, Rs=10e9, SpS=16)
+    >>> param.Rs, param.SpS
+    (32000000000.0, 16)
+    """
+    for name, value in defaults.items():
+        if not hasattr(obj, name):
+            setattr(obj, name, value)
 
 
 def lin2dB(x):

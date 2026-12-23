@@ -563,18 +563,9 @@ def edfParams(paramEdfa):
         )
         if paramEdfa.algo == "Giles_spatial":
             paramEdf.gamma = gamma
-            i_k = (
-                lambda r: 1
-                / np.pi
-                * (
-                    v
-                    / (paramEdfa.a * V)
-                    * jv(0, u * r / paramEdfa.a)
-                    / jv(1, u)
-                )
-                ** 2
-            )
-            paramEdf.i_k = [i_k(x) for x in paramEdf.r]
+            paramEdf.i_k = [
+                _lp01Intensity(r, paramEdfa.a, V, v, u) for r in paramEdf.r
+            ]
     else:
         wGauss = getModeRadius(paramEdfa.gmtc, paramEdfa.a, V, v, u)
         if wGauss is None:
@@ -582,8 +573,7 @@ def edfParams(paramEdfa):
         gamma = 1 - np.exp(-2 * (paramEdfa.b / wGauss) ** 2)
         if paramEdfa.algo == "Giles_spatial":
             paramEdf.gamma = gamma
-            i_k = lambda r: 2 / (np.pi * wGauss**2) * np.exp(-2 * (r / wGauss) ** 2)
-            paramEdf.i_k = [i_k(x) for x in paramEdf.r]
+            paramEdf.i_k = [_gaussianIntensity(r, wGauss) for r in paramEdf.r]
     # absorption and emission cross-section (or
     # absorption and gain coefficients) calculation
     if np.sum(fileT[:, 1]) > 1:
@@ -605,6 +595,48 @@ def edfParams(paramEdfa):
         paramEdf.absCoef = paramEdf.absCross * paramEdfa.rho * gamma
         paramEdf.gainCoef = paramEdf.emiCross * paramEdfa.rho * gamma
     return paramEdf
+
+
+def _lp01Intensity(r, a, V, v, u):
+    """
+    Normalized intensity of the LP01 mode in the core of the fiber.
+
+    Parameters
+    ----------
+    r : float
+        Radial position [m].
+    a : float
+        Radius of the core [m].
+    V : np.array
+        Normalized frequency of the fiber at each wavelength.
+    v, u : np.array
+        Normalized transverse propagation constants in the cladding and in the core.
+
+    Returns
+    -------
+    np.array
+        Normalized intensity at each wavelength [1/m²] (see Eq. (3) of :func:`edfParams`).
+    """
+    return 1 / np.pi * (v / (a * V) * jv(0, u * r / a) / jv(1, u)) ** 2
+
+
+def _gaussianIntensity(r, w):
+    """
+    Normalized intensity of a mode approximated by a Gaussian function.
+
+    Parameters
+    ----------
+    r : float
+        Radial position [m].
+    w : np.array
+        Mode radius at each wavelength [m].
+
+    Returns
+    -------
+    np.array
+        Normalized intensity at each wavelength [1/m²] (see Eq. (4) of :func:`edfParams`).
+    """
+    return 2 / (np.pi * w**2) * np.exp(-2 * (r / w) ** 2)
 
 
 def edfaArgs(paramEdfa):

@@ -22,7 +22,7 @@ from optic.dsp.core import decimate, pnorm, pulseShape
 from optic.dsp.equalization import edc, mimoAdaptEqualizer
 from optic.models.devices import basicLaserModel, pdmCoherentReceiver
 from optic.plot import pconst
-from optic.utils import parameters
+from optic.utils import parameters, setDefaults
 
 try:
     from optic.dsp.coreGPU import checkGPU
@@ -155,11 +155,6 @@ def _completeParameters(param):
         Complete set of parameters. The values given by the user always prevail.
     """
     param = param.copy()
-
-    def setDefaults(obj, **defaults):
-        for name, value in defaults.items():
-            if not hasattr(obj, name):
-                setattr(obj, name, value)
 
     setDefaults(
         param,
@@ -381,6 +376,55 @@ def _alignSymbols(symbRx, symbTx):
     return symbRx * np.exp(-1j * np.angle(peaks[rows, modes])), symbRef
 
 
+def _plotConstellation(figs, name, title, symbols, R=1.5):
+    """
+    Plot the constellation at the output of a block of the receiver, if it was requested.
+
+    Parameters
+    ----------
+    figs : dict
+        Figures requested by the user, identified by the name of the block. The figure of the
+        block `name`, if requested, is stored in this dictionary.
+    name : str
+        Name of the block of the receiver (see `RX_PLOTS`).
+    title : str
+        Title of the plot.
+    symbols : np.array
+        Symbols at the output of the block.
+    R : float, optional
+        Limit of the axes. [default: 1.5]
+
+    Returns
+    -------
+    None
+    """
+    if name in figs:
+        figs[name], _ = pconst(symbols, R=R, title=title)
+
+
+def _calcMetric(metric, symbRx, symbTx, param):
+    """
+    Calculate a performance metric of the recovered symbols.
+
+    Parameters
+    ----------
+    metric : callable
+        Function of :mod:`optic.comm.metrics`, called as ``metric(rx, tx, M, constType, px)``.
+    symbRx : np.array
+        Recovered symbols.
+    symbTx : np.array
+        Transmitted symbols.
+    param : optic.utils.parameters object
+        Parameters of the receiver.
+
+    Returns
+    -------
+    tuple or np.array
+        Outputs of `metric`. The symbols are copied, as they are normalized in place.
+    """
+    return metric(symbRx.copy(), symbTx.copy(), param.M, param.constType, px=param.pmf)
+
+
 def coherentWDMRx(sigWDM, symbTx, param=None):
     r"""
     Run a coherent receiver for one channel of a polarization multiplexed WDM signal.
@@ -477,11 +521,7 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
     if not set(plots) <= set(RX_PLOTS):
         logg.error(f"param.plots should contain only {RX_PLOTS}.")
         return None
-    figs = {}
-
-    def plotConstellation(name, title, symbols, R=1.5):
-        if name in plots:
-            figs[name], _ = pconst(symbols, R=R, title=title)
+    figs = dict.fromkeys(plots)  # figures requested, filled by _plotConstellation
 
     nSymbols = len(symbTx)
     discard = int(0.05 * nSymbols) if param.discard is None else param.discard
@@ -497,11 +537,11 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
         f"fc: {(param.Fc + param.wdmFreqGrid[param.chIndex]) / 1e12:.4f} THz"
     )
     sigRx = pdmCoherentReceiver(sigWDM, basicLaserModel(paramLO), param.FE, param.PD)
-    plotConstellation("FE", "Optical front-end", sigRx[:: param.SpS], R=3)
+    _plotConstellation(figs, "FE", "Optical front-end", sigRx[:: param.SpS], R=3)
 
     # matched filter
     sigRx = firFilter(pulseShape(param.MF), sigRx)
-    plotConstellation("MF", "Matched filter", sigRx[:: param.SpS], R=3)
+    _plotConstellation(figs, "MF", "Matched filter", sigRx[:: param.SpS], R=3)
 
     # decimation to the sampling rate of the DSP
     paramDec = parameters()
@@ -511,7 +551,9 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
     # chromatic dispersion compensation
     if param.EDC.enable and param.EDC.L * param.EDC.D != 0:
         sigRx = edc(sigRx, param.EDC)
-    plotConstellation("EDC", "Dispersion compensation", sigRx[:: param.SpSdsp], R=3)
+    _plotConstellation(
+        figs, "EDC", "Dispersion compensation", sigRx[:: param.SpSdsp], R=3
+    )
 
     # adaptive equalization
     if param.EQ.enable:
@@ -527,7 +569,7 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
     else:
         paramDec.SpSin, paramDec.SpSout = param.SpSdsp, 1
         symbRx = decimate(sigRx, paramDec)
-    plotConstellation("EQ", "Adaptive equalization", symbRx[valid])
+    _plotConstellation(figs, "EQ", "Adaptive equalization", symbRx[valid])
 
     # frequency offset and phase recovery
     if param.CPR.enable:
@@ -538,18 +580,15 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
     # the edges are discarded after the alignment, which may shift the symbols
     symbRx, symbTx = _alignSymbols(symbRx, symbTx)
     symbRx, symbTx = symbRx[valid], symbTx[valid]
-    plotConstellation("CPR", "Carrier recovery", symbRx)
+    _plotConstellation(figs, "CPR", "Carrier recovery", symbRx)
 
     # performance metrics (copies are used because the signals are normalized in place)
-    def calcMetric(metric):
-        return metric(
-            symbRx.copy(), symbTx.copy(), param.M, param.constType, px=param.pmf
-        )
-
     results = parameters()
-    results.BER, results.SER, results.SNR = calcMetric(fastBERcalc)
-    results.GMI, results.NGMI = calcMetric(monteCarloGMI)
-    results.MI = calcMetric(monteCarloMI)
+    results.BER, results.SER, results.SNR = _calcMetric(
+        fastBERcalc, symbRx, symbTx, param
+    )
+    results.GMI, results.NGMI = _calcMetric(monteCarloGMI, symbRx, symbTx, param)
+    results.MI = _calcMetric(monteCarloMI, symbRx, symbTx, param)
     results.EVM = 100 * np.sqrt(
         calcEVM(symbRx.copy(), param.M, param.constType, symbTx.copy())
     )
