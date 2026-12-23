@@ -42,7 +42,7 @@ Why OptiCommPy?
   nonlinearity, laser linewidth, ...).
 - **Fast**: performance-critical routines are compiled with `Numba <https://numba.pydata.org/>`__,
   and the most demanding ones (split-step fiber propagation, digital backpropagation, blind
-  phase search) also run on NVIDIA GPUs via `CuPy <https://cupy.dev/>`__.
+  phase search, LDPC encoding and decoding) also run on NVIDIA GPUs via `CuPy <https://cupy.dev/>`__.
 - **Transparent and hackable**: plain NumPy/SciPy code that is easy to read, modify and extend,
   ideal for teaching and for prototyping new algorithms.
 - **Peer reviewed and tested**: published in the

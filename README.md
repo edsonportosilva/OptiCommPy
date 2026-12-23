@@ -33,7 +33,7 @@ It is designed for **students** learning optical communications, **researchers**
 
 - **End-to-end simulation**: transmitter, fiber channel, amplifiers, receiver front-end, DSP, FEC and metrics in a single package, with a consistent API.
 - **Physically meaningful models**: devices and channels are described by their physical parameters (V<sub>π</sub>, extinction ratio, responsivity, noise figure, fiber loss, dispersion, nonlinearity, laser linewidth, ...).
-- **Fast**: performance-critical routines are compiled with [Numba](https://numba.pydata.org/), and the most demanding ones (split-step fiber propagation, digital backpropagation, blind phase search) also run on NVIDIA GPUs via [CuPy](https://cupy.dev/).
+- **Fast**: performance-critical routines are compiled with [Numba](https://numba.pydata.org/), and the most demanding ones (split-step fiber propagation, digital backpropagation, blind phase search, LDPC encoding and decoding) also run on NVIDIA GPUs via [CuPy](https://cupy.dev/).
 - **Transparent and hackable**: plain NumPy/SciPy code that is easy to read, modify and extend, ideal for teaching and for prototyping new algorithms.
 - **Peer reviewed and tested**: published in the [Journal of Open Source Software](https://doi.org/10.21105/joss.06600), with an automated test suite.
 

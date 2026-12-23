@@ -5,6 +5,7 @@ All notable changes to OptiCommPy are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Forward error correction (GPU):** the new module `optic.comm.fecGPU` provides `encodeLDPC`, `decodeLDPC`, `encodeHamming` and `par2gen` for NVIDIA GPUs, with the same parameters and results as `optic.comm.fec`. The codewords are encoded and decoded in parallel, in batches, by dedicated kernels, and the ones already decoded are removed from the batch. CuPy arrays are accepted and kept in the GPU, and `param.prec = np.float16` stores the messages in half precision for a faster decoding.
 - **Metrics:** `calcTDECQ` computes the transmitter and dispersion eye closure quaternary (TDECQ) of optical or photodetected 4-PAM signals with the IEEE 802.3 reference receiver (4th-order Bessel-Thomson filter and regularized MMSE T-spaced equalizer), returning the TDECQ, the equalizer taps, the noise enhancement coefficient Ceq and the equalized signal. The eye is analyzed after band-limited interpolation, with the time center taken from the crossings of the outer transitions, and its kernels run on Numba.
 - **Transmitter models:** `pamTransmitter` accepts the optional parameters `txBW`, `txFilterType`, `txFilterOrder` and `txFilterTaps` to model the limited bandwidth of the driver and modulator (4th-order Bessel response by default) before the MZM. Without `txBW` (default) the output is unchanged.
 - **Sources:** `ssprq` generates one period (65535 symbols) of the SSPRQ 4-PAM test pattern of IEEE 802.3 (clause 120.5.11.2.3), with the PRBS31 seeds used as the generator state. `pamTransmitter` can transmit it with `pattern='ssprq'` (default `'random'`, unchanged).
@@ -28,6 +29,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- `encodeLDPC` did not find the ALIST file of the codes with rate 9/10.
 - `edfaSM` failed with parameter files that give the absorption and emission cross-sections, such as `EDF.dat`.
 - `edfaSM` logs an error and returns `None` for the algorithms `Saleh`, `Jopson` and `Inhomogeneous`, which are not implemented, instead of failing with an undefined variable.
 - `manakovSSFwRaman` calculated the Raman ASE noise for 193.1 THz, regardless of `param.Fc`.

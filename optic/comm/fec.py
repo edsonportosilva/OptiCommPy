@@ -274,7 +274,7 @@ def encodeLDPC(bits, param):
 
     if H is None:
         try:
-            filename = f"LDPC_{mode}_{n}b_R{R[0]}{R[2]}.txt"
+            filename = f"LDPC_{mode}_{n}b_R{R.replace('/', '')}.txt"
             H = readAlist(path + filename)
             param.H = H
         except FileNotFoundError:

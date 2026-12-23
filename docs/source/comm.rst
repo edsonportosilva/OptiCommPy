@@ -22,3 +22,7 @@ Digital Communications Utilities
 .. automodule:: optic.comm.fec
     :members:
     :noindex:
+
+.. automodule:: optic.comm.fecGPU
+    :members:
+    :noindex:
