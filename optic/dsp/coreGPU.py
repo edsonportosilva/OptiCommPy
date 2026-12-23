@@ -9,6 +9,8 @@ Core DSP functions adapted to run with GPU (:mod:`optic.dsp.coreGPU`)
    checkGPU          -- Check if a GPU is available.
    firFilter         -- Perform FIR filtering and compensate for filter delay [GPU].
    blockwiseFFTConv  -- Calculate convolutions in the frequency domain [GPU].
+   launchKernel      -- Run a GPU kernel with a given number of threads.
+   ceilDiv           -- Divide two integers and round the result up.
 """
 
 """GPU-based digital signal processing utilities."""
@@ -26,6 +28,95 @@ with warnings.catch_warnings():
         "ignore", "cupyx.jit.rawkernel is experimental", FutureWarning
     )
     from cupyx.scipy import signal
+
+# =========================================================================================
+# How to read the CUDA kernels of this package
+# =========================================================================================
+#
+# Some functions of the GPU modules are written in CUDA C++ (kernels), inside strings that
+# are compiled by CuPy when they are used for the first time. The same kernel is executed
+# by many threads at the same time. Each thread calculates a small part of the result, and
+# finds out which part from its own index.
+#
+# Threads and blocks
+#   The threads are launched in blocks of THREADS threads (see launchKernel). In a kernel,
+#       blockIdx.x   is the index of the block,
+#       blockDim.x   is the number of threads per block,
+#       threadIdx.x  is the index of the thread within its block,
+#   and therefore most kernels start with
+#       const int thread = blockIdx.x * blockDim.x + threadIdx.x;  // 0, 1, 2, ...
+#       if (thread >= size) return;
+#   The second line is needed because only complete blocks can be launched: if the number of
+#   results (size) is not a multiple of THREADS, the last threads have nothing to do.
+#
+#   When the results form a table, with one thread per element, the position of the thread
+#   in the table is recovered from its index as in the numbering of the elements of a
+#   matrix, row by row: column = thread % columns, and row = thread / columns.
+#
+# Arrays
+#   The kernels receive pointers to the first element of the arrays in the memory of the
+#   GPU, without their shapes. The matrices are stored row by row, as in NumPy, hence the
+#   element (i, j) of a matrix with N columns is x[i * N + j]. The conversion (size_t) makes
+#   the calculation of the position with 64 bits, since it may exceed the 32 bits of an int.
+#
+#   The memory is read faster if neighboring threads read neighboring positions, because
+#   a single access serves many threads. This is considered in the choice of the layout of
+#   the arrays. For example, the LDPC decoder stores one codeword per column, such that
+#   consecutive threads process consecutive codewords.
+#
+# Words of the CUDA language used in the kernels
+#   extern "C" __global__ void   declares a kernel, i.e. a function called from Python.
+#   __device__                   declares a function called by other functions in the GPU.
+#   __shared__                   declares an array seen by all threads of the same block.
+#                                The other local variables are private to each thread.
+#   __syncthreads()              makes each thread wait for the others of its block.
+#   #pragma unroll               replaces a loop by copies of its body, which removes the
+#                                cost of controlling the loop, and lets the compiler keep
+#                                the elements of small arrays in registers.
+#
+# Constants written in capital letters (THREADS, CHUNK, DEGREE, ...) are replaced by their
+# values when the kernel is compiled. They are defined in the code, with #define, or given
+# to the compiler with the option -DNAME=value.
+# =========================================================================================
+
+# Number of threads per block of the GPU kernels.
+THREADS = 128
+
+# Half-precision floating-point type, converted from and to single precision by instructions
+# of the GPU. It is defined here because the header files with the equivalent types of CuPy
+# and CUDA depend on the version, and may not be available when the kernels are compiled.
+# To use it, add this code before the code of the kernel.
+halfPrecisionCode = r"""
+// ---------------------------------------------------------------------------------------
+// half_t: floating-point number stored with 16 bits
+// ---------------------------------------------------------------------------------------
+// The number has 1 bit for the sign, 5 for the exponent and 10 for the fraction, thus it is
+// rounded to 11 significant bits and its magnitude is limited to 65504. It is only used to
+// store values, and the two functions below convert it when it is written or read:
+//
+//     half_t h = (half_t)x;   // float -> half_t, with rounding to the nearest value
+//     float  y = (float)h;    // half_t -> float, which is exact
+//
+// C++ has no operator for these conversions, hence they are written directly with the
+// instruction "cvt" (convert) of the assembly language of the GPU (PTX). In the line
+//
+//     asm("instruction %0, %1;" : "=h"(output) : "f"(input));
+//
+// %0 and %1 are replaced by the output and the input, and the letters give the type of
+// their registers: "h" for 16-bit integers and "f" for 32-bit floating-point numbers.
+struct half_t {
+    unsigned short bits;  // the 16 bits of the number
+
+    __device__ explicit half_t(float x) {
+        asm("cvt.rn.f16.f32 %0, %1;" : "=h"(bits) : "f"(x));  // rn: round to nearest
+    }
+    __device__ operator float() const {
+        float x;
+        asm("cvt.f32.f16 %0, %1;" : "=f"(x) : "h"(bits));
+        return x;
+    }
+};
+"""
 
 
 def checkGPU():
@@ -212,3 +303,56 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False, prec=None):
     y = cp.asnumpy(y)
 
     return y[D : D + sigLen]
+
+
+def launchKernel(kernel, size, *args):
+    """
+    Run a GPU kernel with a given number of threads.
+
+    Parameters
+    ----------
+    kernel : cp.Function
+        Kernel to be executed.
+    size : int
+        Number of threads, rounded up to a multiple of the number of threads per block.
+    args : cp.array, int
+        Arguments of the kernel. Integers are passed as 32-bit integers.
+
+    Returns
+    -------
+    None
+        The arrays given as arguments are modified by the kernel.
+
+    Notes
+    -----
+    The threads are launched in :math:`\\lceil \\mathrm{size}/\\mathrm{THREADS} \\rceil` blocks of
+    ``THREADS`` threads. The kernels receive `size` as an argument when it may not be a multiple
+    of ``THREADS``, so that the threads in excess return without doing anything.
+
+    The call returns before the kernel is finished. The GPU executes the kernels in the order
+    in which they were launched, and the CPU only waits for them when it reads their results,
+    for example with ``cp.asnumpy``.
+    """
+    args = tuple(
+        np.int32(arg) if isinstance(arg, (int, np.integer)) else arg for arg in args
+    )
+    kernel((ceilDiv(size, THREADS),), (THREADS,), args)
+
+
+def ceilDiv(a, b):
+    """
+    Divide two integers and round the result up.
+
+    Parameters
+    ----------
+    a : int
+        Dividend.
+    b : int
+        Divisor.
+
+    Returns
+    -------
+    int
+        Smallest integer greater than or equal to :math:`a/b`.
+    """
+    return -(-a // b)

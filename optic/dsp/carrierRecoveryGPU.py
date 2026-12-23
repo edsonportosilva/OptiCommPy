@@ -7,12 +7,13 @@ Functions adapted to run with GPU (CuPy) processing (:mod:`optic.dsp.carrierReco
    :toctree: generated/
    :nosignatures:
 
-   bpsGPU  -- Blind phase search (BPS) carrier phase recovery algorithm.
-   ceilDiv -- Divide two integers and round the result up.
+   bpsGPU -- Blind phase search (BPS) carrier phase recovery algorithm.
 """
 
 import cupy as cp
 import numpy as np
+
+from optic.dsp.coreGPU import ceilDiv, launchKernel
 
 # Number of symbols processed at a time, which bounds the memory used in the GPU.
 BLOCK_SIZE = 2**16
@@ -21,55 +22,111 @@ BLOCK_SIZE = 2**16
 # symbols and then restarted, so that rounding errors do not accumulate.
 CHUNK = 32
 
-# Number of threads per block of the GPU kernels.
-THREADS = 128
-
+# The kernels below are written in CUDA C++. The comments at the beginning of
+# optic/dsp/coreGPU.py explain how to read them: threads, blocks, arrays and keywords.
+#
+# The kernels are executed in sequence for each block of symbols of one mode:
+#     minDistances : distances of the rotated symbols to the constellation.
+#     bestPhase    : sum of the distances over the window, and choice of the test phase.
 bpsKernels = cp.RawModule(
     code=r"""
 #define CHUNK %d
-#define MAX_FLOAT 3.4e38f
+#define MAX_FLOAT 3.4e38f  // about the largest number of type float
 
-// Squared distances to the closest constellation point, for each test phase.
-// If separable, the constellation is the grid {cRe} x {cIm} and the minimum is
-// calculated independently for the real and imaginary parts.
+// ---------------------------------------------------------------------------------------
+// minDistances: squared distance to the closest constellation point, for each test phase
+// ---------------------------------------------------------------------------------------
+//     dmin[b, n] = minimum of | x[n] * rot[b] - c |^2, over the points c of the constellation
+//
+// If the constellation is a grid, such as square QAM, its points are all combinations of
+// the values cRe and cIm. The real and imaginary parts of the closest point can then be
+// found independently (separable = 1). For 64-QAM, this takes 8 + 8 comparisons, instead of
+// the 64 needed to compare the symbol with all points.
+//
+// Work of each thread: one symbol rotated by one test phase.
+//
+// Inputs
+//   x         : symbols of one mode. The type float2 is a pair of numbers (x, y), which are
+//               the real and imaginary parts.
+//   rot       : rotations exp(j * phase) of the test phases.
+//   cRe, cIm  : if separable, values of the real and of the imaginary parts of the points.
+//               Otherwise, the point m of the constellation is cRe[m] + j * cIm[m].
+//   size      : number of threads with work to do (test phases x symbols).
+//   nSymb     : number of symbols.
+//   nRe, nIm  : number of elements of cRe and cIm.
+//   separable : 1 if the constellation is a grid, and 0 otherwise.
+// Output
+//   dmin      : squared distances, where those of the test phase b and symbol n are in the
+//               position b * nSymb + n.
 extern "C" __global__ void minDistances(
     const float2* x, const float2* rot, const float* cRe, const float* cIm,
     float* dmin, const int size, const int nSymb, const int nRe, const int nIm,
     const int separable)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= size) return;
+    const int thread = blockIdx.x * blockDim.x + threadIdx.x;
+    if (thread >= size) return;
 
-    const float2 s = x[i %% nSymb];       // symbols of one mode and test phase
-    const float2 r = rot[i / nSymb];
+    const float2 s = x[thread %% nSymb];    // symbol
+    const float2 r = rot[thread / nSymb];  // rotation of the test phase
 
+    // complex product s * r
     const float re = s.x * r.x - s.y * r.y;
     const float im = s.x * r.y + s.y * r.x;
 
     float d = MAX_FLOAT;
     if (separable) {
+        // closest values of the real part (d) and of the imaginary part (dIm)
         float dIm = MAX_FLOAT;
         for (int m = 0; m < nRe; m++) d = fminf(d, fabsf(re - cRe[m]));
         for (int m = 0; m < nIm; m++) dIm = fminf(dIm, fabsf(im - cIm[m]));
         d = d * d + dIm * dIm;
     } else {
+        // compare with all points of the constellation
         for (int m = 0; m < nRe; m++) {
             const float a = re - cRe[m];
             const float b = im - cIm[m];
             d = fminf(d, a * a + b * b);
         }
     }
-    dmin[i] = d;
+    dmin[thread] = d;
 }
 
-// Index of the test phase with the smallest sum of distances over the window.
+// ---------------------------------------------------------------------------------------
+// bestPhase: test phase with the smallest sum of distances over the averaging window
+// ---------------------------------------------------------------------------------------
+//     ind[n] = index b that minimizes  sum(n) = dmin[b, n] + ... + dmin[b, n + windowLen - 1]
+//
+// The windows of consecutive symbols are almost equal, hence each sum is obtained from the
+// previous one by adding the element that enters the window and subtracting the one that
+// leaves it. For windowLen = 3:
+//
+//     sum(0) = d[0] + d[1] + d[2]
+//     sum(1) =        d[1] + d[2] + d[3] = sum(0) + d[3] - d[0]
+//
+// The rounding errors of these updates accumulate along the symbols. To limit them, the sum
+// is calculated again from the beginning after CHUNK symbols.
+//
+// Work of each thread: CHUNK consecutive symbols, for all test phases.
+//
+// Inputs
+//   dmin      : squared distances calculated by minDistances.
+//   nOut      : number of symbols whose phase is estimated.
+//   nSymb     : number of symbols in dmin, nOut + windowLen - 1. The additional ones are
+//               needed to complete the windows, such that the window of the output n is
+//               centered at the symbol n + (windowLen - 1) / 2 of dmin.
+//   windowLen : length of the averaging window.
+//   B         : number of test phases.
+// Output
+//   ind       : index of the test phase selected for each symbol.
 extern "C" __global__ void bestPhase(
     const float* dmin, int* ind, const int nOut, const int nSymb,
     const int windowLen, const int B)
 {
+    // first symbol of this thread
     const int start = (blockIdx.x * blockDim.x + threadIdx.x) * CHUNK;
     if (start >= nOut) return;
 
+    // smallest sum found so far for each symbol, and the test phase that gives it
     const int len = min(CHUNK, nOut - start);
     float best[CHUNK];
     int indBest[CHUNK];
@@ -77,13 +134,17 @@ extern "C" __global__ void bestPhase(
     for (int k = 0; k < len; k++) { best[k] = MAX_FLOAT; indBest[k] = 0; }
 
     for (int b = 0; b < B; b++) {
+        // distances of the test phase b, from the first symbol of this thread
         const float* d = dmin + (size_t)b * nSymb + start;
 
+        // sum over the window of the first symbol
         float sum = 0;
         for (int n = 0; n < windowLen; n++) sum += d[n];
 
         for (int k = 0; k < len; k++) {
             if (sum < best[k]) { best[k] = sum; indBest[k] = b; }
+
+            // move the window to the next symbol
             if (k + 1 < len) sum += d[k + windowLen] - d[k];
         }
     }
@@ -92,25 +153,6 @@ extern "C" __global__ void bestPhase(
 """
     % CHUNK
 )
-
-
-def ceilDiv(a, b):
-    """
-    Divide two integers and round the result up.
-
-    Parameters
-    ----------
-    a : int
-        Dividend.
-    b : int
-        Divisor.
-
-    Returns
-    -------
-    int
-        Smallest integer greater than or equal to :math:`a/b`.
-    """
-    return -(-a // b)
 
 
 def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
@@ -196,33 +238,31 @@ def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
             nIn = nOut + 2 * N  # symbols within the windows of the block
             size = B * nIn
 
-            minDistances(
-                (ceilDiv(size, THREADS),),  # number of thread blocks
-                (THREADS,),
-                (
-                    x[mode, start : start + nIn],
-                    rotations,
-                    constReal,
-                    constImag,
-                    dmin,
-                    np.int32(size),
-                    np.int32(nIn),
-                    np.int32(len(constReal)),
-                    np.int32(len(constImag)),
-                    np.int32(separable),
-                ),
+            # one thread per test phase and symbol
+            launchKernel(
+                minDistances,
+                size,
+                x[mode, start : start + nIn],
+                rotations,
+                constReal,
+                constImag,
+                dmin,
+                size,
+                nIn,
+                len(constReal),
+                len(constImag),
+                separable,
             )
-            bestPhase(
-                (ceilDiv(nOut, CHUNK * THREADS),),
-                (THREADS,),
-                (
-                    dmin,
-                    indRot[mode, start : start + nOut],
-                    np.int32(nOut),
-                    np.int32(nIn),
-                    np.int32(windowLen),
-                    np.int32(B),
-                ),
+            # one thread per group of CHUNK symbols
+            launchKernel(
+                bestPhase,
+                ceilDiv(nOut, CHUNK),
+                dmin,
+                indRot[mode, start : start + nOut],
+                nOut,
+                nIn,
+                windowLen,
+                B,
             )
 
     return ϕ_test[cp.asnumpy(indRot).T]

@@ -26,7 +26,6 @@ Forward error correction (FEC) functions adapted to run with GPU (:mod:`optic.co
    packBits            -- Pack the rows of a binary matrix into 32-bit words.
    unpackBits          -- Unpack the rows of a binary matrix from 32-bit words.
    processBatches      -- Apply a GPU function to the columns of a matrix, in batches.
-   launchKernel        -- Run a GPU kernel with a given number of threads.
    getDecodingKernel   -- Compile a kernel of the belief propagation decoder.
 """
 
@@ -40,7 +39,7 @@ import numpy as np
 from scipy.sparse import csr_matrix, issparse
 
 from optic.comm.fec import hammingParityCheckMatrix, readAlist, triangP1P2
-from optic.dsp.carrierRecoveryGPU import ceilDiv
+from optic.dsp.coreGPU import THREADS, ceilDiv, halfPrecisionCode, launchKernel
 
 # Size of the batches of codewords decoded in parallel, in number of edges of the Tanner
 # graph times number of codewords. It bounds the memory used in the GPU.
@@ -56,81 +55,163 @@ BATCH_BITS = 2**28
 # Maximum number of threads per launch, which are indexed with 32-bit integers.
 MAX_THREADS = 2**31 - 1
 
-# Number of threads per block of the GPU kernels.
-THREADS = 128
-
 # Number of bits per word of the packed binary matrices.
 WORD = 32
 
 # Number of rows of parity bits calculated by each thread of the dense encoder.
 ROWS = 16
 
-# Options to compile the decoder for each precision: data type of the messages and LLRs in
-# memory (msg_t), data type of the calculations (real_t) and largest magnitude of the messages.
+# Options to compile the decoder for each precision, which define in the code of the kernels:
+#   msg_t   : data type of the messages and LLRs in memory.
+#   real_t  : data type of the calculations.
+#   MAX_MSG : value used as infinity in the search for the smallest messages (min-sum). In half
+#             precision it is limited, because the largest number that can be stored is 65504.
 PRECISION_OPTIONS = {
     "float16": ("-Dmsg_t=half_t", "-Dreal_t=float", "-DMAX_MSG=2000.0f"),
     "float32": ("-Dmsg_t=float", "-Dreal_t=float", "-DMAX_MSG=1e30f"),
     "float64": ("-Dmsg_t=double", "-Dreal_t=double", "-DMAX_MSG=1e30"),
 }
 
+# The kernels of this module are written in CUDA C++. The comments at the beginning of
+# optic/dsp/coreGPU.py explain how to read them: threads, blocks, arrays and keywords.
+#
+# Binary matrices
+#   The elements of the binary matrices are packed in words of 32 bits (see packBits). In
+#   GF(2), the sum is the XOR (^) and the product is the AND (&), which are applied to all
+#   bits of a word at once. Hence, one instruction performs 32 operations over GF(2).
+
+# Kernels used by the encoders: parityProduct and accumulateParity.
 encodingKernels = cp.RawModule(
     code=r"""
-// Product over GF(2) of the binary matrices P (nRows x k) and U (k x N), both packed
-// along k in nWords words. Each thread calculates ROWS bits of one codeword.
+// ---------------------------------------------------------------------------------------
+// parityProduct: product of two binary matrices, out = P U (mod 2)
+// ---------------------------------------------------------------------------------------
+// Each column of U is the sequence of k bits of one codeword, and each row of P defines
+// one parity bit, given by the inner product over GF(2)
+//
+//     out[row, codeword] = XOR over j of ( P[row, j] AND U[j, codeword] ).
+//
+// Example with k = 4 bits:   row of P      1 0 1 1
+//                            bits of U     1 1 0 1
+//                            AND           1 0 0 1  ->  two ones  ->  parity bit = 0
+//
+// The parity bit is 1 if the AND has an odd number of ones. For sequences with more than
+// 32 bits, there is one AND per word. It is not necessary to count the ones of each
+// of them: the XOR of two words has an odd number of ones only if exactly one of the
+// words has. Hence, the words are combined by XOR, and the ones are counted at the end.
+//
+// Work of each thread: ROWS consecutive parity bits (a group of rows) of one codeword.
+// The word read from U is used for all rows of the group, which saves memory accesses.
+//
+// Inputs
+//   P      : matrix P, with its rows packed in words. The word w of the row r of a group
+//            is P[(group * nWords + w) * ROWS + r], i.e. the ROWS values used together
+//            are neighbors in memory. Rows of zeros complete the last group.
+//   U      : U[w * N + codeword] has the bits 32*w to 32*w + 31 of a codeword.
+//   size   : number of threads with work to do (groups of rows x codewords).
+//   nRows  : number of rows of P, i.e. of parity bits per codeword.
+//   nWords : number of words per row of P, ceil(k / 32).
+//   N      : number of codewords.
+// Output
+//   out    : parity bits, not packed, of shape (nRows, N).
 extern "C" __global__ void parityProduct(
     const unsigned int* P, const unsigned int* U, unsigned char* out,
     const int size, const int nRows, const int nWords, const int N)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= size) return;
+    const int thread = blockIdx.x * blockDim.x + threadIdx.x;
+    if (thread >= size) return;
 
-    const int col = i % N;
-    const int row = (i / N) * ROWS;
+    const int codeword = thread % N;
+    const int firstRow = (thread / N) * ROWS;  // first row of the group
+
+    // acc[r] accumulates the XOR of the words obtained for the row firstRow + r
     unsigned int acc[ROWS];
-
     #pragma unroll
     for (int r = 0; r < ROWS; r++) acc[r] = 0;
 
-    // P is padded with zeros to a number of rows multiple of ROWS
     for (int w = 0; w < nWords; w++) {
-        const unsigned int u = U[(size_t)w * N + col];
-        const unsigned int* p = P + ((size_t)row * nWords + w * ROWS);
+        const unsigned int bits = U[(size_t)w * N + codeword];
+        const unsigned int* rowWords = P + ((size_t)firstRow * nWords + w * ROWS);
 
+        // 32 products (AND) and 32 sums (XOR) over GF(2) for each row
         #pragma unroll
-        for (int r = 0; r < ROWS; r++) acc[r] ^= p[r] & u;
+        for (int r = 0; r < ROWS; r++) acc[r] ^= rowWords[r] & bits;
     }
+
+    // __popc counts the ones of a word, and "& 1" tests if the result is odd. The rows of
+    // zeros that complete the last group are not written.
     #pragma unroll
     for (int r = 0; r < ROWS; r++)
-        if (row + r < nRows)
-            out[(size_t)(row + r) * N + col] = __popc(acc[r]) & 1;
+        if (firstRow + r < nRows)
+            out[(size_t)(firstRow + r) * N + codeword] = __popc(acc[r]) & 1;
 }
 
-// Parity bits of the DVB-S2 codes: p[i] = p[i-1] ^ (A u)[i]. Each block of threads
-// encodes the 32 codewords packed in one word, and each thread calculates a segment
-// of the parity bits.
+// ---------------------------------------------------------------------------------------
+// accumulateParity: parity bits of the DVB-S2 codes
+// ---------------------------------------------------------------------------------------
+// The parity bits are obtained from s = A u (mod 2) by the recursion
+//
+//     p[i] = p[i-1] ^ s[i],   with p[-1] = 0,
+//
+// i.e. p[i] is the XOR of all elements of s from s[0] to s[i]. It seems that p[i] can only
+// be calculated after p[i-1], but the work can be divided in two steps:
+//
+//   1. s is divided into segments, one per thread, and each thread runs the recursion in
+//      its segment as if it was the first one, i.e. starting from zero.
+//   2. What is missing in a segment is the XOR of all elements of s before it. This is the
+//      XOR of the last results (carry) of the previous segments, which is added to
+//      all parity bits of the segment.
+//
+// Example with 8 parity bits and 2 threads:
+//
+//                                      thread 0     thread 1
+//     s                                1 0 1 1      0 1 0 0
+//     step 1: XOR within the segment   1 1 0 1      0 1 1 1    carry of thread 0 = 1
+//     step 2: add previous carries     1 1 0 1      1 0 0 0    = p
+//
+// Work of each block: 32 codewords. Each word has the same bit of 32 codewords, one in
+// each position of the word. As the operator ^ acts on all of them separately,
+// the code below can be read as if there was only one codeword.
+//
+// Work of each thread: one segment with about m / THREADS parity bits.
+//
+// Inputs
+//   U        : U[block * k + j] has the bit j of the 32 input sequences of the block.
+//   rowStart : the ones of the row i of A are in the columns cols[rowStart[i]], ...,
+//              cols[rowStart[i + 1] - 1]. As A is sparse, only the ones are stored.
+//   cols     : columns of the ones of A, row by row.
+//   k        : number of bits of each input sequence.
+//   m        : number of parity bits of each codeword.
+// Output
+//   parity   : parity[block * m + i] has the parity bit i of the 32 codewords.
 extern "C" __global__ void accumulateParity(
     const unsigned int* U, const int* rowStart, const int* cols, unsigned int* parity,
     const int k, const int m)
 {
+    // last parity bits of each segment, which are read by the other threads of the block
     __shared__ unsigned int carry[THREADS];
 
+    // input and parity bits of the codewords of this block
     const unsigned int* u = U + (size_t)blockIdx.x * k;
     unsigned int* p = parity + (size_t)blockIdx.x * m;
 
-    const int len = (m + THREADS - 1) / THREADS;
+    // segment of this thread: parity bits from start to stop - 1
+    const int len = (m + THREADS - 1) / THREADS;  // ceil(m / THREADS)
     const int start = min((int)threadIdx.x * len, m);
     const int stop = min(start + len, m);
 
-    // accumulate the parities within the segment
+    // step 1: recursion within the segment, where the inner loop adds s[i]
     unsigned int acc = 0;
     for (int i = start; i < stop; i++) {
         for (int e = rowStart[i]; e < rowStart[i + 1]; e++) acc ^= u[cols[e]];
         p[i] = acc;
     }
     carry[threadIdx.x] = acc;
+
+    // the carries can only be read after all threads have written them
     __syncthreads();
 
-    // add the last parity of the previous segment
+    // step 2: add the carries of all previous segments
     acc = 0;
     for (int t = 0; t < threadIdx.x; t++) acc ^= carry[t];
     for (int i = start; i < stop; i++) p[i] ^= acc;
@@ -139,32 +220,74 @@ extern "C" __global__ void accumulateParity(
     options=(f"-DTHREADS={THREADS}", f"-DROWS={ROWS}"),
 )
 
+# Kernels used by gaussElim: findPivot, swapRows, eliminate and nextPivot.
 eliminationKernels = cp.RawModule(
     code=r"""
-// The matrix M has its columns packed in words. The state is kept in the GPU, so that
-// all steps are enqueued without waiting for the results of the previous ones:
-//   state[0] : number of pivots found so far, i.e. row of the next pivot
-//   state[1] : row with the next pivot (nRows, if the column has no pivot)
+// ---------------------------------------------------------------------------------------
+// Gaussian elimination over GF(2)
+// ---------------------------------------------------------------------------------------
+// The four kernels below are executed in sequence for each column of the matrix M:
+//
+//   findPivot : find the first row, among those without a pivot, with a 1 in the column.
+//   swapRows  : move this row to the position of the next pivot.
+//   eliminate : add (XOR) it to all other rows with a 1 in the column.
+//   nextPivot : go to the next pivot.
+//
+// Example for the first column (col = 0) of a matrix with 3 rows:
+//
+//        M      hasOne            swapRows          eliminate
+//      0 1 1      0                1 1 0              1 1 0
+//      1 1 0      1  <- pivot      0 1 1              0 1 1
+//      1 0 1      1                1 0 1              0 1 1  = 101 ^ 110
+//
+// Matrix: the columns are packed in words. The element (row, col) is the bit col % 32 of
+// the word M[row * nWords + col / 32].
+//
+// State: two integers in the memory of the GPU, which are the variables of the algorithm
+// that pass from one kernel to the next:
+//
+//   state[0] : number of pivots found so far, i.e. the row where the next one is placed.
+//   state[1] : row where the pivot of the current column was found. The value nRows,
+//              which is not a valid row, indicates that the column has no pivot.
+//
+// If these values were kept in Python, the CPU would have to wait for the GPU at each
+// column. With the state in the GPU, the CPU only sends the kernels to a queue, and the
+// GPU executes them in order. This is much faster, since there are thousands of columns.
 
-// Find the pivot of the column, and the rows with a 1 in that column.
+// findPivot: find the pivot of the column col.
+//
+// Work of each thread: one row of M.
+//
+// Outputs
+//   hasOne   : hasOne[row] = 1 if the row has a 1 in the column, and 0 otherwise.
+//   state[1] : first row with a 1 in the column, among the rows without a pivot.
 extern "C" __global__ void findPivot(
     const unsigned int* M, unsigned char* hasOne, int* state,
     const int nRows, const int nWords, const int col)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= nRows) return;
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= nRows) return;
 
-    hasOne[i] = (M[(size_t)i * nWords + col / 32] >> (col % 32)) & 1;
-    if (hasOne[i] && i >= state[0]) atomicMin(&state[1], i);
+    // move the bit of the column to the least significant position, and select it
+    hasOne[row] = (M[(size_t)row * nWords + col / 32] >> (col % 32)) & 1;
+
+    // Many threads may try to update state[1] at the same time. The atomic operation does
+    // one update after the other, such that the smallest row is kept at the end.
+    if (hasOne[row] && row >= state[0]) atomicMin(&state[1], row);
 }
 
-// Swap the row of the pivot with the row state[0], and copy it to pivotRow.
+// swapRows: swap the row of the pivot, state[1], with the row state[0].
+//
+// Work of each thread: one word of the two rows.
+//
+// Output
+//   pivotRow : copy of the row of the pivot, used by the kernel eliminate.
 extern "C" __global__ void swapRows(
     unsigned int* M, unsigned int* pivotRow, const int* state,
     const int nRows, const int nWords)
 {
     const int w = blockIdx.x * blockDim.x + threadIdx.x;
-    if (w >= nWords || state[1] == nRows) return;
+    if (w >= nWords || state[1] == nRows) return;  // nothing to do without a pivot
 
     unsigned int* target = M + ((size_t)state[0] * nWords + w);
     unsigned int* source = M + ((size_t)state[1] * nWords + w);
@@ -174,108 +297,201 @@ extern "C" __global__ void swapRows(
     *target = pivotRow[w];
 }
 
-// Add the row of the pivot to all other rows with a 1 in the column of the pivot. The
-// words before the one of the pivot are zero in pivotRow.
+// eliminate: add the row of the pivot to all other rows with a 1 in its column.
+//
+// Work of each thread: one word of one row. The words before firstWord = col / 32 are
+// skipped, because they are zero in the row of the pivot: the previous steps have already
+// eliminated the ones of the previous columns from the rows without a pivot.
+//
+// Input
+//   size : number of threads with work to do, nRows * (nWords - firstWord).
 extern "C" __global__ void eliminate(
     unsigned int* M, const unsigned int* pivotRow, const unsigned char* hasOne,
     const int* state, const int size, const int nRows, const int nWords,
     const int firstWord)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= size || state[1] == nRows) return;
+    const int thread = blockIdx.x * blockDim.x + threadIdx.x;
+    if (thread >= size || state[1] == nRows) return;
 
-    const int row = i / (nWords - firstWord);
-    const int w = firstWord + i % (nWords - firstWord);
+    const int row = thread / (nWords - firstWord);
+    const int w = firstWord + thread % (nWords - firstWord);
 
-    // the row that was swapped with the one of the pivot has a 0 in the column
+    // Two rows are not changed:
+    //   state[0] : it is now the row of the pivot.
+    //   state[1] : it received the row that was in state[0], which has a 0 in the column
+    //              (otherwise, it would be the pivot). The value of hasOne for this row
+    //              was calculated before the swap, and is not valid anymore.
     if (hasOne[row] && row != state[0] && row != state[1])
         M[(size_t)row * nWords + w] ^= pivotRow[w];
 }
 
-// Update the state for the next column.
+// nextPivot: update the state for the next column. It is executed by a single thread.
 extern "C" __global__ void nextPivot(int* state, const int nRows)
 {
-    if (state[1] < nRows) state[0]++;
-    state[1] = nRows;
+    if (state[1] < nRows) state[0]++;  // a pivot was found in this column
+    state[1] = nRows;                  // no pivot found yet in the next column
 }
 """,
 )
 
-# Half-precision floating-point type, converted from and to single precision by instructions
-# of the GPU. It is defined here because the header files with the equivalent types of CuPy
-# and CUDA depend on the version, and may not be available when the kernels are compiled.
-halfPrecisionCode = r"""
-struct half_t {
-    unsigned short bits;
+# =========================================================================================
+# Kernels used by beliefPropagation: checkUpdate and varUpdate
+# =========================================================================================
+#
+# Each iteration of the decoder runs checkUpdate, where the check nodes calculate their
+# messages, and then varUpdate, where the variable nodes add the messages received. The
+# notes of beliefPropagation present the equations.
+#
+# Data types
+#   msg_t  : type of the messages and LLRs in the memory of the GPU.
+#   real_t : type of the calculations.
+#   They are different only in half precision, where the values are stored with 16 bits to
+#   reduce the time spent with memory accesses, and the calculations use 32 bits. The types
+#   are chosen when the kernels are compiled, with PRECISION_OPTIONS. The 16-bit type half_t
+#   is defined in optic/dsp/coreGPU.py.
+#
+# Tanner graph (see tannerGraph)
+#   Each 1 of the parity-check matrix H is an edge, that connects a check node (row) and a
+#   variable node (column). The edges are numbered row by row. For example,
+#
+#           v0 v1 v2 v3
+#       H = [1  1  0  1]  check node 0: edges 0, 1, 2
+#           [0  1  1  1]  check node 1: edges 3, 4, 5
+#
+#       edgeVar  = [0, 1, 3, 1, 2, 3]     variable node of each edge
+#       varEdges = [0, 1, 3, 4, 2, 5]     edges of v0, then of v1, v2 and v3
+#       varStart = [0, 1, 3, 4, 6]        position in varEdges of the first edge of each v
+#
+#   For example, the edges of v1 are in the positions 1 and 2 of varEdges: edges 1 and 3.
+#
+# Arrays with one codeword per column, for B codewords
+#   llr[v * B + b]   LLR received from the channel, for the variable node v and codeword b.
+#   post[v * B + b]  a posteriori LLR, i.e. the current estimate given by the decoder.
+#   ctv[e * B + b]   message from the check node to the variable node (ctv) of the edge e.
+#   fail[b]          1 if the codeword b has at least one parity error, and 0 otherwise.
 
-    __device__ explicit half_t(float x) {
-        asm("cvt.rn.f16.f32 %0, %1;" : "=h"(bits) : "f"(x));
-    }
-    __device__ operator float() const {
-        float x;
-        asm("cvt.f32.f16 %0, %1;" : "=f"(x) : "h"(bits));
-        return x;
-    }
-};
-"""
-
-# The messages and LLRs are stored with the type msg_t, and calculated with the type real_t.
-# The codewords are contiguous in memory, i.e. the message of the edge e and codeword b
-# is ctv[e * B + b], so that neighboring threads access neighboring positions.
 checkUpdateCode = r"""
+// The number of edges of the check node, DEGREE, is known when the kernel is compiled. Thus,
+// its loops can be unrolled and the messages of the node kept in registers, which are the
+// fastest memory of the GPU. Nodes with too many edges do not fit in the registers.
 #if DEGREE <= 64
-#define UNROLL _Pragma("unroll")  // the messages of the check node fit in registers
+#define UNROLL _Pragma("unroll")
 #else
 #define UNROLL
 #endif
 
-// Update the messages of the check nodes with DEGREE edges, and flag the codewords
-// with parity errors in the hard decisions of the a posteriori LLRs.
+// ---------------------------------------------------------------------------------------
+// checkUpdate: calculate the messages sent by the check nodes with DEGREE edges
+// ---------------------------------------------------------------------------------------
+// A check node states that the sum (mod 2) of its bits is zero. Hence, each bit can be
+// estimated from the other bits of the node. The message sent to each variable node is
+// this estimate, calculated from the messages of all edges except its own. If x[e] is
+// the message received from the edge e, there are two rules to calculate the message:
+//
+//   Sum-product (SPA), exact rule:
+//       out[e] = 2 atanh( product of tanh(x[j] / 2), for all j != e )
+//
+//   Min-sum (MSA), approximation without tanh and atanh:
+//       out[e] = (product of the signs of x[j]) * (minimum of |x[j]|), for all j != e
+//
+// The kernel also does the parity check of the current hard decisions, since
+// it reads the a posteriori LLRs of all bits of the node.
+//
+// Work of each thread: one check node of one codeword.
+//
+// Inputs
+//   post      : a posteriori LLRs of the previous iteration.
+//   edgeVar   : variable node of each edge.
+//   size      : number of threads with work to do (check nodes x codewords).
+//   firstEdge : first edge of the group of check nodes with DEGREE edges.
+//   B         : number of codewords.
+// Input and output
+//   ctv       : messages of the check nodes. Those of the previous iteration are read and
+//               then replaced by the new ones. This is safe because each edge belongs to
+//               one check node only, and is therefore used by a single thread.
+// Output
+//   fail      : fail[b] = 1 if the parity check is not satisfied for the codeword b. It must
+//               be filled with zeros before the kernel is launched.
 extern "C" __global__ void checkUpdate(
     const msg_t* post, const int* edgeVar, msg_t* ctv, int* fail,
     const unsigned int size, const int firstEdge, const int B)
 {
-    const unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= size) return;
+    const unsigned int thread = blockIdx.x * blockDim.x + threadIdx.x;
+    if (thread >= size) return;
 
-    const int b = i % B;  // codeword
-    const int edge = firstEdge + (i / B) * DEGREE;  // first edge of the check node
+    const int b = thread % B;  // codeword
+    const int edge = firstEdge + (thread / B) * DEGREE;  // first edge of the check node
+
+    // messages of this node and codeword: the one of its e-th edge is out[e * B]
     msg_t* out = ctv + ((size_t)edge * B + b);
 
+    // ----- Step 1: messages received from the variable nodes, and parity check -----
+    //
+    // The a posteriori LLR is the sum of the LLR of the channel and all messages received
+    // by the variable node. The message that it sends to this check node must not include
+    // what came from this check node, which is therefore subtracted from the sum.
     real_t msg[DEGREE];
     int parity = 0;
 
-    // variable-to-check messages
     UNROLL
     for (int e = 0; e < DEGREE; e++) {
         const real_t llr = (real_t)post[(size_t)edgeVar[edge + e] * B + b];
-        parity ^= (llr < 0);
+        parity ^= (llr < 0);  // the hard decision is 1 if the LLR is negative
         msg[e] = llr - (real_t)out[(size_t)e * B];
     }
+
+    // Threads of different check nodes may write to the same position. The result does not
+    // depend on the order, because all of them write the same value.
     if (parity) fail[b] = 1;
 
 #ifdef SPA
-    // products of the messages before (prefix) and after (suffix) each edge
+    // ----- Step 2 (sum-product): product of all messages except the one of each edge -----
+    //
+    // Dividing the product of all messages by the one of the edge fails if it is zero, and
+    // calculating each product separately takes about DEGREE^2 operations. Instead, each
+    // product is divided into the factors before (prefix) and after (suffix) the edge,
+    // which are accumulated along the edges. With 4 edges and t[e] = tanh(x[e] / 2):
+    //
+    //     edge      prefix             suffix
+    //      0        1                  t[1] t[2] t[3]
+    //      1        t[0]               t[2] t[3]
+    //      2        t[0] t[1]          t[3]
+    //      3        t[0] t[1] t[2]     1
     real_t prefix[DEGREE];
     real_t prod = 1;
+
+    // forward: replace the messages by t[e], and store the product of the previous ones
     UNROLL
     for (int e = 0; e < DEGREE; e++) {
         msg[e] = tanh(msg[e] / 2);
         prefix[e] = prod;
         prod *= msg[e];
     }
+
+    // backward: accumulate the suffix, and calculate the message of each edge
     real_t suffix = 1;
     UNROLL
     for (int e = DEGREE - 1; e >= 0; e--) {
         prod = prefix[e] * suffix;
+
+        // atanh(1) is infinite, hence the product is limited, and |out| < 14.6
         prod = min((real_t)0.999999, max((real_t)-0.999999, prod));
         out[(size_t)e * B] = (msg_t)(2 * atanh(prod));
         suffix *= msg[e];
     }
 #else
-    // two smallest magnitudes and product of the signs
-    real_t min1 = MAX_MSG, min2 = MAX_MSG;
-    int indMin = -1, negative = 0;
+    // ----- Step 2 (min-sum): smallest magnitude and sign, without the ones of each edge -----
+    //
+    // The two smallest magnitudes, min1 and min2, are enough for all edges: the minimum
+    // without the edge e is min1, unless min1 comes from the edge e itself. In this
+    // case, it is min2. For example, with the magnitudes 5, 2, 7, 3 (min1 = 2, min2 = 3),
+    // the magnitudes of the messages are 2, 3, 2, 2.
+    //
+    // The sign is obtained in a similar way: "negative" is 1 if the number of negative
+    // messages is odd, i.e. if the product of all signs is negative.
+    real_t min1 = MAX_MSG, min2 = MAX_MSG;  // MAX_MSG has the role of infinity
+    int indMin = -1, negative = 0;          // indMin: edge with the smallest magnitude
+
     UNROLL
     for (int e = 0; e < DEGREE; e++) {
         const real_t mag = fabs(msg[e]);
@@ -283,9 +499,12 @@ extern "C" __global__ void checkUpdate(
         if (mag < min1) { min2 = min1; min1 = mag; indMin = e; }
         else if (mag < min2) min2 = mag;
     }
+
     UNROLL
     for (int e = 0; e < DEGREE; e++) {
         const real_t mag = (e == indMin) ? min2 : min1;
+
+        // the second XOR removes the sign of the edge e from the product of all signs
         out[(size_t)e * B] = (msg_t)((negative ^ (msg[e] < 0)) ? -mag : mag);
     }
 #endif
@@ -293,47 +512,49 @@ extern "C" __global__ void checkUpdate(
 """
 
 varUpdateCode = r"""
-// Update the a posteriori LLRs of the codewords that are still being decoded.
+// ---------------------------------------------------------------------------------------
+// varUpdate: calculate the a posteriori LLRs of the variable nodes
+// ---------------------------------------------------------------------------------------
+// The LLR received from the channel and the messages of the check nodes are treated as
+// independent observations of the same bit, hence their LLRs are added:
+//
+//     post[v] = llr[v] + sum of ctv[e], for all edges e of the variable node v
+//
+// Work of each thread: one variable node of one codeword.
+//
+// The codewords without parity errors (fail[b] = 0) are not changed. They are already
+// decoded, and keep the LLRs of the iteration in which this happened.
+//
+// Inputs
+//   llr      : LLRs received from the channel.
+//   ctv      : messages calculated by checkUpdate.
+//   varStart : the edges of the variable node v are varEdges[varStart[v]], ...,
+//              varEdges[varStart[v + 1] - 1].
+//   varEdges : edges sorted by variable node.
+//   fail     : flags calculated by checkUpdate.
+//   size     : number of threads with work to do (variable nodes x codewords).
+//   B        : number of codewords.
+// Output
+//   post     : a posteriori LLRs.
 extern "C" __global__ void varUpdate(
     const msg_t* llr, const msg_t* ctv, const int* varStart, const int* varEdges,
     const int* fail, msg_t* post, const unsigned int size, const int B)
 {
-    const unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= size) return;
+    const unsigned int thread = blockIdx.x * blockDim.x + threadIdx.x;
+    if (thread >= size) return;
 
-    const int b = i % B;  // codeword
-    const int v = i / B;  // variable node
+    const int b = thread % B;  // codeword
+    const int v = thread / B;  // variable node
     if (!fail[b]) return;
 
-    real_t sum = (real_t)llr[i];
+    // llr and post have one element per thread, in the position v * B + b = thread
+    real_t sum = (real_t)llr[thread];
     for (int e = varStart[v]; e < varStart[v + 1]; e++)
         sum += (real_t)ctv[(size_t)varEdges[e] * B + b];
 
-    post[i] = (msg_t)sum;
+    post[thread] = (msg_t)sum;
 }
 """
-
-
-def launchKernel(kernel, size, *args):
-    """
-    Run a GPU kernel with a given number of threads.
-
-    Parameters
-    ----------
-    kernel : cp.Function
-        Kernel to be executed.
-    size : int
-        Number of threads, rounded up to a multiple of the number of threads per block.
-    args : cp.array, int
-        Arguments of the kernel. Integers are passed as 32-bit integers.
-
-    Returns
-    -------
-    None
-        The arrays given as arguments are modified by the kernel.
-    """
-    args = tuple(np.int32(arg) if isinstance(arg, int) else arg for arg in args)
-    kernel((ceilDiv(size, THREADS),), (THREADS,), args)
 
 
 @lru_cache(maxsize=None)
