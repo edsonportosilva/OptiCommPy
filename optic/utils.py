@@ -323,7 +323,7 @@ def bitarray2dec(xBits):
     return number
 
 
-@njit
+@njit(cache=True)
 def dotNumba(a, b):
     r"""
     Calculate the dot product of two 1D arrays in a Numba-compatible way.

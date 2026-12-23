@@ -255,7 +255,7 @@ def coreAdaptEqBlockTD(
     return sigOut, H, H_, errSq, Hiter
 
 
-@njit(fastmath=True)
+@njit(fastmath=True, cache=True)
 def nlmsUpBlock(sigInBlock, symbRefBlock, outEqBlock, mu, H, H_, nModes, runWL, prec):
     r"""
     Update the coefficients with the normalized least mean squares (NLMS) algorithm.
@@ -339,7 +339,7 @@ def nlmsUpBlock(sigInBlock, symbRefBlock, outEqBlock, mu, H, H_, nModes, runWL, 
     return H, H_, (np.abs(err) ** 2).T
 
 
-@njit(fastmath=True)
+@njit(fastmath=True, cache=True)
 def ddlmsUpBlock(sigInBlock, constSymb, outEqBlock, mu, H, H_, nModes, runWL, prec):
     r"""
     Update the coefficients with the decision-directed least mean squares (DD-LMS) algorithm.
@@ -419,7 +419,7 @@ def ddlmsUpBlock(sigInBlock, constSymb, outEqBlock, mu, H, H_, nModes, runWL, pr
     return H, H_, (np.abs(err) ** 2).T
 
 
-@njit(fastmath=True)
+@njit(fastmath=True, cache=True)
 def cmaUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
     r"""
     Update the coefficients with the constant modulus algorithm (CMA).
@@ -501,7 +501,7 @@ def cmaUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
     return H, H_, (np.abs(err) ** 2).T
 
 
-@njit(fastmath=True)
+@njit(fastmath=True, cache=True)
 def rdeUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
     r"""
     Update the coefficients with the radius-directed equalization (RDE) algorithm.
@@ -586,7 +586,7 @@ def rdeUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
     return H, H_, (np.abs(err) ** 2).T
 
 
-@njit(fastmath=True)
+@njit(fastmath=True, cache=True)
 def dardeUpBlock(sigInBlock, refBlock, outEqBlock, mu, H, H_, nModes, runWL, prec):
     r"""
     Update the coefficients with the data-aided radius-directed equalization (DA-RDE) algorithm.
@@ -661,7 +661,7 @@ def dardeUpBlock(sigInBlock, refBlock, outEqBlock, mu, H, H_, nModes, runWL, pre
     return H, H_, (np.abs(err) ** 2).T
 
 
-@njit(fastmath=True)
+@njit(fastmath=True, cache=True)
 def rlsUpBlock(sigInBlock, symbRefBlock, outEqBlock, λ, H, Sd, nModes, prec):
     r"""
     Update the coefficients with the recursive least squares (RLS) algorithm.
@@ -757,7 +757,7 @@ def rlsUpBlock(sigInBlock, symbRefBlock, outEqBlock, λ, H, Sd, nModes, prec):
     return H, Sd, (np.abs(err) ** 2).T
 
 
-@njit(fastmath=True)
+@njit(fastmath=True, cache=True)
 def ddrlsUpBlock(sigInBlock, constSymb, outEqBlock, λ, H, Sd, nModes, prec):
     r"""
     Update the coefficients with the decision-directed recursive least squares (DD-RLS) algorithm.
@@ -856,7 +856,7 @@ def ddrlsUpBlock(sigInBlock, constSymb, outEqBlock, λ, H, Sd, nModes, prec):
     return H, Sd, (np.abs(err) ** 2).T
 
 
-@njit(fastmath=True)
+@njit(fastmath=True, cache=True)
 def realValuedDFECore(
     sigIn,
     symbRef,
@@ -1004,7 +1004,7 @@ def realValuedDFECore(
     return sigOut, f, b, mse
 
 
-@njit(fastmath=True)
+@njit(fastmath=True, cache=True)
 def complexValuedDFECore(
     sigIn,
     symbRef,
@@ -1152,7 +1152,7 @@ def complexValuedDFECore(
     return sigOut, f, b, mse
 
 
-@njit(fastmath=True)
+@njit(fastmath=True, cache=True)
 def realValuedFFECore(
     sigIn,
     symbRef,
@@ -1280,7 +1280,7 @@ def realValuedFFECore(
     return sigOut, f, mse
 
 
-@njit(fastmath=True)
+@njit(fastmath=True, cache=True)
 def complexValuedFFECore(
     sigIn,
     symbRef,
@@ -1408,7 +1408,7 @@ def complexValuedFFECore(
     return sigOut, f, mse
 
 
-@njit(fastmath=True)
+@njit(fastmath=True, cache=True)
 def volterraCore(
     sigIn,
     symbRef,

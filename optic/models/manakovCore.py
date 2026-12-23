@@ -412,7 +412,7 @@ def nlinPhaseRot(Ex, Ey, Pch, γ):
 
 
 # compiled version for NumPy arrays
-nlinPhaseRotCPU = njit(nlinPhaseRot)
+nlinPhaseRotCPU = njit(cache=True)(nlinPhaseRot)
 
 
 def convergenceCondition(Ex_fd, Ey_fd, Ex_conv, Ey_conv, xp=np):

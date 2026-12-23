@@ -270,7 +270,7 @@ def calcRamanPumpPower(gain, paramRaman, maxPump=30):
     return pumpPower
 
 
-@njit
+@njit(cache=True)
 def calcStepAttenuation(zNext, zCurrent, zValues, Pz_dBm):
     r"""
     Calculate the net attenuation between two points of the fiber.
@@ -309,7 +309,7 @@ def calcStepAttenuation(zNext, zCurrent, zValues, Pz_dBm):
     return -(pNext - pCurrent) / (zNext - zCurrent)
 
 
-@njit
+@njit(cache=True)
 def calcStepNoise(zNext, zCurrent, zValues, Nase, alphaStep):
     r"""
     Calculate the noise power to be added between two points of the fiber.

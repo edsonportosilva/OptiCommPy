@@ -72,7 +72,7 @@ def bitSource(param):
     return bits
 
 
-@njit
+@njit(cache=True)
 def prbsGenerator(order=23, length=None, seed=1):
     r"""
     Generate a Pseudo-Random Binary Sequence (PRBS) of the given order.

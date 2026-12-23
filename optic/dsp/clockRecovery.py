@@ -21,7 +21,7 @@ from numba import njit
 from scipy.signal import find_peaks
 
 
-@njit
+@njit(cache=True)
 def gardnerTED(x):
     r"""
     Calculate the timing error using the Gardner timing error detector.
@@ -58,7 +58,7 @@ def gardnerTED(x):
     return np.real(np.conj(x[1]) * (x[2] - x[0]))
 
 
-@njit
+@njit(cache=True)
 def gardnerTEDnyquist(x):
     r"""
     Calculate the timing error using a modified Gardner detector for Nyquist pulses.
@@ -92,7 +92,7 @@ def gardnerTEDnyquist(x):
     return np.abs(x[1]) ** 2 * (np.abs(x[0]) ** 2 - np.abs(x[2]) ** 2)
 
 
-@njit
+@njit(cache=True)
 def interpolator(x, t):
     r"""
     Perform cubic interpolation using the Farrow structure.

@@ -50,7 +50,7 @@ from scipy.optimize import linear_sum_assignment
 from optic.utils import parameters
 
 
-@njit
+@njit(cache=True)
 def sigPow(x):
     r"""
     Calculate the average power of x per mode.
@@ -162,7 +162,7 @@ def firFilter(h, x):
     return y
 
 
-@njit
+@njit(cache=True)
 def rrcFilterTaps(t, alpha, Ts):
     r"""
     Generate Root-Raised Cosine (RRC) filter coefficients.
@@ -236,7 +236,7 @@ def rrcFilterTaps(t, alpha, Ts):
     return coeffs
 
 
-@njit
+@njit(cache=True)
 def rcFilterTaps(t, alpha, Ts):
     r"""
     Generate Raised Cosine (RC) filter coefficients.
@@ -375,7 +375,7 @@ def pulseShape(param):
     return pulse
 
 
-@njit(parallel=True)
+@njit(parallel=True, cache=True)
 def clockSamplingInterp(x, inFs, outFs, jitter=0):
     r"""
     Interpolate signal to a given sampling rate.
@@ -435,7 +435,7 @@ def clockSamplingInterp(x, inFs, outFs, jitter=0):
     return y
 
 
-@njit(parallel=True)
+@njit(parallel=True, cache=True)
 def quantizer(x, nBits=16, maxV=1, minV=-1):
     r"""
     Quantize the input signal using a uniform quantizer with the specified precision.
@@ -1114,7 +1114,7 @@ def finddelay(x, y):
     return delay
 
 
-@njit
+@njit(cache=True)
 def pnorm(x):
     r"""
     Normalize the average power of each component of x.
@@ -1143,7 +1143,7 @@ def pnorm(x):
     return x / np.sqrt(np.mean(x * np.conj(x)).real)
 
 
-@njit
+@njit(cache=True)
 def anorm(x):
     r"""
     Normalize the amplitude of each component of x.
@@ -1170,7 +1170,7 @@ def anorm(x):
     return x / np.max(np.abs(x))
 
 
-@njit
+@njit(cache=True)
 def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
     r"""
     Generate complex circular Gaussian noise.
@@ -1212,7 +1212,7 @@ def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
     )
 
 
-@njit
+@njit(cache=True)
 def gaussianNoise(shapeOut, σ2=1.0, seed=None):
     r"""
     Generate Gaussian noise.
@@ -1245,7 +1245,7 @@ def gaussianNoise(shapeOut, σ2=1.0, seed=None):
     return np.random.normal(0, np.sqrt(σ2), shapeOut)
 
 
-@njit
+@njit(cache=True)
 def phaseNoise(lw, Nsamples, Ts, seed=None):
     r"""
     Generate realization of a random-walk phase-noise process.
@@ -1649,7 +1649,7 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False):
         return y[D : D + sigLen].real
 
 
-@njit
+@njit(cache=True)
 def freqShift(x, deltaF, Fs):
     r"""
     Frequency shift of a signal.
@@ -1686,7 +1686,7 @@ def freqShift(x, deltaF, Fs):
     return y
 
 
-@njit
+@njit(cache=True)
 def calcMZM(sigIn, Vpi, u, Vb, ER):
     r"""
     Fast function to calculate the Mach-Zehnder modulator (MZM) model.
@@ -1757,7 +1757,7 @@ def calcMZM(sigIn, Vpi, u, Vb, ER):
     return sigIn * (cI * np.cos(θ) + 1j * cQ * np.sin(θ))
 
 
-@njit
+@njit(cache=True)
 def calcPM(sigIn, Vpi, u):
     r"""
     Fast function to calculate the phase modulator (PM) model.
