@@ -95,13 +95,14 @@ def calcPertCoeffMatrix(param):
     With ``param.powerWeighted = True``, neither approximation is used. All the coefficients
     are calculated by numerical integration of the exact expression for Gaussian pulses,
     Eq. (6) of [1], weighted by the power profile :math:`e^{-\alpha(z - z_s)}` of each span,
-    where :math:`z_s` is the beginning of the span:
 
     .. math::
-        C[m,n] = j\frac{8}{9}\gamma\int_0^{L_t}\frac{e^{-\alpha(z - z_s)}}{\sqrt{1 + 2jq + 3q^2}}
+        C[m,n] = j\frac{8}{9}\gamma\int_0^{L_t}\frac{e^{-\alpha(z - z_s)}}{\sqrt{d}}
         \exp\left\{-\frac{T^2}{\tau^2}\left[\frac{3mn}{1 + 3jq}
-        + \frac{(m-n)^2}{1 + 2jq + 3q^2}\right]\right\}dz, \qquad
-        q = \frac{\beta_2z}{\tau^2}. \tag{5}
+        + \frac{(m-n)^2}{d}\right]\right\}dz, \tag{5}
+
+    where :math:`z_s` is the beginning of the span, :math:`q = \beta_2z/\tau^2` is the
+    normalized accumulated dispersion and :math:`d = 1 + 2jq + 3q^2`.
 
     The IFWM, IXPM and ISPM coefficients are the values of Eq. (5) for :math:`mn \neq 0`, for
     :math:`mn = 0` (except :math:`m = n = 0`) and for :math:`m = n = 0`, respectively. This
@@ -367,8 +368,9 @@ def _gaussianPulseKernel(m, n, q, weights, widthRatio, minExponent=-40.0):
 
     .. math::
         \sum_k\frac{w_k}{\sqrt{d_k}}\exp\left\{-\frac{T^2}{\tau^2}\left[
-        \frac{3mn}{1 + 3jq_k} + \frac{(m-n)^2}{d_k}\right]\right\}, \qquad
-        d_k = 1 + 2jq_k + 3q_k^2.
+        \frac{3mn}{1 + 3jq_k} + \frac{(m-n)^2}{d_k}\right]\right\},
+
+    where :math:`d_k = 1 + 2jq_k + 3q_k^2`.
 
     At the transmitter (:math:`q = 0`), the integrand is
     :math:`\exp[-(m^2 + mn + n^2)T^2/\tau^2]`: only close pulses overlap. As the pulses
