@@ -142,8 +142,7 @@ def calcPertCoeffMatrix(param):
 
     # Calculate C_ispm
     constantIntegral = pulseWidth**4 / (3 * beta2**2)
-    fun1 = lambda z, c: 1.0 / np.sqrt(c + z**2)
-    C_ispm, _ = quad(lambda z: fun1(z, constantIntegral), 0, length)
+    C_ispm, _ = quad(_ispmIntegrand, 0, length, args=(constantIntegral,))
 
     # Calculate C_ifwm
     if powerWeighted:
@@ -240,6 +239,25 @@ def calcPertCoeffMatrix(param):
     return C, C_ifwm, C_ixpm, C_ispm
 
 
+def _ispmIntegrand(z, a):
+    r"""
+    Integrand of the coefficient of intrachannel self-phase modulation (ISPM).
+
+    Parameters
+    ----------
+    z : float
+        Position along the link [km].
+    a : float
+        Constant given by the pulse width and by the dispersion of the fiber [km²].
+
+    Returns
+    -------
+    float
+        Value of :math:`1/\sqrt{a + z^2}`.
+    """
+    return 1.0 / np.sqrt(a + z**2)
+
+
 def _pairTerms(Cf, ii, jj, L):
     r"""
     Split the FWM coefficients at the positions (ii, jj) into symmetric and ordered terms.
@@ -280,13 +298,32 @@ def _pairTerms(Cf, ii, jj, L):
     iGrid, jGrid = np.indices((n_, n_))
     canonical = paired & (iGrid + jGrid <= 2 * L)  # m <= n
 
-    def terms(mask, weight=None):
-        i, j = np.nonzero(mask)
-        coef = W[i, j] if weight is None else W[i, j] * weight[i, j]
-        return j - L, L - i, coef
-
     weight = np.where(iGrid + jGrid == 2 * L, 0.5, 1.0)  # diagonal: m == n
-    return terms(canonical, weight), terms(ordered)
+
+    return _selectTerms(W * weight, canonical, L), _selectTerms(W, ordered, L)
+
+
+def _selectTerms(W, mask, L):
+    """
+    List the terms of the perturbation model at the selected positions of the matrix.
+
+    Parameters
+    ----------
+    W : np.array of shape (2L+1, 2L+1)
+        Matrix of coefficients.
+    mask : np.array of bool, of shape (2L+1, 2L+1)
+        Positions of the terms.
+    L : int
+        Memory of the model.
+
+    Returns
+    -------
+    tuple of np.array
+        Indexes m and n and coefficient of each term (see :func:`_pairTerms`).
+    """
+    i, j = np.nonzero(mask)
+
+    return j - L, L - i, W[i, j]
 
 
 @njit(parallel=True, fastmath=True, cache=True)
