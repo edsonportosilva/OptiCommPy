@@ -7,9 +7,9 @@ implementation of its equations, which is slow and used here as the reference.
 
 """
 
-import mpmath
 import numpy as np
 import pytest
+from scipy.constants import c as c_light
 
 from optic.models import perturbation as pert
 from optic.utils import parameters
@@ -252,59 +252,100 @@ class TestCoefficientPairing:
         assert relError(out[:4], referencePerturbation(*coefficients, x, y, ind)) < 1e-12
 
 
-def weightedIntegralGamma(mn, phaseCoeff, alpha, lspan, nSpans, N):
-    """Integral of the power-weighted IFWM coefficients with incomplete gamma functions [1].
+def propagatedPulsesCoefficients(L, tau, beta2, alpha, lspan, nSpans):
+    """
+    Power-weighted integrals obtained from the propagation of the pulses, without Eq. (6) of [1].
 
-    The terms of the sums almost cancel each other, hence they need a high precision.
+    At each position of the link, the Gaussian pulses are dispersed in the frequency domain, the
+    product u(t - mT)*u(t - nT)*u(t - (m+n)T)^* is calculated, its dispersion is compensated, and
+    the result is sampled at t = 0. Time in units of the symbol period.
 
     [1] Z. Tao, et al., J. Lightw. Technol., vol. 33, no. 10, pp. 2111-2119, 2015.
     """
-    with mpmath.workdps(60):
-        A = mpmath.mpf(mn) * phaseCoeff
-        total = 0
-        for span in range(nSpans):
-            zStart, zEnd = mpmath.mpf(span * lspan), mpmath.mpf((span + 1) * lspan)
-            B = (zStart - N / mpmath.mpf(alpha)) / A
-            spanSum = 0
-            for k in range(1, N + 1):
-                start = mpmath.gammainc(1 - k, 1j * (1 / B - A / zStart)) if span else 0
-                end = mpmath.gammainc(1 - k, 1j * (1 / B - A / zEnd))
-                spanSum += (
-                    (-1) ** (k + N) * mpmath.binomial(N - 1, k - 1) * (1j / B) ** k * (start - end)
-                )
-            total += mpmath.exp(1j / B) / B ** (N - 1) * spanSum
+    t = (np.arange(4096) - 2048) / 32
+    omega = 2 * np.pi * np.fft.fftfreq(t.size, 1 / 32)
+    pulses = {k: np.fft.fft(np.exp(-((t - k) ** 2) / (2 * tau**2))) for k in range(-2 * L, 2 * L + 1)}
+    nodes, weights = np.polynomial.legendre.leggauss(60)
+    offsets = range(-L, L + 1)
 
-        return complex((N / mpmath.mpf(alpha)) ** N * A**-N * total / 1j)
+    integral = np.zeros((2 * L + 1, 2 * L + 1), dtype=complex)
+    for span in range(nSpans):
+        for node, weight in zip(nodes, weights):
+            zLocal = lspan * (node + 1) / 2
+            dispersion = np.exp(0.5j * beta2 * (span * lspan + zLocal) * omega**2)
+            u = {k: np.fft.ifft(pulse * dispersion) for k, pulse in pulses.items()}
+            for m in offsets:
+                for n in offsets:
+                    product = np.fft.fft(u[m] * u[n] * u[m + n].conj())
+                    sample = np.fft.ifft(product * dispersion.conj())[2048]
+                    integral[L - n, m + L] += weight * lspan / 2 * np.exp(-alpha * zLocal) * sample
+
+    return integral
 
 
 class TestPowerWeightedCoefficients:
-    @pytest.mark.parametrize("lspan, nSpans, N", [(80, 1, 4), (50, 6, 10)])
-    def test_integral_matches_the_expression_with_gamma_functions(self, lspan, nSpans, N):
-        mn = np.array([[1, -1, 7], [0, -40, 22801]])
-        phaseCoeff, alpha = -45.0, 0.046
-        out = pert._powerWeightedIFWM(mn, phaseCoeff, alpha, lspan, nSpans, N)
+    @pytest.mark.parametrize("tau, D", [(0.5, 17), (0.25, 17), (0.5, -8)])
+    def test_matches_the_propagation_of_the_pulses(self, tau, D):
+        L, Rs, lspan, nSpans, gamma = 2, 32e9, 30, 2, 1.3
+        param = makeParam(
+            powerWeighted=True, matrixOrder=L, pulseWidth=tau, D=D, Rs=Rs,
+            lspan=lspan, length=nSpans * lspan, gamma=gamma, alpha=0.2, Fc=193.1e12,
+        )  # fmt: skip
+        C, _, _, _ = pert.calcPertCoeffMatrix(param)
 
-        for value, product in zip(out.flat, mn.flat):
-            ref = weightedIntegralGamma(int(product), phaseCoeff, alpha, lspan, nSpans, N) if product else 0
-            assert abs(value - ref) <= 1e-8 * abs(ref)
+        # D [ps/nm/km] = 1e-6 s/m^2, beta2 in T^2/km
+        beta2 = -D * 1e-6 * (c_light / 193.1e12) ** 2 / (2 * np.pi * c_light) * 1e3 * Rs**2
+        integral = propagatedPulsesCoefficients(L, tau, beta2, 0.2 / (10 * np.log10(np.e)), lspan, nSpans)
+        ref = 1j * 8 / 9 * gamma * integral
 
-    def test_lossless_fiber_gives_the_standard_coefficients(self):
-        standard = pert.calcPertCoeffMatrix(makeParam(alpha=1e-9))
-        weighted = pert.calcPertCoeffMatrix(makeParam(alpha=1e-9, powerWeighted=True))
+        np.testing.assert_allclose(C, ref, atol=1e-6 * np.abs(ref).max())
 
-        for ref, out in zip(standard, weighted):
-            np.testing.assert_allclose(out, ref, rtol=1e-6)
+    def test_tends_to_the_standard_coefficients_without_loss_and_with_large_dispersion(self):
+        # the symbols interact mostly where the pulses are already strongly dispersed
+        kwargs = dict(alpha=1e-9, D=100, pulseWidth=0.1, length=1000, matrixOrder=3)
+        _, ifwm, ixpm, ispm = pert.calcPertCoeffMatrix(makeParam(**kwargs))
+        _, ifwmW, ixpmW, ispmW = pert.calcPertCoeffMatrix(makeParam(powerWeighted=True, **kwargs))
 
-    def test_only_the_ifwm_coefficients_depend_on_the_power_profile(self):
-        _, ifwm, ixpm, ispm = pert.calcPertCoeffMatrix(makeParam())
-        C, ifwmW, ixpmW, ispmW = pert.calcPertCoeffMatrix(makeParam(powerWeighted=True))
+        np.testing.assert_allclose(ifwmW, ifwm, atol=0.02 * np.abs(ifwm).max())
+        np.testing.assert_allclose(ixpmW.imag, ixpm.imag, atol=0.02 * np.abs(ixpm).max())
+        assert ispmW.imag == pytest.approx(ispm.imag, rel=0.05)
 
-        assert np.all(np.isfinite(C))
-        assert not np.allclose(ifwmW, ifwm, rtol=1e-2)
-        np.testing.assert_array_equal(ifwmW == 0, ifwm == 0)
-        np.testing.assert_array_equal(ifwmW, ifwmW[::-1, ::-1].T)  # C[m, n] = C[n, m]
-        np.testing.assert_array_equal(ixpmW, ixpm)
-        assert ispmW == ispm
+    def test_structure_of_the_matrices(self):
+        L = 6
+        C, ifwm, ixpm, ispm = pert.calcPertCoeffMatrix(makeParam(powerWeighted=True, matrixOrder=L))
+        _, ifwmStd, ixpmStd, _ = pert.calcPertCoeffMatrix(makeParam(matrixOrder=L))
+
+        np.testing.assert_array_equal(ifwm != 0, ifwmStd != 0)
+        np.testing.assert_array_equal(ixpm != 0, ixpmStd != 0)
+        np.testing.assert_array_equal(C, C[::-1, ::-1].T)  # C[m, n] = C[n, m]
+        np.testing.assert_array_equal(C, C[::-1, ::-1])  # C[m, n] = C[-m, -n]
+        assert C[L, L] == ispm
+
+    @pytest.mark.parametrize("Rs, pulseWidth, length", [(32e9, 0.5, 800), (100e9, 0.2, 130)])
+    def test_integration_converged(self, Rs, pulseWidth, length):
+        # length = 130 km: the last span is shorter than the other ones
+        T, lspan, L, alpha, beta2 = 1 / Rs, 50, 20, 0.046, -21.7e-24
+        tau = pulseWidth * T
+        args = (length, lspan, alpha, tau**2 / abs(beta2), (L * T) ** 2 / abs(beta2))
+        offsets = np.arange(L + 1)
+
+        results = []
+        for options in ({}, dict(nNodes=40, maxPhase=5, maxStep=3)):
+            z, weights = pert._linkQuadrature(*args, **options)
+            results.append(
+                pert._gaussianPulseKernel(offsets, offsets, beta2 * z / tau**2, weights, (T / tau) ** 2)
+            )
+
+        np.testing.assert_allclose(results[0], results[1], atol=1e-10 * np.abs(results[1]).max())
+
+    def test_weights_integrate_the_power_profile(self):
+        # 50 + 50 + 30 km
+        alpha = 0.046
+        z, weights = pert._linkQuadrature(130, 50, alpha, 11.0, 3e4)
+
+        assert np.all((z > 0) & (z < 130)) and np.all(np.diff(z) > 0)
+        expected = (2 * (1 - np.exp(-50 * alpha)) + 1 - np.exp(-30 * alpha)) / alpha
+        assert weights.sum() == pytest.approx(expected, rel=1e-12)
 
 
 class TestPerturbationNLIN:

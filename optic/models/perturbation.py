@@ -19,7 +19,7 @@ import logging
 import numpy as np
 from numba import njit, prange
 from scipy.constants import c as c_light
-from scipy.integrate import quad, quad_vec
+from scipy.integrate import quad
 from scipy.special import exp1
 
 from optic.dsp.core import pnorm
@@ -44,7 +44,6 @@ def calcPertCoeffMatrix(param):
         - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
         - param.powerWeighted : power-weighted coefficient calculation? Boolean variable [default: False]
         - param.Rs : symbol rate [baud] [default: 32e9 baud]
-        - param.powerWeightN : power-weighting order [default: 10]
         - param.matrixOrder : nonlinear memory matrix order [default: 25]
 
     Returns
@@ -55,7 +54,7 @@ def calcPertCoeffMatrix(param):
         Nonlinear coefficient matrix for intrachannel four-wave mixing (IFWM).
     C_ixpm : np.array of shape (2L+1, 2L+1)
         Nonlinear coefficient matrix for intrachannel cross-phase modulation (IXPM).
-    C_ispm : float
+    C_ispm : complex
         Scalar nonlinear coefficient for intrachannel self-phase modulation (SPM).
 
     Notes
@@ -88,24 +87,34 @@ def calcPertCoeffMatrix(param):
 
     Eqs. (1) to (3) are derived in [1] for a fiber without loss. The factor
     :math:`L_{eff}/L_{span}` in Eq. (4), which is not in [1], replaces the power variation due to
-    the fiber loss by its average over the span. With ``param.powerWeighted = True``, the
-    IFWM coefficients take into account the power profile :math:`p(z)` of each span,
+    the fiber loss by its average over the span. These equations also assume that the pulses
+    are strongly dispersed, i.e. that most of the nonlinear interference is generated at
+    distances :math:`z` much longer than the dispersion length :math:`\tau^2/|\beta_2|`
+    (e.g. 11 km for 32 GBd, :math:`\tau = 0.5T` and :math:`D = 17` ps/nm/km).
+
+    With ``param.powerWeighted = True``, neither approximation is used. All the coefficients
+    are calculated by numerical integration of the exact expression for Gaussian pulses,
+    Eq. (6) of [1], weighted by the power profile :math:`e^{-\alpha(z - z_s)}` of each span,
+    where :math:`z_s` is the beginning of the span:
 
     .. math::
-        C_{ifwm}[m,n] = j\kappa\frac{L_{span}}{L_{eff}}\int_0^{L_t}\frac{p(z)}{z}
-        \exp\left(\frac{jmnT^2}{\beta_2 z}\right)dz, \qquad
-        p(z) = \left[1 + \frac{\alpha(z - z_s)}{N}\right]^{-N}, \tag{5}
+        C[m,n] = j\frac{8}{9}\gamma\int_0^{L_t}\frac{e^{-\alpha(z - z_s)}}{\sqrt{1 + 2jq + 3q^2}}
+        \exp\left\{-\frac{T^2}{\tau^2}\left[\frac{3mn}{1 + 3jq}
+        + \frac{(m-n)^2}{1 + 2jq + 3q^2}\right]\right\}dz, \qquad
+        q = \frac{\beta_2z}{\tau^2}. \tag{5}
 
-    where :math:`z_s` is the beginning of the span and :math:`N` is ``param.powerWeightN``.
-    The function :math:`p(z)` tends to the exponential decay :math:`e^{-\alpha(z - z_s)}` as
-    :math:`N` increases, and Eq. (5) is equal to Eq. (1) if :math:`p(z)` is replaced by its
-    average. The IXPM and ISPM coefficients are the same in both calculations.
+    The IFWM, IXPM and ISPM coefficients are the values of Eq. (5) for :math:`mn \neq 0`, for
+    :math:`mn = 0` (except :math:`m = n = 0`) and for :math:`m = n = 0`, respectively. This
+    calculation is more accurate mainly for short links, where the first kilometers, in which
+    the power is high and the dispersion is still small, are a large part of the link.
+    The IXPM and ISPM coefficients of Eqs. (2) and (3) are imaginary, i.e. they only rotate the
+    phase of the symbols. The ones of Eq. (5) also have a small real part, whose effect on the
+    amplitude of the symbols is not included in Eq. (2) of :func:`calcNLINperturbation`.
 
     In the matrices, the coefficient at the row :math:`i` and column :math:`j`
     corresponds to the symbol offsets :math:`n = L - i` and :math:`m = j - L`
-    (:math:`L` is ``param.matrixOrder``), see :func:`calcNLINperturbation`. The IFWM
-    coefficients depend only on the product :math:`mn`, so that
-    :math:`C_{ifwm}[m,n] = C_{ifwm}[n,m]`, and the IXPM coefficients are non-zero only in the
+    (:math:`L` is ``param.matrixOrder``), see :func:`calcNLINperturbation`. In both
+    calculations :math:`C_{ifwm}[m,n] = C_{ifwm}[n,m]`, and the IXPM coefficients are non-zero only in the
     column :math:`m = 0` and in the row :math:`n = 0`.
 
     References
@@ -125,7 +134,6 @@ def calcPertCoeffMatrix(param):
         param, "powerWeighted", False
     )  # Power-weighted calculation (bool)
     Rs = getattr(param, "Rs", 32e9)  # Symbol rate (baud)
-    powerWeightN = getattr(param, "powerWeightN", 10)  # Power-weighted order (int)
     matrixOrder = getattr(param, "matrixOrder", 25)  # Matrix order (int)
 
     # Setup logging
@@ -140,55 +148,50 @@ def calcPertCoeffMatrix(param):
     λ = c_kms / Fc
     alpha = alpha / (10 * np.log10(np.e))
     beta2 = -D * λ**2 / (2 * np.pi * c_kms)
-    Leff = (1 - np.exp(-alpha * lspan)) / alpha
-    nSpans = int(length / lspan)
 
     # Matrix indices
     mValues = np.arange(-matrixOrder, matrixOrder + 1)
     M, N = np.meshgrid(mValues, mValues[::-1])
 
-    # Calculate C_ispm
-    constantIntegral = pulseWidth**4 / (3 * beta2**2)
-    C_ispm, _ = quad(_ispmIntegrand, 0, length, args=(constantIntegral,))
-
-    # Calculate C_ifwm
-    if powerWeighted:
-        log.info("Calculating matrix of perturbation coefficients (power-weighted)...")
-        C_ifwm = _powerWeightedIFWM(
-            M * N, symbolPeriod**2 / beta2, alpha, lspan, nSpans, powerWeightN
-        )
-    else:
-        log.info("Calculating matrix of perturbation coefficients (standard)...")
-        C_ifwm = exp1(-1j * M * N * symbolPeriod**2 / (beta2 * length))
-
-    # Calculate C_ixpm
-    C_ixpm = 0.5 * exp1(
-        (N - M) ** 2
-        * symbolPeriod**2
-        * pulseWidth**2
-        / (3 * np.abs(beta2) ** 2 * length**2)
-    )
-
     # the IFWM terms have mn != 0, and the IXPM terms have mn = 0, except m = n = 0
     isIFWM = M * N != 0
+    isIXPM = (M * N == 0) & (M != N)
+
+    if powerWeighted:
+        log.info("Calculating matrix of perturbation coefficients (power-weighted)...")
+        integral = _powerWeightedIntegral(
+            matrixOrder, symbolPeriod, pulseWidth, beta2, alpha, lspan, length
+        )
+        scaleFactor = 1j * (8 / 9) * gamma
+        C_ifwm, C_ixpm = integral.copy(), integral.copy()
+        C_ispm = integral[matrixOrder, matrixOrder]
+    else:
+        log.info("Calculating matrix of perturbation coefficients (standard)...")
+        Leff = (1 - np.exp(-alpha * lspan)) / alpha
+        scaleFactor = (
+            1j
+            * (8 / 9)
+            * gamma
+            * pulseWidth**2
+            / (np.sqrt(3) * np.abs(beta2))
+            * Leff
+            / lspan
+        )
+        C_ifwm = exp1(-1j * M * N * symbolPeriod**2 / (beta2 * length))
+        C_ixpm = 0.5 * exp1(
+            (N - M) ** 2
+            * symbolPeriod**2
+            * pulseWidth**2
+            / (3 * np.abs(beta2) ** 2 * length**2)
+        )
+        constantIntegral = pulseWidth**4 / (3 * beta2**2)
+        C_ispm, _ = quad(_ispmIntegrand, 0, length, args=(constantIntegral,))
+
     C_ifwm[~isIFWM] = 0
-    C_ixpm[isIFWM | (M == N)] = 0
+    C_ixpm[~isIXPM] = 0
 
     # Scale the matrices
-    scaleFactor = (
-        1j
-        * (8 / 9)
-        * gamma
-        * pulseWidth**2
-        / (np.sqrt(3) * np.abs(beta2))
-        * Leff
-        / lspan
-    )
-    if powerWeighted:
-        # the power profile is already included, instead of its average Leff / lspan
-        C_ifwm = scaleFactor * lspan / Leff * C_ifwm
-    else:
-        C_ifwm = scaleFactor * C_ifwm
+    C_ifwm = scaleFactor * C_ifwm
     C_ixpm = scaleFactor * C_ixpm
     C_ispm = scaleFactor * C_ispm
 
@@ -205,157 +208,186 @@ def calcPertCoeffMatrix(param):
     return C, C_ifwm, C_ixpm, C_ispm
 
 
-def _powerWeightedIFWM(mn, phaseCoeff, alpha, lspan, nSpans, N):
+def _powerWeightedIntegral(L, T, tau, beta2, alpha, lspan, length):
     r"""
-    Calculate the integral of the IFWM coefficients, weighted by the power profile of the spans.
+    Calculate the integral of the power-weighted perturbation coefficients.
 
     Parameters
     ----------
-    mn : np.array of int
-        Products of the symbol offsets m and n.
-    phaseCoeff : float
-        Ratio :math:`T^2/\beta_2` between the square of the symbol period and the dispersion
-        parameter [km].
+    L : int
+        Matrix order.
+    T : float
+        Symbol period [s].
+    tau : float
+        Width of the Gaussian pulses [s].
+    beta2 : float
+        Dispersion parameter [s²/km].
     alpha : float
         Fiber attenuation coefficient [1/km].
     lspan : float
         Span length [km].
-    nSpans : int
-        Number of spans.
-    N : int
-        Order of the approximation of the power profile.
+    length : float
+        Total length of the link [km].
 
     Returns
     -------
-    np.array of complex
-        Integral in Eq. (5) of :func:`calcPertCoeffMatrix` for each element of `mn`, and zero
-        where `mn` is zero.
+    np.array of complex, of shape (2L+1, 2L+1)
+        Integral in Eq. (5) of :func:`calcPertCoeffMatrix` [km], with the offsets
+        :math:`(m, n)` at the row :math:`L - n` and column :math:`m + L`.
 
     Notes
     -----
-    With :math:`x = |mn|T^2/|\beta_2|`, the integral to be calculated is
-
-    .. math::
-        I(x) = \int_0^{L_t}\frac{p(z)}{z}e^{jx/z}dz. \tag{1}
-
-    The result for the opposite sign of the phase is the complex conjugate of :math:`I(x)`.
-
-    In the first span, the integrand oscillates infinitely many times as :math:`z \to 0`.
-    With the change of variable :math:`t = 1/z`, the integral is calculated from
-    :math:`t = 1/L_{span}` to infinity. Since the integrand is an analytic function, the path
-    can be moved to the complex plane, :math:`t = 1/L_{span} + jv/x`, where the
-    oscillation :math:`e^{jxt}` becomes the exponential decay :math:`e^{-v}` (see
-    :func:`_firstSpanIntegrand`).
-
-    In the other spans, the number of oscillations is finite, and the integral is calculated
-    directly (see :func:`_nextSpansIntegral`).
-
-    This integral can also be written in terms of incomplete gamma functions of complex
-    argument [1], but that expression is a sum of large terms of alternating signs, which
-    is not accurate in double precision.
-
-    References
-    ----------
-    [1] Z. Tao, et al., "Analytical Intrachannel Nonlinear Models to Predict the Nonlinear Noise Waveform," Journal of Lightwave Technology, vol. 33, no. 10, pp. 2111-2119, 2015.
+    Eq. (5) does not change if :math:`m` and :math:`n` are exchanged, nor if the signs of both
+    are changed. Therefore, the integral is calculated only for :math:`m \geq |n|`, which is
+    about 1/4 of the matrix, and the result is copied to the other positions. For
+    example, the value calculated for (3, 1) is also the one of (1, 3), (-3, -1) and (-1, -3).
     """
-    # the integral depends only on |mn|: calculate it once for each value
-    absProducts, ind = np.unique(np.abs(mn), return_inverse=True)
-    x = absProducts[absProducts > 0] * np.abs(phaseCoeff)
+    dispersionLength = tau**2 / np.abs(beta2)
+    maxPhaseCoeff = L**2 * T**2 / np.abs(beta2)  # for m = n = L
+    z, weights = _linkQuadrature(length, lspan, alpha, dispersionLength, maxPhaseCoeff)
 
-    integral, _ = quad_vec(
-        _firstSpanIntegrand, 0, np.inf, epsrel=1e-10, args=(x, alpha, lspan, N)
-    )
-    integral = np.exp(1j * x / lspan) * integral
-    integral += _nextSpansIntegral(x, alpha, lspan, nSpans, N)
+    offsets = np.arange(-L, L + 1)
+    m, n = (k.flatten() for k in np.meshgrid(offsets, offsets))
+    calculated = m >= np.abs(n)
+    m, n = m[calculated], n[calculated]
 
-    values = np.zeros(len(absProducts), dtype=complex)
-    values[absProducts > 0] = integral
-    values = values[ind].reshape(mn.shape)
+    values = _gaussianPulseKernel(m, n, beta2 * z / tau**2, weights, (T / tau) ** 2)
 
-    return np.where(mn * phaseCoeff < 0, values.conj(), values)
+    integral = np.zeros((2 * L + 1, 2 * L + 1), dtype=complex)
+    for mSym, nSym in ((m, n), (n, m), (-m, -n), (-n, -m)):
+        integral[L - nSym, mSym + L] = values
+
+    return integral
 
 
-def _firstSpanIntegrand(v, x, alpha, lspan, N):
+def _linkQuadrature(
+    length, lspan, alpha, dispersionLength, maxPhaseCoeff, nNodes=16, maxPhase=10, maxStep=10
+):
     r"""
-    Integrand of the first span in :func:`_powerWeightedIFWM`, along the complex path.
+    Calculate the positions and weights of the numerical integration along the link.
 
     Parameters
     ----------
-    v : float
-        Integration variable, :math:`z = 1/(1/L_{span} + jv/x)`.
-    x : np.array
-        Phase coefficients :math:`|mn|T^2/|\beta_2|` [km].
-    alpha : float
-        Fiber attenuation coefficient [1/km].
+    length : float
+        Total length of the link [km].
     lspan : float
         Span length [km].
-    N : int
-        Order of the approximation of the power profile.
-
-    Returns
-    -------
-    np.array of complex
-        Integrand for each element of `x`, without the constant factor
-        :math:`e^{jx/L_{span}}`.
-    """
-    xt = x / lspan + 1j * v  # x / z
-
-    return 1j * np.exp(-v) / xt * (1 + alpha * x / xt / N) ** -N
-
-
-def _nextSpansIntegral(x, alpha, lspan, nSpans, N, nNodes=32, maxPhase=40):
-    r"""
-    Calculate the integral of the spans after the first one in :func:`_powerWeightedIFWM`.
-
-    Parameters
-    ----------
-    x : np.array
-        Phase coefficients :math:`|mn|T^2/|\beta_2|` [km].
     alpha : float
         Fiber attenuation coefficient [1/km].
-    lspan : float
-        Span length [km].
-    nSpans : int
-        Number of spans.
-    N : int
-        Order of the approximation of the power profile.
+    dispersionLength : float
+        Dispersion length of the pulses, :math:`L_D = \tau^2/|\beta_2|` [km].
+    maxPhaseCoeff : float
+        Largest value of :math:`x = |mn|T^2/|\beta_2|` [km].
     nNodes : int, optional
-        Number of points of the quadrature in each interval. [default: 32]
+        Number of points of the quadrature in each interval. [default: 16]
     maxPhase : float, optional
-        Maximum phase variation of the integrand in each interval [rad]. [default: 40]
+        Maximum phase variation of the integrand in the long intervals [rad]. [default: 10]
+    maxStep : float, optional
+        Maximum size of the intervals [km]. [default: 10]
+
+    Returns
+    -------
+    z : np.array
+        Positions along the link [km].
+    weights : np.array
+        Weights of the positions, which include the power profile of the spans [km].
+
+    Notes
+    -----
+    The integral of a function :math:`f(z)` weighted by the power profile is approximated by
+
+    .. math::
+        \int_0^{L_t}e^{-\alpha(z - z_s)}f(z)dz \approx \sum_k w_kf(z_k).
+
+    Each span is divided in intervals, and the Gauss-Legendre quadrature is applied to each
+    one. Since the power has a discontinuity at the amplifiers, no interval crosses the end of
+    a span. The size of the intervals follows the variation of the integrand:
+
+    - near the transmitter, the pulses change over distances of the order of the dispersion
+      length, and the intervals have :math:`L_D/4`;
+    - far from the transmitter, the phase of the integrand tends to :math:`x/z`, which varies
+      :math:`x\Delta z/z^2` in an interval of size :math:`\Delta z`. The intervals have
+      :math:`\Delta z = \phi_{max}z^2/x`, where :math:`\phi_{max}` is `maxPhase`, i.e. they
+      become longer along the link.
+
+    For example, with :math:`L_D = 11` km, :math:`x = 3\times10^4` km and
+    :math:`\phi_{max} = 10` rad, the intervals have 2.8 km up to :math:`z \approx 90` km, and
+    reach the maximum of 10 km at :math:`z \approx 170` km.
+    """
+    nodes, nodeWeights = np.polynomial.legendre.leggauss(nNodes)  # quadrature in [-1, 1]
+    nSpans = int(np.ceil(length / lspan - 1e-9))  # the last span may be shorter
+    z, weights = [], []
+
+    for span in range(nSpans):
+        zSpan = span * lspan
+        zEnd = min(zSpan + lspan, length)
+        start = zSpan
+        while start < zEnd:
+            step = max(dispersionLength / 4, maxPhase * start**2 / maxPhaseCoeff)
+            end = min(start + min(step, maxStep), zEnd)
+            halfSize = (end - start) / 2
+            zInterval = start + halfSize * (nodes + 1)
+
+            z.append(zInterval)
+            weights.append(halfSize * nodeWeights * np.exp(-alpha * (zInterval - zSpan)))
+            start = end
+
+    return np.concatenate(z), np.concatenate(weights)
+
+
+@njit(parallel=True, fastmath=True, cache=True)
+def _gaussianPulseKernel(m, n, q, weights, widthRatio, minExponent=-40.0):
+    r"""
+    Integrate the nonlinear interaction of dispersed Gaussian pulses along the link.
+
+    Parameters
+    ----------
+    m, n : np.array of int
+        Symbol offsets of the coefficients.
+    q : np.array
+        Normalized accumulated dispersion, :math:`q = \beta_2z/\tau^2`, at each position of the
+        link.
+    weights : np.array
+        Weights of the numerical integration (see :func:`_linkQuadrature`).
+    widthRatio : float
+        Square of the ratio between the symbol period and the pulse width,
+        :math:`(T/\tau)^2`.
+    minExponent : float, optional
+        Values of the integrand with magnitude below :math:`e^{minExponent}` are neglected.
+        [default: -40, i.e. 4e-18]
 
     Returns
     -------
     np.array of complex
-        Integral for each element of `x`.
+        Integral for each pair of offsets.
 
     Notes
     -----
-    With the change of variable :math:`t = 1/z`, the integral of the span that begins at
-    :math:`z_s` is
+    For each pair of offsets, the kernel calculates
 
     .. math::
-        \int_{1/(z_s + L_{span})}^{1/z_s}\frac{p(1/t)}{t}e^{jxt}dt,
+        \sum_k\frac{w_k}{\sqrt{d_k}}\exp\left\{-\frac{T^2}{\tau^2}\left[
+        \frac{3mn}{1 + 3jq_k} + \frac{(m-n)^2}{d_k}\right]\right\}, \qquad
+        d_k = 1 + 2jq_k + 3q_k^2.
 
-    where the phase :math:`xt` is linear, i.e. the oscillations are uniform. Each span is
-    divided in intervals of the same size, in which the phase varies at most `maxPhase` for
-    the largest :math:`x`, and the Gauss-Legendre quadrature is applied to each interval.
-    For example, for :math:`x = 10^4` km the phase varies 62.5 rad between
-    :math:`z = 80` km and :math:`z = 160` km, and two intervals are used.
+    At the transmitter (:math:`q = 0`), the integrand is
+    :math:`\exp[-(m^2 + mn + n^2)T^2/\tau^2]`: only close pulses overlap. As the pulses
+    are broadened by the dispersion, distant ones start to interact, and more
+    coefficients become significant. Most of the exponentials are negligible in the beginning of
+    the link, and they are not calculated.
     """
-    nodes, weights = np.polynomial.legendre.leggauss(nNodes)  # quadrature in [-1, 1]
-    integral = np.zeros(len(x), dtype=complex)
+    integral = np.zeros(len(m), dtype=np.complex128)
 
-    for zStart in lspan * np.arange(1, nSpans):
-        tStart, tEnd = 1 / (zStart + lspan), 1 / zStart
-        nIntervals = int(np.ceil(np.max(x) * (tEnd - tStart) / maxPhase))
-        halfSize = (tEnd - tStart) / (2 * nIntervals)
-        centers = tStart + halfSize * (2 * np.arange(nIntervals) + 1)
-
-        for center in centers:
-            t = center + halfSize * nodes
-            profile = (1 + alpha * (1 / t - zStart) / N) ** -N
-            integral += np.exp(1j * np.outer(x, t)) @ (halfSize * weights * profile / t)
+    for i in prange(len(m)):
+        a = 3.0 * widthRatio * m[i] * n[i]
+        b = widthRatio * (m[i] - n[i]) ** 2
+        total = 0j
+        for k in range(len(q)):
+            d = 1 + 2j * q[k] + 3 * q[k] ** 2
+            exponent = -a / (1 + 3j * q[k]) - b / d
+            if exponent.real > minExponent:
+                total += weights[k] * np.exp(exponent) / np.sqrt(d)
+        integral[i] = total
 
     return integral
 
@@ -925,7 +957,6 @@ def perturbationNLIN(Ein, param):
         - param.Fc : carrier frequency [Hz] [default: 193.1e12 Hz]
         - param.powerWeighted : power-weighted coefficient calculation? Boolean variable [default: False]
         - param.Rs : symbol rate [baud] [default: 32e9 baud]
-        - param.powerWeightN : power-weighting order [default: 10]
         - param.matrixOrder : nonlinear memory matrix order [default: 25]
         - param.mode : 'AM' for standard perturbation calculation or 'AMR' for reduced complexity calculation [default: 'AM']
         - param.Pin : launch power per channel [dBm] [default: 0 dBm]
@@ -972,9 +1003,6 @@ def perturbationNLIN(Ein, param):
         param, "powerWeighted", False
     )  # Power-weighted calculation (bool)
     param.Rs = getattr(param, "Rs", 32e9)  # Symbol rate (baud)
-    param.powerWeightN = getattr(
-        param, "powerWeightN", 10
-    )  # Power-weighted order (int)
     param.matrixOrder = getattr(param, "matrixOrder", 25)  # Matrix order (int)
     mode = getattr(param, "mode", "AM")  # Dispersion parameter (ps/nm/km)
     prec = getattr(
