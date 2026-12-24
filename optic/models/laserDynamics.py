@@ -209,9 +209,12 @@ def discretizeStateSpace(F, S, Ts, method="exact"):
 
         \begin{equation}
             \exp\left(\begin{bmatrix} -\mathbf{F} & \mathbf{S} \\ \mathbf{0} & \mathbf{F}^T
-            \end{bmatrix}T_s\right) = \begin{bmatrix} \cdot & \mathbf{A}^{-1}\mathbf{Q} \\
-            \mathbf{0} & \mathbf{A}^T \end{bmatrix}. \tag{4}
+            \end{bmatrix}T_s\right) = \begin{bmatrix} \mathbf{A}^{-1} &
+            \mathbf{A}^{-1}\mathbf{Q} \\ \mathbf{0} & \mathbf{A}^T \end{bmatrix}, \tag{4}
         \end{equation}
+
+    so that :math:`\mathbf{A}` is the transpose of the lower-right block, and
+    :math:`\mathbf{Q}` is the product of :math:`\mathbf{A}` and the upper-right block.
 
     References
     ----------
