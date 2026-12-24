@@ -80,7 +80,7 @@ def cpr(sigIn, param=None, symbTx=None):
         - param.alpha : linewidth enhancement factor. If zero, the filter is designed for lasers with Lorentzian lineshape. [default: 3]
         - param.fR : relaxation resonance frequency [Hz]. [default: 1 GHz]
         - param.K : K factor of the laser [s]. [default: 0.1 ns]
-        - param.fcross : crossing frequency of the low-frequency noise, which allows the filter to track variations of the frequency offset [Hz]. [default: 100 kHz]
+        - param.fCross : crossing frequency of the low-frequency noise, which allows the filter to track variations of the frequency offset [Hz]. [default: 100 kHz]
         - param.foStd : standard deviation of the initial frequency offset [Hz]. [default: 10 MHz]
         - param.SNR : signal-to-noise ratio per symbol [dB]. [default: None, i.e. estimated from the received symbols]
         - param.discretization : discretization of the rate equations ['euler', as in the reference, or 'exact']. [default: 'euler']
@@ -231,8 +231,8 @@ def cpr(sigIn, param=None, symbTx=None):
     discard = (
         phaseEst.shape[0] // 4
     )  # discard 1/4 of the symbols at the beginning and end
-    sigmaPhase = np.mean(np.var(np.diff(phaseEst[discard:-discard, :], axis=0), axis=0))
-    logg.info(f"Estimated linewidth: {sigmaPhase/(2 * np.pi* Ts)/1e3:.3f} kHz")
+    varPhase = np.mean(np.var(np.diff(phaseEst[discard:-discard, :], axis=0), axis=0))
+    logg.info(f"Estimated linewidth: {varPhase/(2 * np.pi* Ts)/1e3:.3f} kHz")
 
     sigOut = pnorm(sigIn * np.exp(1j * phaseEst))
 
@@ -319,17 +319,17 @@ def bps(sigIn, N, constSymb, B, symmetry=4):
         (zeroPad, sigIn, zeroPad)
     )  # pad start and end of the signal with zeros
 
-    L = x.shape[0]
+    nSamples = x.shape[0]
 
-    for n in range(nModes):
+    for indMode in range(nModes):
         # circular buffer with the min. distances inside the averaging window
         dmin = np.zeros((windowLen, B), dtype="float")
         sumDmin = np.zeros(B, dtype="float")  # running sum over the window
 
-        for k in range(L):
+        for k in range(nSamples):
             slot = k % windowLen
             for indPhase in range(B):
-                xRot = x[k, n] * rotations[indPhase]
+                xRot = x[k, indMode] * rotations[indPhase]
 
                 # squared distance to the closest constellation symbol
                 dminNew = np.inf
@@ -346,7 +346,7 @@ def bps(sigIn, N, constSymb, B, symmetry=4):
 
             if k >= 2 * N:
                 indRot = np.argmin(sumDmin)
-                phaseEst[k - 2 * N, n] = testPhases[indRot]
+                phaseEst[k - 2 * N, indMode] = testPhases[indRot]
     return phaseEst
 
 
@@ -424,33 +424,33 @@ def ddpll(sigIn, Ts, Kv, tau1, tau2, constSymb, symbTx, pilotInd):
         if 0 <= ind < nSymbols:
             isPilot[int(ind)] = True
 
-    for n in range(nModes):
-        u_d = 0.0  # Output of phase detector (residual phase error)
-        u_f = 0.0  # Output of loop filter
+    for indMode in range(nModes):
+        error = 0.0  # output of the phase detector, u_d in Eq. (1)
+        errorFilt = 0.0  # output of the loop filter, u_f in Eq. (2)
 
         for k in range(nSymbols):
-            u_d1 = u_d
+            errorPrev = error
 
             # Remove estimate of phase error from input symbol
-            sigOut = sigIn[k, n] * np.exp(1j * phaseEst[k, n])
+            sigOut = sigIn[k, indMode] * np.exp(1j * phaseEst[k, indMode])
 
             # Slicer (perform hard decision on symbol)
             if isPilot[k]:
                 # phase estimation with pilot symbol
-                decided = symbTx[k, n]
+                decided = symbTx[k, indMode]
             else:
                 # find closest constellation symbol
                 decided = constSymb[np.argmin(np.abs(sigOut - constSymb))]
 
             # Generate phase error signal (also called x_n (Meyer))
-            u_d = np.imag(sigOut * np.conj(decided))
+            error = np.imag(sigOut * np.conj(decided))
 
             # Pass phase error signal in Loop Filter (also called e_n (Meyer))
-            u_f = u_f + b1 * u_d1 + b2 * u_d
+            errorFilt = errorFilt + b1 * errorPrev + b2 * error
 
             # Estimate the phase error for the next symbol
             if k < nSymbols - 1:
-                phaseEst[k + 1, n] = phaseEst[k, n] - Kv * u_f
+                phaseEst[k + 1, indMode] = phaseEst[k, indMode] - Kv * errorFilt
     return phaseEst
 
 
@@ -570,7 +570,7 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd):
     nSymbols, nModes = sigIn.shape
     phaseEst = np.zeros((nSymbols, nModes), dtype=np.float64)
 
-    PHI = 1  # position of the phase in the state [Ω, ϕ, ρ, N]
+    indPhase = 1  # position of the phase in the state [Ω, ϕ, ρ, N]
 
     # Boolean mask of pilot-symbol locations (O(1) lookup inside the loop)
     isPilot = np.zeros(nSymbols, dtype=np.bool_)
@@ -578,14 +578,14 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd):
         if 0 <= ind < nSymbols:
             isPilot[int(ind)] = True
 
-    for m in range(nModes):
+    for indMode in range(nModes):
         x = np.zeros(4)  # state of the laser
         P = P0.copy()  # covariance of the error of the state
-        R = noiseVar[m] / 2  # variance of the noise in each quadrature
+        R = noiseVar[indMode] / 2  # variance of the noise in each quadrature
 
-        for n in range(nSymbols):
+        for k in range(nSymbols):
             # Predict the state of the laser and the covariance of its error
-            if n > 0:
+            if k > 0:
                 x = A @ x
                 P = A @ P @ A.T + Q
 
@@ -594,25 +594,25 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd):
                 P = (P + P.T) / 2
 
             # Remove the predicted phase from the received symbol
-            z = sigIn[n, m] * np.exp(-1j * x[PHI])
+            z = sigIn[k, indMode] * np.exp(-1j * x[indPhase])
 
             # Slicer (perform hard decision on symbol)
-            if isPilot[n]:
-                decided = symbTx[n, m] + 0j
+            if isPilot[k]:
+                decided = symbTx[k, indMode] + 0j
             else:
                 decided = constSymb[np.argmin(np.abs(z - constSymb))]
             energy = decided.real**2 + decided.imag**2
 
             # Kalman gain and phase error signal
-            pPhi = P[:, PHI].copy()
-            gain = pPhi / (energy * pPhi[PHI] + R)
+            pPhi = P[:, indPhase].copy()
+            gain = pPhi / (energy * pPhi[indPhase] + R)
             error = np.imag(z * np.conj(decided))
 
             # Correct the state and the covariance of its error
             x = x + gain * error
             P = P - energy * np.outer(gain, pPhi)
 
-            phaseEst[n, m] = -x[PHI]  # phase-shift that compensates ϕ
+            phaseEst[k, indMode] = -x[indPhase]  # phase-shift that compensates ϕ
 
     return phaseEst
 
@@ -735,7 +735,7 @@ def fourthPowerFOE(sigIn, Fs, M=4):
     fo = indFO * Fs / (Nfft * M)
 
     sigOut = np.empty_like(sigIn)
-    for n in range(sigIn.shape[1]):
-        sigOut[:, n] = freqShift(sigIn[:, n], -fo[n], Fs)
+    for indMode in range(sigIn.shape[1]):
+        sigOut[:, indMode] = freqShift(sigIn[:, indMode], -fo[indMode], Fs)
 
     return (sigOut[:, 0], fo[0]) if input1D else (sigOut, fo)

@@ -80,7 +80,7 @@ def test_smallest_stable_damping_at_28GBd():
 
 @pytest.mark.parametrize("Ts", [1e-13, 3e-11, 1e-9, 1e-7])
 def test_exact_discretization(Ts):
-    F, S = laserStateSpace(**LASER, fcross=1e6)
+    F, S = laserStateSpace(**LASER, fCross=1e6)
     A, Q = discretizeStateSpace(F, S, Ts)
 
     np.testing.assert_allclose(A[2:, 2:], expm(F * Ts)[2:, 2:], atol=1e-9)
@@ -110,11 +110,11 @@ def test_euler_discretization_converges_to_the_exact_one():
 # ---------------------------------------------------------------- noise spectra
 
 
-@pytest.mark.parametrize("gammaI, fcross", [(0, 0), (3e7, 0), (0, 10e6), (3e7, 10e6)])
-def test_spectra_agree_with_the_state_space_model(gammaI, fcross):
+@pytest.mark.parametrize("gammaI, fCross", [(0, 0), (3e7, 0), (0, 10e6), (3e7, 10e6)])
+def test_spectra_agree_with_the_state_space_model(gammaI, fCross):
     f = np.geomspace(1e5, 20e9, 200)
-    F, S = laserStateSpace(**LASER, gammaI=gammaI, fcross=fcross)
-    Sf, RIN = laserNoiseSpectra(f, **LASER, gammaI=gammaI, fcross=fcross)
+    F, S = laserStateSpace(**LASER, gammaI=gammaI, fCross=fCross)
+    Sf, RIN = laserNoiseSpectra(f, **LASER, gammaI=gammaI, fCross=fCross)
 
     # transfer matrix of the linear system from the noise terms to the state
     H = np.linalg.inv(2j * np.pi * f[:, None, None] * np.eye(4) - F)
@@ -138,8 +138,8 @@ def test_frequency_noise_has_the_shape_of_the_article():
     assert Sf[0] / Sf[-1] == pytest.approx(1 + alpha**2, rel=1e-4)
     assert f[np.argmax(Sf)] == pytest.approx(fR, rel=0.01)
 
-    # the two noise processes have the same spectral density at fcross
-    total, _ = laserNoiseSpectra(np.array([1e6]), **LASER, fcross=1e6)
+    # the two noise processes have the same spectral density at fCross
+    total, _ = laserNoiseSpectra(np.array([1e6]), **LASER, fCross=1e6)
     assert total[0] == pytest.approx(2 * lw / np.pi, rel=1e-4)
 
 
@@ -150,14 +150,14 @@ def test_frequency_noise_has_the_shape_of_the_article():
         {"K": 1.2e-9, "fR": 2e9, "lw": 10e6},  # similar to the laser of Fig. 2
         {"alpha": 0},
         {"gammaI": 5e7},
-        {"fcross": 100e6, "K": 1e-9},
+        {"fCross": 100e6, "K": 1e-9},
     ],
 )
 def test_simulated_spectra_agree_with_theory(laser):
     param = laserParam(Ns=2**21, Fs=64e9, **laser)
     E = semiconductorLaser(param)
 
-    names = ("lw", "alpha", "fR", "K", "fcross", "gammaI")
+    names = ("lw", "alpha", "fR", "K", "fCross", "gammaI")
     args = {n: getattr(param, n) for n in names if hasattr(param, n)}
 
     # bands around the plateau, the resonance and the region above it
@@ -287,7 +287,7 @@ def test_laser_as_local_oscillator():
     [
         ({"Fs": None}, "Fs"),
         ({"lw": -1}, "linewidth"),
-        ({"fcross": -1}, "fcross"),
+        ({"fCross": -1}, "fCross"),
         ({"fR": 0}, "fR"),
         ({"K": 0}, "K factor"),
         ({"gammaI": 2e8}, "gammaI"),

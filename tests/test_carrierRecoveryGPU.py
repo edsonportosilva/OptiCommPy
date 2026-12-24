@@ -11,13 +11,13 @@ from optic.dsp.carrierRecoveryGPU import bpsGPU
 from optic.dsp.core import pnorm
 
 
-def noisySignal(nSymb, nModes, M, constType):
+def noisySignal(nSymbols, nModes, M, constType):
     rng = np.random.default_rng(0)
     constSymb = pnorm(grayMapping(M, constType))
 
-    phase = np.cumsum(rng.normal(0, 0.01, (nSymb, nModes)), axis=0)
-    noise = rng.normal(0, 0.03, (2, nSymb, nModes))
-    symb = constSymb[rng.integers(0, M, (nSymb, nModes))]
+    phase = np.cumsum(rng.normal(0, 0.01, (nSymbols, nModes)), axis=0)
+    noise = rng.normal(0, 0.03, (2, nSymbols, nModes))
+    symb = constSymb[rng.integers(0, M, (nSymbols, nModes))]
 
     return symb * np.exp(1j * phase) + noise[0] + 1j * noise[1], constSymb
 
@@ -57,10 +57,10 @@ def test_bps_gpu_selects_the_smallest_sum_of_distances(M, constType):
 
 
 # signals shorter than the window, and not multiple of the sizes of chunks and blocks
-@pytest.mark.parametrize("nSymb", [1, 10, 31, 33, 1000])
+@pytest.mark.parametrize("nSymbols", [1, 10, 31, 33, 1000])
 @pytest.mark.parametrize("N", [0, 1, 35])
-def test_bps_gpu_signal_and_window_lengths(nSymb, N):
-    sig, constSymb = noisySignal(nSymb, 1, 16, "qam")
+def test_bps_gpu_signal_and_window_lengths(nSymbols, N):
+    sig, constSymb = noisySignal(nSymbols, 1, 16, "qam")
 
     assertSamePhases(bpsGPU(sig, N, constSymb, 32), bps(sig, N, constSymb, 32))
 

@@ -52,14 +52,14 @@ def test_bps_has_no_phase_jumps(alg, runFOE, M, constType, SNR):
         pytest.importorskip("cupy", reason="CuPy is not installed")
 
     rng = np.random.default_rng(0)
-    nSymb = 10000
+    nSymbols = 10000
     constSymb = pnorm(grayMapping(M, constType))
-    indTx = rng.integers(0, M, nSymb)
+    indTx = rng.integers(0, M, nSymbols)
 
     # the phase crosses the whole circle
-    k = np.arange(nSymb)
-    phase = 4 * np.pi * k / nSymb + np.cumsum(rng.normal(0, 3e-3, nSymb))
-    noise = rng.normal(0, 10 ** (-SNR / 20) / np.sqrt(2), (2, nSymb))
+    k = np.arange(nSymbols)
+    phase = 4 * np.pi * k / nSymbols + np.cumsum(rng.normal(0, 3e-3, nSymbols))
+    noise = rng.normal(0, 10 ** (-SNR / 20) / np.sqrt(2), (2, nSymbols))
     sig = constSymb[indTx] * np.exp(1j * phase) + noise[0] + 1j * noise[1]
 
     param = parameters()
@@ -87,20 +87,20 @@ def test_ddpll_accepts_1D_signals(runFOE, reference, pilots):
         pytest.skip("pilots require the reference symbols")
 
     rng = np.random.default_rng(1)
-    nSymb = 10000
+    nSymbols = 10000
     constSymb = pnorm(grayMapping(16, "qam"))
-    indTx = rng.integers(0, 16, nSymb)
+    indTx = rng.integers(0, 16, nSymbols)
     symbTx = constSymb[indTx]
 
-    phase = 0.1 + np.cumsum(rng.normal(0, 3e-3, nSymb))
-    noise = rng.normal(0, 10 ** (-26 / 20) / np.sqrt(2), (2, nSymb))
+    phase = 0.1 + np.cumsum(rng.normal(0, 3e-3, nSymbols))
+    noise = rng.normal(0, 10 ** (-26 / 20) / np.sqrt(2), (2, nSymbols))
     sig = symbTx * np.exp(1j * phase) + noise[0] + 1j * noise[1]
 
     param = parameters()
     param.alg, param.M, param.constType = "ddpll", 16, "qam"
     param.runFOE, param.returnPhases = runFOE, True
     if pilots:
-        param.pilotInd = np.arange(0, nSymb, 20)
+        param.pilotInd = np.arange(0, nSymbols, 20)
 
     ref1D, ref2D = (symbTx, symbTx[:, None]) if reference else (None, None)
     sigOut, phaseEst = cpr(sig, param, ref1D)
@@ -115,34 +115,34 @@ def test_ddpll_accepts_1D_signals(runFOE, reference, pilots):
     assert np.mean(np.argmin(dist, axis=1) != indTx[1000:]) < 1e-3
 
 
-def _signalWithOffset(nSymb, foNorm, M=4, constType="qam", dtype=np.complex128):
+def _signalWithOffset(nSymbols, foNorm, M=4, constType="qam", dtype=np.complex128):
     """Noisy symbols with the frequency offsets foNorm (relative to the symbol rate)."""
     rng = np.random.default_rng(2)
-    shape = (nSymb, len(foNorm))
+    shape = (nSymbols, len(foNorm))
     symb = pnorm(grayMapping(M, constType))[rng.integers(0, M, shape)]
     noise = 0.03 * (rng.normal(size=shape) + 1j * rng.normal(size=shape))
-    rotation = np.exp(2j * np.pi * np.outer(np.arange(nSymb), foNorm))
+    rotation = np.exp(2j * np.pi * np.outer(np.arange(nSymbols), foNorm))
     return (symb * rotation + noise).astype(dtype)
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
-@pytest.mark.parametrize("nSymb", [1, 1000, 4096, 5003])  # 5003 is prime
+@pytest.mark.parametrize("nSymbols", [1, 1000, 4096, 5003])  # 5003 is prime
 @pytest.mark.parametrize(
     "M, constType, order", [(4, "qam", 4), (2, "psk", 2), (8, "psk", 8)]
 )
-def test_foe_estimates_and_removes_the_offset(M, constType, order, nSymb, dtype):
+def test_foe_estimates_and_removes_the_offset(M, constType, order, nSymbols, dtype):
     Fs = 32e9
-    foNorm = np.array([0.4, -0.3, 0.0]) / order if nSymb > 1 else np.zeros(3)
-    sig = _signalWithOffset(nSymb, foNorm, M, constType, dtype)
+    foNorm = np.array([0.4, -0.3, 0.0]) / order if nSymbols > 1 else np.zeros(3)
+    sig = _signalWithOffset(nSymbols, foNorm, M, constType, dtype)
     sigRef = sig.copy()
 
     sigOut, fo = fourthPowerFOE(sig, Fs, order)
 
-    assert np.max(np.abs(fo / Fs - foNorm)) <= 0.51 / (order * nSymb)
+    assert np.max(np.abs(fo / Fs - foNorm)) <= 0.51 / (order * nSymbols)
     assert sigOut.dtype == dtype
     np.testing.assert_array_equal(sig, sigRef)  # the input is not modified
 
-    t = np.arange(nSymb) / Fs
+    t = np.arange(nSymbols) / Fs
     expected = sig * np.exp(-2j * np.pi * np.outer(t, fo))
     atol = 1e-6 if dtype == np.complex64 else 1e-10
     np.testing.assert_allclose(sigOut, expected, atol=atol)
@@ -177,12 +177,12 @@ def test_cpr_compensates_the_frequency_offset_of_apsk(M, SNR, foNorm):
     # regression test: the offset was estimated with the power M, instead of the order of
     # the symmetry, which failed with noise and with offsets above Fs/(2*M)
     rng = np.random.default_rng(3)
-    nSymb = 8192
+    nSymbols = 8192
     constSymb = pnorm(grayMapping(M, "apsk"))
-    indTx = rng.integers(0, M, nSymb)
-    phase = 2 * np.pi * foNorm * np.arange(nSymb)
-    phase += np.cumsum(rng.normal(0, 4e-3, nSymb))
-    noise = rng.normal(0, 10 ** (-SNR / 20) / np.sqrt(2), (2, nSymb))
+    indTx = rng.integers(0, M, nSymbols)
+    phase = 2 * np.pi * foNorm * np.arange(nSymbols)
+    phase += np.cumsum(rng.normal(0, 4e-3, nSymbols))
+    noise = rng.normal(0, 10 ** (-SNR / 20) / np.sqrt(2), (2, nSymbols))
     sig = constSymb[indTx] * np.exp(1j * phase) + noise[0] + 1j * noise[1]
 
     param = parameters()

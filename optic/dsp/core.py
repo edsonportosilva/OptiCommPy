@@ -2087,15 +2087,15 @@ def mthPower(sigIn, M, Nfft):
     nSymbols, nModes = sigIn.shape
     sigPow = np.zeros((nModes, Nfft), dtype=np.complex64)
 
-    for n in range(nModes):
+    for indMode in range(nModes):
         peak = 0.0
         for k in range(nSymbols):
-            peak = max(peak, sigIn[k, n].real ** 2 + sigIn[k, n].imag ** 2)
+            peak = max(peak, sigIn[k, indMode].real ** 2 + sigIn[k, indMode].imag ** 2)
         scale = 1 / np.sqrt(peak) if peak > 0 else 1.0
 
         for k in range(nSymbols):
             # exponentiation by squaring
-            base = complex(sigIn[k, n]) * scale
+            base = complex(sigIn[k, indMode]) * scale
             power = 1.0 + 0.0j
             exponent = M
             while exponent > 1:
@@ -2103,7 +2103,7 @@ def mthPower(sigIn, M, Nfft):
                     power *= base
                 base *= base
                 exponent >>= 1
-            sigPow[n, k] = power * base
+            sigPow[indMode, k] = power * base
 
     return sigPow
 
@@ -2126,13 +2126,13 @@ def spectralPeak(spectrum):
     nModes, Nfft = spectrum.shape
     indPeak = np.zeros(nModes, dtype=np.int64)
 
-    for n in range(nModes):
+    for indMode in range(nModes):
         peak = -1.0
         for k in range(Nfft):
-            mag = spectrum[n, k].real ** 2 + spectrum[n, k].imag ** 2
+            mag = spectrum[indMode, k].real ** 2 + spectrum[indMode, k].imag ** 2
             if mag > peak:
                 peak = mag
-                indPeak[n] = k
+                indPeak[indMode] = k
 
     return indPeak
 

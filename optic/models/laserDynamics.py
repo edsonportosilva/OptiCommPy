@@ -23,7 +23,7 @@ from numba import njit
 from scipy.linalg import expm, solve_discrete_lyapunov
 
 
-def laserStateSpace(lw, alpha, fR, K, fcross=0, gammaI=0):
+def laserStateSpace(lw, alpha, fR, K, fCross=0, gammaI=0):
     r"""
     Continuous-time state-space model given by the rate equations of a semiconductor laser.
 
@@ -39,7 +39,7 @@ def laserStateSpace(lw, alpha, fR, K, fcross=0, gammaI=0):
         Relaxation resonance frequency :math:`f_R` [Hz].
     K : float
         K factor [s], which gives the damping of the relaxation oscillations.
-    fcross : float, optional
+    fCross : float, optional
         Frequency :math:`f_{cross}` [Hz] below which the low-frequency noise is larger than
         the one of the Lorentzian linewidth. [default: 0 Hz, i.e. no low-frequency noise]
     gammaI : float, optional
@@ -122,8 +122,8 @@ def laserStateSpace(lw, alpha, fR, K, fcross=0, gammaI=0):
 
     [2] C. Henry, "Phase noise in semiconductor lasers," Journal of Lightwave Technology, vol. 4, no. 3, pp. 298-311, 1986, doi: 10.1109/JLT.1986.1074721.
     """
-    if lw < 0 or fcross < 0:
-        logg.error("The laser linewidth and fcross must not be negative.")
+    if lw < 0 or fCross < 0:
+        logg.error("The laser linewidth and fCross must not be negative.")
         return None, None
     if fR <= 0 or K <= 0:
         logg.error("The resonance frequency fR and the K factor must be positive.")
@@ -150,7 +150,7 @@ def laserStateSpace(lw, alpha, fR, K, fcross=0, gammaI=0):
 
     lwST = lw / (1 + (alpha * G / omegaR) ** 2)  # Schawlow-Townes linewidth
     S = np.diag(
-        [(2 * np.pi) ** 3 * lw * fcross**2, 2 * np.pi * lwST, 2 * np.pi * lwST, 0.0]
+        [(2 * np.pi) ** 3 * lw * fCross**2, 2 * np.pi * lwST, 2 * np.pi * lwST, 0.0]
     )
 
     return F, S
@@ -295,7 +295,7 @@ def minStableDamping(fR, Ts, maxRadius=0.999):
     return (2 * np.pi) ** 2 * Ts + (1 - maxRadius**2) / (Ts * fR**2)
 
 
-def laserNoiseSpectra(f, lw, alpha, fR, K, fcross=0, gammaI=0):
+def laserNoiseSpectra(f, lw, alpha, fR, K, fCross=0, gammaI=0):
     r"""
     Theoretical spectra of the frequency and intensity noise of a semiconductor laser.
 
@@ -303,7 +303,7 @@ def laserNoiseSpectra(f, lw, alpha, fR, K, fcross=0, gammaI=0):
     ----------
     f : np.array
         Frequencies [Hz], larger than zero.
-    lw, alpha, fR, K, fcross, gammaI : float
+    lw, alpha, fR, K, fCross, gammaI : float
         Parameters of the laser (see :func:`laserStateSpace`).
 
     Returns
@@ -339,7 +339,7 @@ def laserNoiseSpectra(f, lw, alpha, fR, K, fcross=0, gammaI=0):
     ----------
     [1] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
     """
-    F, S = laserStateSpace(lw, alpha, fR, K, fcross, gammaI)
+    F, S = laserStateSpace(lw, alpha, fR, K, fCross, gammaI)
     if F is None:
         return None, None
 
@@ -349,7 +349,7 @@ def laserNoiseSpectra(f, lw, alpha, fR, K, fcross=0, gammaI=0):
     lwST = S[1, 1] / (2 * np.pi)
 
     D2 = (omegaR**2 - omega**2) ** 2 + (K * fR**2 * omega) ** 2
-    lowFreqNoise = lw / np.pi * (2 * np.pi * fcross / omega) ** 2
+    lowFreqNoise = lw / np.pi * (2 * np.pi * fCross / omega) ** 2
 
     Sf = lwST / np.pi * (1 + (alpha * omegaR * G) ** 2 / D2) + lowFreqNoise
     RIN = 16 * np.pi * lwST * (omega**2 + gammaN**2) / D2
@@ -454,7 +454,7 @@ def kalmanLaserModel(param, Ts, ambiguity):
     alpha = getattr(param, "alpha", 3)
     fR = getattr(param, "fR", 1e9)
     K = getattr(param, "K", 0.1e-9)
-    fcross = getattr(param, "fcross", 100e3)
+    fCross = getattr(param, "fCross", 100e3)
     foStd = getattr(param, "foStd", 10e6)
     method = getattr(param, "discretization", "euler")
 
@@ -464,7 +464,7 @@ def kalmanLaserModel(param, Ts, ambiguity):
             logg.info(f"K factor increased to {Kmin*1e9:.2f} ns to have a stable EKF.")
             K = Kmin
 
-    F, S = laserStateSpace(lw, alpha, fR, K, fcross)
+    F, S = laserStateSpace(lw, alpha, fR, K, fCross)
     if F is None:
         return None
     A, Q = discretizeStateSpace(F, S, Ts, method)

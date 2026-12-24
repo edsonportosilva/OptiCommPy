@@ -1039,7 +1039,7 @@ def semiconductorLaser(param=None):
         - param.alpha : linewidth enhancement factor [default: 3]
         - param.fR : relaxation resonance frequency [Hz] [default: 1 GHz]
         - param.K : K factor, which gives the damping of the relaxation oscillations [s] [default: 0.1 ns]
-        - param.fcross : frequency below which the low-frequency noise exceeds the noise of the Lorentzian linewidth [Hz] [default: 0 Hz, i.e. no low-frequency noise]
+        - param.fCross : frequency below which the low-frequency noise exceeds the noise of the Lorentzian linewidth [Hz] [default: 0 Hz, i.e. no low-frequency noise]
         - param.gammaI : damping rate of the intensity, between 0 and K*fR^2 [1/s] [default: 0]
         - param.Fs : sampling rate [samples/s]
         - param.Ns : number of signal samples [default: 1e3]
@@ -1112,14 +1112,14 @@ def semiconductorLaser(param=None):
     alpha = getattr(param, "alpha", 3)  # Linewidth enhancement factor
     fR = getattr(param, "fR", 1e9)  # Relaxation resonance frequency in Hz
     K = getattr(param, "K", 0.1e-9)  # K factor in s
-    fcross = getattr(param, "fcross", 0)  # Crossing frequency of the noises in Hz
+    fCross = getattr(param, "fCross", 0)  # Crossing frequency of the noises in Hz
     gammaI = getattr(param, "gammaI", 0)  # Damping rate of the intensity in 1/s
     Ns = int(getattr(param, "Ns", 1000))  # Number of samples of the signal
     seed = getattr(param, "seed", None)  # Seed for the random number generator
     freqShift = getattr(param, "freqShift", 0)  # Frequency shift in Hz
 
     # State-space model of the laser, with the state [Ω, ϕ, ρ, N]
-    F, S = laserStateSpace(lw, alpha, fR, K, fcross, gammaI)
+    F, S = laserStateSpace(lw, alpha, fR, K, fCross, gammaI)
     if F is None:
         return None
     A, Q = discretizeStateSpace(F, S, 1 / Fs)

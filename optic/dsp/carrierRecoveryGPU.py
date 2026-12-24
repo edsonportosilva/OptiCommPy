@@ -52,22 +52,22 @@ bpsKernels = cp.RawModule(
 //   cRe, cIm  : if separable, values of the real and of the imaginary parts of the points.
 //               Otherwise, the point m of the constellation is cRe[m] + j * cIm[m].
 //   size      : number of threads with work to do (test phases x symbols).
-//   nSymb     : number of symbols.
+//   nSymbols  : number of symbols.
 //   nRe, nIm  : number of elements of cRe and cIm.
 //   separable : 1 if the constellation is a grid, and 0 otherwise.
 // Output
 //   dmin      : squared distances, where those of the test phase b and symbol n are in the
-//               position b * nSymb + n.
+//               position b * nSymbols + n.
 extern "C" __global__ void minDistances(
     const float2* x, const float2* rot, const float* cRe, const float* cIm,
-    float* dmin, const int size, const int nSymb, const int nRe, const int nIm,
+    float* dmin, const int size, const int nSymbols, const int nRe, const int nIm,
     const int separable)
 {
     const int thread = blockIdx.x * blockDim.x + threadIdx.x;
     if (thread >= size) return;
 
-    const float2 s = x[thread %% nSymb];    // symbol
-    const float2 r = rot[thread / nSymb];  // rotation of the test phase
+    const float2 s = x[thread %% nSymbols];   // symbol
+    const float2 r = rot[thread / nSymbols];  // rotation of the test phase
 
     // complex product s * r
     const float re = s.x * r.x - s.y * r.y;
@@ -111,7 +111,7 @@ extern "C" __global__ void minDistances(
 // Inputs
 //   dmin      : squared distances calculated by minDistances.
 //   nOut      : number of symbols whose phase is estimated.
-//   nSymb     : number of symbols in dmin, nOut + windowLen - 1. The additional ones are
+//   nSymbols  : number of symbols in dmin, nOut + windowLen - 1. The additional ones are
 //               needed to complete the windows, such that the window of the output n is
 //               centered at the symbol n + (windowLen - 1) / 2 of dmin.
 //   windowLen : length of the averaging window.
@@ -119,7 +119,7 @@ extern "C" __global__ void minDistances(
 // Output
 //   ind       : index of the test phase selected for each symbol.
 extern "C" __global__ void bestPhase(
-    const float* dmin, int* ind, const int nOut, const int nSymb,
+    const float* dmin, int* ind, const int nOut, const int nSymbols,
     const int windowLen, const int B)
 {
     // first symbol of this thread
@@ -135,7 +135,7 @@ extern "C" __global__ void bestPhase(
 
     for (int b = 0; b < B; b++) {
         // distances of the test phase b, from the first symbol of this thread
-        const float* d = dmin + (size_t)b * nSymb + start;
+        const float* d = dmin + (size_t)b * nSymbols + start;
 
         // sum over the window of the first symbol
         float sum = 0;
@@ -175,7 +175,7 @@ def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
 
     Returns
     -------
-    θ : real-valued np.array
+    phaseEst : real-valued np.array
         Time-varying estimated phase-shifts.
 
     Notes
@@ -204,11 +204,11 @@ def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
     ----------
     [1] T. Pfau, S. Hoffmann, e R. Noé, “Hardware-efficient coherent digital receiver concept with feedforward carrier recovery for M-QAM constellations”, Journal of Lightwave Technology, vol. 27, nº 8, p. 989–999, 2009, doi: 10.1109/JLT.2008.2010511.
     """
-    nSymb, nModes = sigIn.shape
+    nSymbols, nModes = sigIn.shape
     windowLen = 2 * N + 1
 
-    ϕ_test = np.arange(0, B) * (2 * np.pi / symmetry) / B  # test phases
-    rotations = cp.asarray(np.exp(1j * ϕ_test), dtype=cp.complex64)
+    testPhases = np.arange(0, B) * (2 * np.pi / symmetry) / B  # test phases
+    rotations = cp.asarray(np.exp(1j * testPhases), dtype=cp.complex64)
 
     # square QAM constellations are the grid formed by their real and imaginary parts
     constSymb = np.asarray(constSymb)
@@ -223,18 +223,18 @@ def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
     constImag = cp.asarray(constImag, dtype=cp.float32)
 
     # pad start and end of the signal with zeros
-    x = cp.zeros((nModes, nSymb + 2 * N), dtype=cp.complex64)
-    x[:, N : N + nSymb] = cp.asarray(sigIn).T
+    x = cp.zeros((nModes, nSymbols + 2 * N), dtype=cp.complex64)
+    x[:, N : N + nSymbols] = cp.asarray(sigIn).T
 
     minDistances = bpsKernels.get_function("minDistances")
     bestPhase = bpsKernels.get_function("bestPhase")
 
-    dmin = cp.empty(B * (min(BLOCK_SIZE, nSymb) + 2 * N), dtype=cp.float32)
-    indRot = cp.empty((nModes, nSymb), dtype=cp.int32)
+    dmin = cp.empty(B * (min(BLOCK_SIZE, nSymbols) + 2 * N), dtype=cp.float32)
+    indRot = cp.empty((nModes, nSymbols), dtype=cp.int32)
 
-    for mode in range(nModes):
-        for start in range(0, nSymb, BLOCK_SIZE):
-            nOut = min(BLOCK_SIZE, nSymb - start)
+    for indMode in range(nModes):
+        for start in range(0, nSymbols, BLOCK_SIZE):
+            nOut = min(BLOCK_SIZE, nSymbols - start)
             nIn = nOut + 2 * N  # symbols within the windows of the block
             size = B * nIn
 
@@ -242,7 +242,7 @@ def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
             launchKernel(
                 minDistances,
                 size,
-                x[mode, start : start + nIn],
+                x[indMode, start : start + nIn],
                 rotations,
                 constReal,
                 constImag,
@@ -258,11 +258,11 @@ def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
                 bestPhase,
                 ceilDiv(nOut, CHUNK),
                 dmin,
-                indRot[mode, start : start + nOut],
+                indRot[indMode, start : start + nOut],
                 nOut,
                 nIn,
                 windowLen,
                 B,
             )
 
-    return ϕ_test[cp.asnumpy(indRot).T]
+    return testPhases[cp.asnumpy(indRot).T]

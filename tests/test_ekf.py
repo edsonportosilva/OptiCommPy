@@ -25,14 +25,14 @@ def params(**kwargs):
     return param
 
 
-def transmit(laser, SNR, nSymb=50000, nModes=1, M=16, constType="qam", seed=0, **kwargs):
+def transmit(laser, SNR, nSymbols=50000, nModes=1, M=16, constType="qam", seed=0, **kwargs):
     """Received symbols, transmitted symbols and phase, given by a model of the laser."""
     rng = np.random.default_rng(seed)
     constSymb = pnorm(grayMapping(M, constType))
-    symbTx = constSymb[rng.integers(0, M, (nSymb, nModes))]
+    symbTx = constSymb[rng.integers(0, M, (nSymbols, nModes))]
 
-    E = laser(params(Fs=Rs, Ns=nSymb, P=30, seed=seed + 1, **kwargs))  # 1 W
-    noise = rng.normal(size=(nSymb, nModes)) + 1j * rng.normal(size=(nSymb, nModes))
+    E = laser(params(Fs=Rs, Ns=nSymbols, P=30, seed=seed + 1, **kwargs))  # 1 W
+    noise = rng.normal(size=(nSymbols, nModes)) + 1j * rng.normal(size=(nSymbols, nModes))
     sig = symbTx * E[:, None] + 10 ** (-SNR / 20) / np.sqrt(2) * noise
 
     return sig, symbTx, np.unwrap(np.angle(E))
@@ -74,7 +74,7 @@ def ekfParam(**kwargs):
 
 @pytest.mark.parametrize("discretization", ["euler", "exact"])
 def test_filter_is_equivalent_to_the_matrix_equations(discretization):
-    sig, _, _ = transmit(semiconductorLaser, 18, nSymb=2000)
+    sig, _, _ = transmit(semiconductorLaser, 18, nSymbols=2000)
     constSymb = pnorm(grayMapping(16, "qam"))
     A, Q, P0 = kalmanLaserModel(ekfParam(discretization=discretization), 1 / Rs, np.pi / 2)
     noiseVar = np.array([10**-1.8])
@@ -136,7 +136,7 @@ def test_snr_estimate(M, constType, SNR):
 def test_ekf_outperforms_the_algorithms_for_lorentzian_lasers(discretization):
     # laser of Fig. 8: 500 kHz, 1 GHz, 0.1 ns, with 16-QAM at 28 GBd
     laser = {"lw": 500e3, "alpha": 3, "fR": 1e9, "K": 0.1e-9}
-    sig, symbTx, phase = transmit(semiconductorLaser, 20, nSymb=100000, **laser)
+    sig, symbTx, phase = transmit(semiconductorLaser, 20, nSymbols=100000, **laser)
 
     def run(**kwargs):
         sigOut, phaseEst = cpr(sig, ekfParam(**kwargs))
@@ -156,7 +156,7 @@ def test_ekf_outperforms_the_algorithms_for_lorentzian_lasers(discretization):
 def test_ekf_recovers_the_resonance_peak_of_the_frequency_noise():
     # Fig. 9(a): the DDPLL underestimates the peak by about one order of magnitude
     laser = {"lw": 500e3, "alpha": 3, "fR": 1e9, "K": 0.1e-9}
-    sig, _, _ = transmit(semiconductorLaser, 20, nSymb=2**17, **laser)
+    sig, _, _ = transmit(semiconductorLaser, 20, nSymbols=2**17, **laser)
 
     peak = {}
     for alg in ("ekf", "ddpll"):
@@ -198,7 +198,7 @@ def test_ekf_tracks_both_laser_models(model, nModes, M, constType, SNR):
 
 
 def test_ekf_with_lorentzian_laser_is_not_worse_than_the_ddpll():
-    sig, _, phase = transmit(basicLaserModel, 18, nSymb=200000, lw=500e3)
+    sig, _, phase = transmit(basicLaserModel, 18, nSymbols=200000, lw=500e3)
     mse = {}
     for alg in ("ekf", "ddpll"):
         mse[alg] = phaseMSE(cpr(sig, ekfParam(alg=alg, lw=500e3, alpha=0))[1], phase)
@@ -213,7 +213,7 @@ def test_ekf_with_lorentzian_laser_is_not_worse_than_the_ddpll():
 @pytest.mark.parametrize("discretization", ["euler", "exact"])
 def test_ekf_is_stable_for_long_signals(discretization):
     # rounding errors of recursive filters can cause a divergence after many symbols
-    sig, symbTx, _ = transmit(semiconductorLaser, 22, nSymb=600000, nModes=1)
+    sig, symbTx, _ = transmit(semiconductorLaser, 22, nSymbols=600000, nModes=1)
     sigOut, phaseEst = cpr(sig, ekfParam(discretization=discretization))
 
     assert np.all(np.isfinite(phaseEst))
@@ -249,7 +249,7 @@ def test_pilots_remove_the_phase_ambiguity():
 
 
 def test_ekf_accepts_1D_signals_scaling_and_single_precision():
-    sig, _, _ = transmit(semiconductorLaser, 22, nSymb=5000)
+    sig, _, _ = transmit(semiconductorLaser, 22, nSymbols=5000)
     sigOut, phaseEst = cpr(sig, ekfParam())
     sigOut1D, phaseEst1D = cpr(sig[:, 0], ekfParam())
     np.testing.assert_array_equal(sigOut1D, sigOut[:, 0])
