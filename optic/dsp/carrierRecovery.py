@@ -516,10 +516,17 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd):
     3. Correction of the state, with the Kalman gain :math:`\mathbf{K}_n`:
 
     .. math::
-        \hat{\mathbf{x}}_n = \hat{\mathbf{x}}_n^- + \mathbf{K}_n(\mathbf{y}_n -
-        \hat{\mathbf{y}}_n^-), \quad \mathbf{K}_n = \mathbf{P}_n^-\mathbf{H}_n^T
-        \left[\mathbf{H}_n\mathbf{P}_n^-\mathbf{H}_n^T + \mathbf{R}\right]^{-1}, \quad
-        \mathbf{P}_n = (\mathbf{I} - \mathbf{K}_n\mathbf{H}_n)\mathbf{P}_n^-. \tag{4}
+        :nowrap:
+
+        \begin{equation}
+            \begin{aligned}
+            \mathbf{K}_n &= \mathbf{P}_n^-\mathbf{H}_n^T
+            \left[\mathbf{H}_n\mathbf{P}_n^-\mathbf{H}_n^T + \mathbf{R}\right]^{-1}, \\
+            \hat{\mathbf{x}}_n &= \hat{\mathbf{x}}_n^- + \mathbf{K}_n(\mathbf{y}_n -
+            \hat{\mathbf{y}}_n^-), \\
+            \mathbf{P}_n &= (\mathbf{I} - \mathbf{K}_n\mathbf{H}_n)\mathbf{P}_n^-.
+            \end{aligned} \tag{4}
+        \end{equation}
 
     In (4), :math:`\mathbf{y}_n` has the real and imaginary parts of the symbol,
     :math:`\mathbf{R} = (\sigma_v^2/2)\mathbf{I}`, and :math:`\mathbf{H}_n` is the Jacobian of
@@ -529,10 +536,16 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd):
     not null. The matrix inversion lemma reduces (4) to scalar operations:
 
     .. math::
-        \hat{\mathbf{x}}_n = \hat{\mathbf{x}}_n^- + \mathbf{g}_n\,
-        \mathrm{Im}\{z_n\hat{r}_n^*\}, \quad
-        \mathbf{g}_n = \frac{\mathbf{p}_n}{|\hat{r}_n|^2 p_{\phi} + \sigma_v^2/2}, \quad
-        \mathbf{P}_n = \mathbf{P}_n^- - |\hat{r}_n|^2\mathbf{g}_n\mathbf{p}_n^T, \tag{5}
+        :nowrap:
+
+        \begin{equation}
+            \begin{aligned}
+            \mathbf{g}_n &= \frac{\mathbf{p}_n}{|\hat{r}_n|^2 p_{\phi} + \sigma_v^2/2}, \\
+            \hat{\mathbf{x}}_n &= \hat{\mathbf{x}}_n^- + \mathbf{g}_n\,
+            \mathrm{Im}\{z_n\hat{r}_n^*\}, \\
+            \mathbf{P}_n &= \mathbf{P}_n^- - |\hat{r}_n|^2\mathbf{g}_n\mathbf{p}_n^T,
+            \end{aligned} \tag{5}
+        \end{equation}
 
     where :math:`\mathbf{p}_n` is the column of :math:`\mathbf{P}_n^-` that corresponds to the
     phase, and :math:`p_\phi` is the variance of the phase. The error signal is the same

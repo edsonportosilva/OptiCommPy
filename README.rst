@@ -64,8 +64,8 @@ Features
        (Maxwell-Boltzmann); NRZ, RC and RRC pulse shaping; OFDM modulation and demodulation
    * - **Transmitters**
      - WDM transmitter with multiple channels and polarization modes, optical PAM transmitter,
-       laser model with phase noise and relative intensity noise (RIN), DAC with quantization
-       and ENOB
+       laser models with phase noise and relative intensity noise (RIN), including the relaxation
+       oscillations of semiconductor lasers, DAC with quantization and ENOB
    * - **Optical and optoelectronic devices**
      - Phase modulator, Mach-Zehnder modulator (MZM), IQ modulator, polarization beam splitter,
        90° optical hybrid, variable optical attenuator, PIN photodiode (shot and thermal noise,
@@ -82,7 +82,7 @@ Features
      - Resampling, matched filtering, Gardner clock recovery, chromatic dispersion compensation,
        N×N MIMO adaptive equalization (CMA, RDE, NLMS, DD-LMS, DA-RDE, RLS, DD-RLS), Manakov
        digital backpropagation, frequency offset estimation, carrier phase recovery (blind phase
-       search, DD-PLL, Viterbi & Viterbi), sequence synchronization
+       search, DD-PLL, extended Kalman filter, Viterbi & Viterbi), sequence synchronization
    * - **IM-DD DSP**
      - Feedforward (FFE), decision feedback (DFE) and Volterra equalizers, maximum likelihood
        sequence estimation (MLSE)
