@@ -37,6 +37,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- **Carrier phase recovery:** `cpr` shows the available algorithms and returns `None` if `param.alg` is unknown, instead of failing with an `UnboundLocalError`.
 - **Perturbation models:** `calcPertCoeffMatrix` and `perturbationNLIN` failed with `powerWeighted=True`. With this option, the coefficients are now calculated by numerical integration of the exact expression for Gaussian pulses (Eq. (6) of Z. Tao et al., JLT 2015), with the exponential power profile of the spans and without the large-dispersion approximation of the standard calculation. The parameter `powerWeightN` is no longer used.
 - **Perturbation models:** in `calcNLINperturbation`, `calcNLINperturbationSimplified` and `perturbationNLIN`, the self-phase modulation term used the power of the symbol at the edge of the memory instead of the current symbol, and the additive cross-phase modulation term was `x[0]|y[n]|^2` instead of `y[0]y[m]^*x[m]`. The results are different from the previous versions, and closer to split-step simulations.
 - `encodeLDPC` did not find the ALIST file of the codes with rate 9/10.

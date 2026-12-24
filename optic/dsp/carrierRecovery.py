@@ -225,7 +225,11 @@ def cpr(sigIn, param=None, symbTx=None):
         else:
             phaseEst = viterbi(sigIn, N)
     else:
-        logg.error("CPR algorithm incorrectly specified.")
+        logg.error(
+            "Unknown CPR algorithm: %s. Use 'bps', 'bpsGPU', 'ddpll', 'ekf' or 'viterbi'.",
+            alg,
+        )
+        return None
     phaseEst = np.unwrap(symmetry * phaseEst, axis=0) / symmetry
 
     discard = (

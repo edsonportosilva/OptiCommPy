@@ -198,3 +198,12 @@ def test_cpr_compensates_the_frequency_offset_of_apsk(M, SNR, foNorm):
         errors.append(np.mean(np.argmin(dist, axis=1) != indTx[200:-200]))
 
     assert min(errors) < 5e-3
+
+
+def test_unknown_algorithm(caplog):
+    param = parameters()
+    param.alg = "unknown"
+    param.runFOE = False
+
+    assert cpr(np.ones((100, 1), dtype=complex), param) is None
+    assert "Unknown CPR algorithm: unknown" in caplog.text
