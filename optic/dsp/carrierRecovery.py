@@ -23,10 +23,10 @@ from scipy.fft import fft, next_fast_len
 
 from optic.comm.modulation import grayMapping, rotationalSymmetry
 from optic.dsp.core import (
+    freqShift,
     movingAverage,
     mthPower,
     pnorm,
-    removeFrequencyOffset,
     spectralPeak,
 )
 from optic.dsp.estimation import estimateNoiseVar
@@ -732,8 +732,10 @@ def fourthPowerFOE(sigIn, Fs, M=4):
     indFO = spectralPeak(spectrum)
     indFO[indFO >= (Nfft + 1) // 2] -= Nfft  # negative frequencies
 
-    foNorm = indFO / (Nfft * M)  # normalized by the sampling frequency
-    sigOut = removeFrequencyOffset(sigIn, foNorm)
-    fo = foNorm * Fs
+    fo = indFO * Fs / (Nfft * M)
+
+    sigOut = np.empty_like(sigIn)
+    for n in range(sigIn.shape[1]):
+        sigOut[:, n] = freqShift(sigIn[:, n], -fo[n], Fs)
 
     return (sigOut[:, 0], fo[0]) if input1D else (sigOut, fo)

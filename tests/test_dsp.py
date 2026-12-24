@@ -302,6 +302,16 @@ class TestFrequencyShift:
 
         np.testing.assert_allclose(y, x, atol=1e-9)
 
+    @pytest.mark.parametrize("N", [1, 1023, 1024, 5000])
+    @pytest.mark.parametrize("dtype", [np.float64, np.complex64, np.complex128])
+    def test_freqShift_multiplies_the_signal_by_a_complex_exponential(self, N, dtype):
+        Fs, deltaF = 32e9, -1.234e9
+        x = np.random.default_rng(3).normal(size=N).astype(dtype)
+
+        expected = x * np.exp(2j * np.pi * deltaF / Fs * np.arange(N))
+
+        np.testing.assert_allclose(freqShift(x, deltaF, Fs), expected, atol=1e-10)
+
 
 class TestMovingAverage:
     def test_moving_average_of_a_constant_signal_is_the_constant(self):

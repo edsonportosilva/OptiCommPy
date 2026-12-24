@@ -39,7 +39,6 @@ Core digital signal processing utilities (:mod:`optic.dsp.core`)
    estimateWhiteningFilter -- Estimate the coefficients of a whitening filter using the autocorrelation method.
    mthPower                -- Calculate the M-th power of each mode of a signal.
    spectralPeak            -- Find the index of the largest magnitude of each row of a spectrum.
-   removeFrequencyOffset   -- Remove the frequency offset of each mode of a signal.
    checkModulatorInputs    -- Check the inputs of the optical modulator models.
 """
 
@@ -1745,7 +1744,7 @@ def freqShift(x, deltaF, Fs):
     Parameters
     ----------
     x : np.array
-        Input signal.
+        Input signal, with a single mode.
     deltaF : float
         Frequency shift (Hz).
     Fs : float
@@ -1767,9 +1766,25 @@ def freqShift(x, deltaF, Fs):
         Y(f) = X(f - \Delta f), \tag{1}
 
     where :math:`F_s` is the sampling frequency.
+
+    To calculate only a few exponentials, the signal is divided into blocks of :math:`L`
+    samples. With :math:`n = n_0 + k`, where :math:`n_0` is the first sample of the block,
+
+    .. math::
+        e^{j\omega n} = e^{j\omega n_0}\, e^{j\omega k}, \quad k = 0, \ldots, L - 1, \tag{2}
+
+    where :math:`\omega = 2\pi\Delta f/F_s`, and the second factor is a table shared by all
+    the blocks.
     """
-    t = np.arange(len(x)) * (1 / Fs)
-    y = x * np.exp(1j * 2 * np.pi * deltaF * t)
+    blockLen = 1024
+    omega = 2 * np.pi * deltaF / Fs
+    table = np.exp(1j * omega * np.arange(blockLen))
+    y = np.empty(len(x), dtype=np.complex128)
+
+    for start in range(0, len(x), blockLen):
+        rotStart = np.exp(1j * omega * start)
+        for k in range(min(blockLen, len(x) - start)):
+            y[start + k] = x[start + k] * (rotStart * table[k])
 
     return y
 
@@ -2120,44 +2135,6 @@ def spectralPeak(spectrum):
                 indPeak[n] = k
 
     return indPeak
-
-
-@njit(fastmath=True, cache=True)
-def removeFrequencyOffset(sigIn, foNorm, blockLen=1024):
-    """
-    Remove the frequency offset of each mode of a signal.
-
-    The complex exponential is factored as the product of its value at the beginning of
-    each block by a table with its values within a block. Only a few exponentials are
-    calculated, without the error accumulation of a recursive oscillator.
-
-    Parameters
-    ----------
-    sigIn : complex-valued np.array
-        Input signal, with shape (nSymbols, nModes).
-    foNorm : real-valued np.array
-        Frequency offset of each mode, normalized by the sampling frequency.
-    blockLen : int, optional
-        Length of the blocks. [default: 1024]
-
-    Returns
-    -------
-    complex-valued np.array
-        Signal without the frequency offsets, with the type of the input.
-    """
-    nSymbols, nModes = sigIn.shape
-    sigOut = np.empty_like(sigIn)
-
-    for n in range(nModes):
-        omega = -2 * np.pi * foNorm[n]
-        table = np.exp(1j * omega * np.arange(blockLen))
-
-        for start in range(0, nSymbols, blockLen):
-            rotStart = np.exp(1j * omega * start)
-            for k in range(min(blockLen, nSymbols - start)):
-                sigOut[start + k, n] = sigIn[start + k, n] * (rotStart * table[k])
-
-    return sigOut
 
 
 def checkModulatorInputs(Ei, u):
