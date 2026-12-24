@@ -37,6 +37,10 @@ Core digital signal processing utilities (:mod:`optic.dsp.core`)
    levinson                -- Solve the Toeplitz system of equations using the Levinson-Durbin algorithm.
    autocorr                -- Estimate the autocorrelation coefficients of a signal.
    estimateWhiteningFilter -- Estimate the coefficients of a whitening filter using the autocorrelation method.
+   mthPower                -- Calculate the M-th power of each mode of a signal.
+   spectralPeak            -- Find the index of the largest magnitude of each row of a spectrum.
+   removeFrequencyOffset   -- Remove the frequency offset of each mode of a signal.
+   checkModulatorInputs    -- Check the inputs of the optical modulator models.
 """
 
 """Digital signal processing utilities."""
@@ -2040,3 +2044,150 @@ def estimateWhiteningFilter(x, nTaps):
     r = autocorr(x, nTaps)
     w = levinson(r, nTaps)
     return w
+
+
+@njit(fastmath=True, cache=True)
+def mthPower(sigIn, M, Nfft):
+    """
+    Calculate the M-th power of each mode of a signal, padded with zeros.
+
+    The modes are normalized by their peak amplitudes, so that the result can be stored
+    in single precision without overflow for any M. This does not affect the location
+    of the spectral peaks.
+
+    Parameters
+    ----------
+    sigIn : complex-valued np.array
+        Input signal, with shape (nSymbols, nModes).
+    M : int
+        Power order.
+    Nfft : int
+        Length of the output.
+
+    Returns
+    -------
+    complex-valued np.array
+        M-th power of the signal, with shape (nModes, Nfft).
+    """
+    nSymbols, nModes = sigIn.shape
+    sigPow = np.zeros((nModes, Nfft), dtype=np.complex64)
+
+    for n in range(nModes):
+        peak = 0.0
+        for k in range(nSymbols):
+            peak = max(peak, sigIn[k, n].real ** 2 + sigIn[k, n].imag ** 2)
+        scale = 1 / np.sqrt(peak) if peak > 0 else 1.0
+
+        for k in range(nSymbols):
+            # exponentiation by squaring
+            base = complex(sigIn[k, n]) * scale
+            power = 1.0 + 0.0j
+            exponent = M
+            while exponent > 1:
+                if exponent & 1:
+                    power *= base
+                base *= base
+                exponent >>= 1
+            sigPow[n, k] = power * base
+
+    return sigPow
+
+
+@njit(fastmath=True, cache=True)
+def spectralPeak(spectrum):
+    """
+    Find the index of the largest magnitude of each row of a spectrum.
+
+    Parameters
+    ----------
+    spectrum : complex-valued np.array
+        Spectra, with shape (nModes, Nfft).
+
+    Returns
+    -------
+    int np.array
+        Index of the peak of each mode.
+    """
+    nModes, Nfft = spectrum.shape
+    indPeak = np.zeros(nModes, dtype=np.int64)
+
+    for n in range(nModes):
+        peak = -1.0
+        for k in range(Nfft):
+            mag = spectrum[n, k].real ** 2 + spectrum[n, k].imag ** 2
+            if mag > peak:
+                peak = mag
+                indPeak[n] = k
+
+    return indPeak
+
+
+@njit(fastmath=True, cache=True)
+def removeFrequencyOffset(sigIn, foNorm, blockLen=1024):
+    """
+    Remove the frequency offset of each mode of a signal.
+
+    The complex exponential is factored as the product of its value at the beginning of
+    each block by a table with its values within a block. Only a few exponentials are
+    calculated, without the error accumulation of a recursive oscillator.
+
+    Parameters
+    ----------
+    sigIn : complex-valued np.array
+        Input signal, with shape (nSymbols, nModes).
+    foNorm : real-valued np.array
+        Frequency offset of each mode, normalized by the sampling frequency.
+    blockLen : int, optional
+        Length of the blocks. [default: 1024]
+
+    Returns
+    -------
+    complex-valued np.array
+        Signal without the frequency offsets, with the type of the input.
+    """
+    nSymbols, nModes = sigIn.shape
+    sigOut = np.empty_like(sigIn)
+
+    for n in range(nModes):
+        omega = -2 * np.pi * foNorm[n]
+        table = np.exp(1j * omega * np.arange(blockLen))
+
+        for start in range(0, nSymbols, blockLen):
+            rotStart = np.exp(1j * omega * start)
+            for k in range(min(blockLen, nSymbols - start)):
+                sigOut[start + k, n] = sigIn[start + k, n] * (rotStart * table[k])
+
+    return sigOut
+
+
+def checkModulatorInputs(Ei, u):
+    """
+    Check the inputs of the optical modulator models.
+
+    Parameters
+    ----------
+    Ei : scalar or np.array
+        Optical field at the input of the modulator.
+    u : scalar or np.array
+        Electrical driving signal.
+
+    Returns
+    -------
+    Ei : scalar or np.array
+        Optical field (scalar fields are kept as scalars, since calcPM and
+        calcMZM broadcast them to the shape of u).
+    u : np.array
+        Electrical driving signal as an array.
+
+    """
+    try:
+        u.shape
+    except AttributeError:
+        u = np.array([u])
+
+    if np.ndim(Ei) == 0:
+        Ei = Ei[()] if isinstance(Ei, np.ndarray) else Ei  # 0-d array -> scalar
+    else:
+        assert Ei.shape == u.shape, "Ei and u need to have the same dimensions"
+
+    return Ei, u

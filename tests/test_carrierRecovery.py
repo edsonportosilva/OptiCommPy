@@ -2,8 +2,8 @@
 import numpy as np
 import pytest
 
-from optic.comm.modulation import grayMapping
-from optic.dsp.carrierRecovery import cpr, fourthPowerFOE, rotationalSymmetry
+from optic.comm.modulation import grayMapping, rotationalSymmetry
+from optic.dsp.carrierRecovery import cpr, fourthPowerFOE
 from optic.dsp.core import pnorm
 from optic.utils import parameters
 

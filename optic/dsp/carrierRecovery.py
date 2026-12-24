@@ -11,7 +11,6 @@ DSP algorithms for carrier phase and frequency recovery (:mod:`optic.dsp.carrier
    ddpll              -- Decision-directed phase-locked loop (DD-PLL) carrier phase recovery algorithm.
    viterbi            -- Viterbi & Viterbi carrier phase recovery algorithm.
    fourthPowerFOE     -- Frequency offset (FO) estimation and compensation with the 4th-power method.
-   rotationalSymmetry -- Calculate the order of the rotational symmetry of a constellation.
    cpr                -- General function to call and configure any of the CPR algorithms in this module.
 """
 
@@ -21,8 +20,14 @@ import numpy as np
 from numba import njit
 from scipy.fft import fft, next_fast_len
 
-from optic.comm.modulation import grayMapping
-from optic.dsp.core import movingAverage, pnorm
+from optic.comm.modulation import grayMapping, rotationalSymmetry
+from optic.dsp.core import (
+    movingAverage,
+    mthPower,
+    pnorm,
+    removeFrequencyOffset,
+    spectralPeak,
+)
 
 try:
     from optic.dsp.coreGPU import checkGPU
@@ -106,7 +111,7 @@ def cpr(sigIn, param=None, symbTx=None):
     where :math:`y'` is the signal after the compensation of the frequency offset.
 
     As a constellation with rotational symmetry of order :math:`K` (see
-    :func:`rotationalSymmetry`) is invariant to rotations of :math:`2\pi/K`, blind algorithms
+    :func:`optic.comm.modulation.rotationalSymmetry`) is invariant to rotations of :math:`2\pi/K`, blind algorithms
     estimate the phase with an ambiguity of multiples of :math:`2\pi/K`. The phase is
     unwrapped assuming that it varies by less than :math:`\pi/K` between symbols. The remaining
     constant ambiguity has to be removed later, for instance, by comparison with known
@@ -210,48 +215,6 @@ def cpr(sigIn, param=None, symbTx=None):
     return (sigOut, phaseEst) if returnPhases else sigOut
 
 
-def rotationalSymmetry(constSymb, tol=1e-5):
-    r"""
-    Calculate the order of the rotational symmetry of a constellation.
-
-    Parameters
-    ----------
-    constSymb : complex-valued np.array
-        Constellation symbols.
-    tol : float, optional
-        Tolerance of the comparison between the symbols, relative to the largest
-        amplitude of the constellation. [default: 1e-5]
-
-    Returns
-    -------
-    int
-        Largest integer :math:`k` for which a rotation of :math:`2\pi/k` maps the
-        constellation onto itself, e.g. 4 for square QAM and :math:`M` for M-PSK.
-
-    Notes
-    -----
-    The constellation :math:`\mathcal{X}` has rotational symmetry of order :math:`k` if
-
-    .. math::
-        \left\{x\,e^{j2\pi/k} : x \in \mathcal{X}\right\} = \mathcal{X}. \tag{1}
-
-    Blind carrier recovery algorithms cannot distinguish phases that differ by multiples of
-    :math:`2\pi/k`. The condition is tested for :math:`k = M, M - 1, \ldots, 2`, where :math:`M`
-    is the number of symbols, and 1 is returned if there is no symmetry.
-    """
-    constSymb = np.asarray(constSymb).flatten()
-    tol = tol * np.max(np.abs(constSymb))
-
-    for k in range(len(constSymb), 1, -1):
-        rotated = constSymb * np.exp(2j * np.pi / k)
-        dist = np.abs(rotated[:, None] - constSymb[None, :])
-
-        if np.all(np.min(dist, axis=1) < tol):
-            return k
-
-    return 1
-
-
 @njit(fastmath=True, cache=True)
 def bps(sigIn, N, constSymb, B, symmetry=4):
     r"""
@@ -269,7 +232,7 @@ def bps(sigIn, N, constSymb, B, symmetry=4):
         number of test phases.
     symmetry : int, optional
         order of the rotational symmetry of the constellation (see
-        :func:`rotationalSymmetry`). [default: 4]
+        :func:`optic.comm.modulation.rotationalSymmetry`). [default: 4]
 
     Returns
     -------
@@ -524,7 +487,7 @@ def fourthPowerFOE(sigIn, Fs, M=4):
         Sampling frequency.
     M : int, optional
         M-th power order. For PSK and APSK constellations, use the order of the
-        rotational symmetry (see :func:`rotationalSymmetry`), which can be smaller than
+        rotational symmetry (see :func:`optic.comm.modulation.rotationalSymmetry`), which can be smaller than
         the number of symbols, e.g. 16 for 64-APSK. Default is 4.
 
     Returns
@@ -573,126 +536,12 @@ def fourthPowerFOE(sigIn, Fs, M=4):
 
     Nfft = next_fast_len(sigIn.shape[0])
 
-    spectrum = fft(_mthPower(sigIn, int(M), Nfft), axis=1, overwrite_x=True)
-    indFO = _spectralPeak(spectrum)
+    spectrum = fft(mthPower(sigIn, int(M), Nfft), axis=1, overwrite_x=True)
+    indFO = spectralPeak(spectrum)
     indFO[indFO >= (Nfft + 1) // 2] -= Nfft  # negative frequencies
 
     foNorm = indFO / (Nfft * M)  # normalized by the sampling frequency
-    sigOut = _removeFrequencyOffset(sigIn, foNorm)
+    sigOut = removeFrequencyOffset(sigIn, foNorm)
     fo = foNorm * Fs
 
     return (sigOut[:, 0], fo[0]) if input1D else (sigOut, fo)
-
-
-@njit(fastmath=True, cache=True)
-def _mthPower(sigIn, M, Nfft):
-    """
-    Calculate the M-th power of each mode of a signal, padded with zeros.
-
-    The modes are normalized by their peak amplitudes, so that the result can be stored
-    in single precision without overflow for any M. This does not affect the location
-    of the spectral peaks.
-
-    Parameters
-    ----------
-    sigIn : complex-valued np.array
-        Input signal, with shape (nSymbols, nModes).
-    M : int
-        Power order.
-    Nfft : int
-        Length of the output.
-
-    Returns
-    -------
-    complex-valued np.array
-        M-th power of the signal, with shape (nModes, Nfft).
-    """
-    nSymbols, nModes = sigIn.shape
-    sigPow = np.zeros((nModes, Nfft), dtype=np.complex64)
-
-    for n in range(nModes):
-        peak = 0.0
-        for k in range(nSymbols):
-            peak = max(peak, sigIn[k, n].real ** 2 + sigIn[k, n].imag ** 2)
-        scale = 1 / np.sqrt(peak) if peak > 0 else 1.0
-
-        for k in range(nSymbols):
-            # exponentiation by squaring
-            base = complex(sigIn[k, n]) * scale
-            power = 1.0 + 0.0j
-            exponent = M
-            while exponent > 1:
-                if exponent & 1:
-                    power *= base
-                base *= base
-                exponent >>= 1
-            sigPow[n, k] = power * base
-
-    return sigPow
-
-
-@njit(fastmath=True, cache=True)
-def _spectralPeak(spectrum):
-    """
-    Find the index of the largest magnitude of each row of a spectrum.
-
-    Parameters
-    ----------
-    spectrum : complex-valued np.array
-        Spectra, with shape (nModes, Nfft).
-
-    Returns
-    -------
-    int np.array
-        Index of the peak of each mode.
-    """
-    nModes, Nfft = spectrum.shape
-    indPeak = np.zeros(nModes, dtype=np.int64)
-
-    for n in range(nModes):
-        peak = -1.0
-        for k in range(Nfft):
-            mag = spectrum[n, k].real ** 2 + spectrum[n, k].imag ** 2
-            if mag > peak:
-                peak = mag
-                indPeak[n] = k
-
-    return indPeak
-
-
-@njit(fastmath=True, cache=True)
-def _removeFrequencyOffset(sigIn, foNorm, blockLen=1024):
-    """
-    Remove the frequency offset of each mode of a signal.
-
-    The complex exponential is factored as the product of its value at the beginning of
-    each block by a table with its values within a block. Only a few exponentials are
-    calculated, without the error accumulation of a recursive oscillator.
-
-    Parameters
-    ----------
-    sigIn : complex-valued np.array
-        Input signal, with shape (nSymbols, nModes).
-    foNorm : real-valued np.array
-        Frequency offset of each mode, normalized by the sampling frequency.
-    blockLen : int, optional
-        Length of the blocks. [default: 1024]
-
-    Returns
-    -------
-    complex-valued np.array
-        Signal without the frequency offsets, with the type of the input.
-    """
-    nSymbols, nModes = sigIn.shape
-    sigOut = np.empty_like(sigIn)
-
-    for n in range(nModes):
-        omega = -2 * np.pi * foNorm[n]
-        table = np.exp(1j * omega * np.arange(blockLen))
-
-        for start in range(0, nSymbols, blockLen):
-            rotStart = np.exp(1j * omega * start)
-            for k in range(min(blockLen, nSymbols - start)):
-                sigOut[start + k, n] = sigIn[start + k, n] * (rotStart * table[k])
-
-    return sigOut

@@ -171,7 +171,7 @@ def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
         Number of test phases.
     symmetry : int, optional
         Order of the rotational symmetry of the constellation (see
-        :func:`optic.dsp.carrierRecovery.rotationalSymmetry`). [default: 4]
+        :func:`optic.comm.modulation.rotationalSymmetry`). [default: 4]
 
     Returns
     -------

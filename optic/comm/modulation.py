@@ -20,6 +20,7 @@ Digital modulation utilities (:mod:`optic.comm.modulation`)
    softMapper               -- Map LLRs to soft estimates of constellation symbols with Gray mapping
    softEstimator            -- Estimate the mean and variance of the received symbols based on LLRs and a given bit mapping
    mlse                     -- Perform Maximum Likelihood Sequence Estimation (MLSE) using the Viterbi algorithm
+   rotationalSymmetry       -- Calculate the order of the rotational symmetry of a constellation
 """
 
 """Digital modulation utilities."""
@@ -876,3 +877,45 @@ def mlse(y, h, constSymb):
         currentState = pointers[n, currentState]
 
     return yMLSE
+
+
+def rotationalSymmetry(constSymb, tol=1e-5):
+    r"""
+    Calculate the order of the rotational symmetry of a constellation.
+
+    Parameters
+    ----------
+    constSymb : complex-valued np.array
+        Constellation symbols.
+    tol : float, optional
+        Tolerance of the comparison between the symbols, relative to the largest
+        amplitude of the constellation. [default: 1e-5]
+
+    Returns
+    -------
+    int
+        Largest integer :math:`k` for which a rotation of :math:`2\pi/k` maps the
+        constellation onto itself, e.g. 4 for square QAM and :math:`M` for M-PSK.
+
+    Notes
+    -----
+    The constellation :math:`\mathcal{X}` has rotational symmetry of order :math:`k` if
+
+    .. math::
+        \left\{x\,e^{j2\pi/k} : x \in \mathcal{X}\right\} = \mathcal{X}. \tag{1}
+
+    Blind carrier recovery algorithms cannot distinguish phases that differ by multiples of
+    :math:`2\pi/k`. The condition is tested for :math:`k = M, M - 1, \ldots, 2`, where :math:`M`
+    is the number of symbols, and 1 is returned if there is no symmetry.
+    """
+    constSymb = np.asarray(constSymb).flatten()
+    tol = tol * np.max(np.abs(constSymb))
+
+    for k in range(len(constSymb), 1, -1):
+        rotated = constSymb * np.exp(2j * np.pi / k)
+        dist = np.abs(rotated[:, None] - constSymb[None, :])
+
+        if np.all(np.min(dist, axis=1) < tol):
+            return k
+
+    return 1

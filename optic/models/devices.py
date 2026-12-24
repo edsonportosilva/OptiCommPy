@@ -31,6 +31,7 @@ import scipy.constants as const
 from optic.dsp.core import (
     calcMZM,
     calcPM,
+    checkModulatorInputs,
     clockSamplingInterp,
     delaySignal,
     gaussianComplexNoise,
@@ -51,39 +52,6 @@ try:
         from optic.dsp.core import firFilter
 except ImportError:
     from optic.dsp.core import firFilter
-
-
-def checkModulatorInputs(Ei, u):
-    """
-    Check the inputs of the optical modulator models.
-
-    Parameters
-    ----------
-    Ei : scalar or np.array
-        Optical field at the input of the modulator.
-    u : scalar or np.array
-        Electrical driving signal.
-
-    Returns
-    -------
-    Ei : scalar or np.array
-        Optical field (scalar fields are kept as scalars, since calcPM and
-        calcMZM broadcast them to the shape of u).
-    u : np.array
-        Electrical driving signal as an array.
-
-    """
-    try:
-        u.shape
-    except AttributeError:
-        u = np.array([u])
-
-    if np.ndim(Ei) == 0:
-        Ei = Ei[()] if isinstance(Ei, np.ndarray) else Ei  # 0-d array -> scalar
-    else:
-        assert Ei.shape == u.shape, "Ei and u need to have the same dimensions"
-
-    return Ei, u
 
 
 def pm(Ei, u, Vπ):

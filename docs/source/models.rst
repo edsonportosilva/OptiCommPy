@@ -3,7 +3,6 @@ Physical Models
 
 .. automodule:: optic.models.devices
     :members:
-    :exclude-members: checkModulatorInputs
     :noindex:
 
 .. automodule:: optic.models.channels
