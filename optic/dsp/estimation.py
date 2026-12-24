@@ -10,6 +10,7 @@ DSP algorithms for parameter estimation (:mod:`optic.dsp.estimation`)
    estimateIQImbalanceBlind -- Blind estimation of receiver IQ imbalance and IQ skew from the second-order statistics of the received signal.
    wlIdentifiabilityIndex   -- Check whether the received signal allows receiver IQ impairments to be separated from the transmitted signal.
    estimateIQSkewRef        -- Estimate the time skew between the Q and I components of each received mode using a reference signal.
+   estimateNoiseVar         -- Estimate the variance of the additive noise from the moments of the received symbols.
 """
 
 """Estimators of physical/device parameters from simulated or experimental data."""
@@ -843,3 +844,60 @@ def estimateIQSkewRef(rx, tx, param=None):
             print(line)
 
     return skew
+
+
+def estimateNoiseVar(sigIn, constSymb, px, SNR=None):
+    r"""
+    Normalize the power of the signal, excluding the noise, and estimate the noise variance.
+
+    Parameters
+    ----------
+    sigIn : complex-valued np.array
+        Received constellation symbols, with shape (nSymbols, nModes).
+    constSymb : complex-valued np.array
+        Constellation symbols, with unit average power.
+    px : np.array
+        Probabilities of the constellation symbols.
+    SNR : float, optional
+        Signal-to-noise ratio [dB]. [default: None, i.e. estimated from the symbols]
+
+    Returns
+    -------
+    sigOut : complex-valued np.array
+        Symbols in which the signal has unit power in each mode.
+    noiseVar : np.array
+        Variance of the complex additive noise of each mode, after the normalization.
+
+    Notes
+    -----
+    The SNR is estimated with the second- and fourth-order moments of the received symbols,
+    which do not depend on the phase noise. For a signal with power :math:`S` and kurtosis
+    :math:`\kappa = E[|x|^4]/E[|x|^2]^2`, and a Gaussian noise with power :math:`1 - S`,
+
+    .. math::
+        E[|y|^2] = 1, \qquad E[|y|^4] = \kappa S^2 + 4S(1-S) + 2(1-S)^2, \tag{1}
+
+    which gives
+
+    .. math::
+        S = \sqrt{\frac{2 - E[|y|^4]}{2 - \kappa}}, \qquad SNR = \frac{S}{1 - S}. \tag{2}
+
+    The estimate is limited to the interval from 0 dB to 30 dB.
+    """
+    power = np.mean(np.abs(sigIn) ** 2, axis=0)
+    power = np.where(power > 0, power, 1)
+
+    if SNR is None:
+        kurtosisTx = np.sum(px * np.abs(constSymb) ** 4)
+        kurtosisRx = np.mean(np.abs(sigIn) ** 4, axis=0) / power**2
+        S = np.sqrt(np.maximum(2 - kurtosisRx, 0) / (2 - kurtosisTx))
+        S = np.clip(S, 1 / 2, 1000 / 1001)
+        noiseVar = (1 - S) / S
+        logg.info(f"Estimated SNR (dB): {np.round(-10*np.log10(noiseVar), 2)}")
+    else:
+        noiseVar = np.full(sigIn.shape[1], 10 ** (-SNR / 10))
+
+    # the power of the received symbols is the sum of the ones of the signal and noise
+    sigOut = sigIn * np.sqrt((1 + noiseVar) / power)
+
+    return sigOut, noiseVar

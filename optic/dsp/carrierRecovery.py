@@ -9,6 +9,7 @@ DSP algorithms for carrier phase and frequency recovery (:mod:`optic.dsp.carrier
 
    bps                -- Blind phase search (BPS) carrier phase recovery algorithm.
    ddpll              -- Decision-directed phase-locked loop (DD-PLL) carrier phase recovery algorithm.
+   ekf                -- Extended Kalman filter (EKF) based on the laser rate equations.
    viterbi            -- Viterbi & Viterbi carrier phase recovery algorithm.
    fourthPowerFOE     -- Frequency offset (FO) estimation and compensation with the 4th-power method.
    cpr                -- General function to call and configure any of the CPR algorithms in this module.
@@ -28,6 +29,8 @@ from optic.dsp.core import (
     removeFrequencyOffset,
     spectralPeak,
 )
+from optic.dsp.estimation import estimateNoiseVar
+from optic.models.laserDynamics import kalmanLaserModel
 
 try:
     from optic.dsp.coreGPU import checkGPU
@@ -51,7 +54,7 @@ def cpr(sigIn, param=None, symbTx=None):
     param : optic.utils.parameters object, optional
         Configuration parameters [default: None].
 
-        - param.alg : CPR algorithm to be used ['bps', 'bpsGPU', 'ddpll', or 'viterbi'] [default: 'bps'].
+        - param.alg : CPR algorithm to be used ['bps', 'bpsGPU', 'ddpll', 'ekf', or 'viterbi'] [default: 'bps'].
         - param.shapingFactor : shaping factor, for probabilistic shaped QAM with MB distribution. [default: 0]
         - param.constType : constellation type ['qam', 'psk', or 'apsk']. [default: 'qam']
         - param.M : constellation order. [default: 4]
@@ -71,6 +74,19 @@ def cpr(sigIn, param=None, symbTx=None):
         - param.Ts : symbol period. [default: 1/32e9]
         - param.pilotInd : indexes of pilot-symbol locations.
 
+        EKF params (the ones of the laser are described in :func:`optic.models.devices.semiconductorLaser`):
+
+        - param.lw : combined linewidth of the lasers [Hz]. [default: 500 kHz]
+        - param.alpha : linewidth enhancement factor. If zero, the filter is designed for lasers with Lorentzian lineshape. [default: 3]
+        - param.fR : relaxation resonance frequency [Hz]. [default: 1 GHz]
+        - param.K : K factor of the laser [s]. [default: 0.1 ns]
+        - param.fcross : crossing frequency of the low-frequency noise, which allows the filter to track variations of the frequency offset [Hz]. [default: 100 kHz]
+        - param.foStd : standard deviation of the initial frequency offset [Hz]. [default: 10 MHz]
+        - param.SNR : signal-to-noise ratio per symbol [dB]. [default: None, i.e. estimated from the received symbols]
+        - param.discretization : discretization of the rate equations ['euler', as in the reference, or 'exact']. [default: 'euler']
+        - param.Ts : symbol period. [default: 1/32e9]
+        - param.pilotInd : indexes of pilot-symbol locations.
+
         Viterbi params:
 
         - param.N : length of the moving average window. [default: 35]
@@ -85,6 +101,8 @@ def cpr(sigIn, param=None, symbTx=None):
     phaseEst : real-valued np.array
         Time-varying estimated phase-shifts [rad]. Only returned if param.returnPhases is
         True.
+
+    If the parameters of the EKF are invalid, None is returned.
 
     Notes
     -----
@@ -102,8 +120,8 @@ def cpr(sigIn, param=None, symbTx=None):
        :func:`fourthPowerFOE`. The signal is raised to the power given by the rotational
        symmetry of the constellation for PSK and APSK, and to the 4th power otherwise.
     2. The phase :math:`\theta[k]` that compensates :math:`\phi[k]` is estimated with the
-       algorithm selected in `alg` (see :func:`bps`, :func:`ddpll` and :func:`viterbi`), and
-       the output, normalized to unit power, is
+       algorithm selected in `alg` (see :func:`bps`, :func:`ddpll`, :func:`ekf` and :func:`viterbi`),
+       and the output, normalized to unit power, is
 
     .. math::
         \hat{s}[k] = y'[k]\,e^{j\theta[k]}, \tag{2}
@@ -125,6 +143,8 @@ def cpr(sigIn, param=None, symbTx=None):
     [2] S. J. Savory, “Digital coherent optical receivers: Algorithms and subsystems”, IEEE Journal on Selected Topics in Quantum Electronics, vol. 16, nº 5, p. 1164–1179, set. 2010, doi: 10.1109/JSTQE.2010.2044751.
 
     [3] H. Meyer, Digital Communication Receivers: Synchronization, Channel estimation, and Signal Processing, Wiley 1998. Section 5.8 and 5.9.
+
+    [4] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
     """
     if symbTx is None:
         symbTx = np.zeros(sigIn.shape)
@@ -179,6 +199,15 @@ def cpr(sigIn, param=None, symbTx=None):
     if alg == "ddpll":
         logg.info(f"Running DDPLL carrier phase recovery...")
         phaseEst = ddpll(sigIn, Ts, Kv, tau1, tau2, constSymb, symbTx, pilotInd)
+    elif alg == "ekf":
+        logg.info(f"Running EKF carrier phase recovery...")
+        model = kalmanLaserModel(param, Ts, 2 * np.pi / constSymmetry)
+        if model is None:
+            return None
+        sigNorm, noiseVar = estimateNoiseVar(
+            sigIn, constSymb, px, getattr(param, "SNR", None)
+        )
+        phaseEst = ekf(sigNorm, *model, noiseVar, constSymb, symbTx, pilotInd)
     elif alg == "bps":
         logg.info(f"Running BPS carrier phase recovery...")
         phaseEst = bps(sigIn, N // 2, constSymb, B, symmetry)
@@ -422,6 +451,156 @@ def ddpll(sigIn, Ts, Kv, tau1, tau2, constSymb, symbTx, pilotInd):
             # Estimate the phase error for the next symbol
             if k < nSymbols - 1:
                 phaseEst[k + 1, n] = phaseEst[k, n] - Kv * u_f
+    return phaseEst
+
+
+@njit(fastmath=True, cache=True)
+def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd):
+    r"""
+    Extended Kalman filter (EKF) based on the rate equations of semiconductor lasers
+
+    Parameters
+    ----------
+    sigIn : complex-valued np.array
+        Received constellation symbols, in which the signal has unit power.
+    A : real-valued np.array
+        State transition matrix of the laser, with shape (4, 4).
+    Q : real-valued np.array
+        Covariance matrix of the process noise, with shape (4, 4).
+    P0 : real-valued np.array
+        Covariance matrix of the initial state, with shape (4, 4).
+    noiseVar : real-valued np.array
+        Variance of the complex additive noise of each mode.
+    constSymb : complex-valued np.array
+        Complex-valued ideal constellation symbols, with unit average power.
+    symbTx : complex-valued np.array
+        Transmitted symbol sequence.
+    pilotInd : int np.array
+        Indexes of pilot-symbol locations.
+
+    Returns
+    -------
+    phaseEst : real-valued np.array
+        Time-varying estimated phase-shifts.
+
+    Notes
+    -----
+    The filter tracks the state of the laser :math:`\mathbf{x} = [\Omega, \phi, \rho,
+    N]^T`, formed by the frequency offset, the phase, and the perturbations of the amplitude
+    and of the carrier concentration. The last two describe the relaxation oscillations,
+    so the filter is able to predict the oscillations of the phase caused by them, which
+    the filters designed for a Lorentzian lineshape cannot follow. The state and the
+    received symbols are modeled as
+
+    .. math::
+        \mathbf{x}_n = \mathbf{A}\mathbf{x}_{n-1} + \mathbf{w}_{n-1}, \qquad
+        y_n = r_n e^{j\phi_n} + v_n, \tag{1}
+
+    where :math:`r_n` is the transmitted symbol, :math:`\mathbf{w}_n` is the process noise,
+    with covariance :math:`\mathbf{Q}`, and :math:`v_n` is the additive noise, with variance
+    :math:`\sigma_v^2`. For each symbol, the algorithm has the following steps:
+
+    1. Prediction of the state and of the covariance matrix of its error:
+
+    .. math::
+        \hat{\mathbf{x}}_n^- = \mathbf{A}\hat{\mathbf{x}}_{n-1}, \qquad
+        \mathbf{P}_n^- = \mathbf{A}\mathbf{P}_{n-1}\mathbf{A}^T + \mathbf{Q}. \tag{2}
+
+    2. Decision of the transmitted symbol after the compensation of the predicted phase,
+       :math:`z_n = y_n e^{-j\hat{\phi}_n^-}`. At the pilot positions, the known symbol is
+       used.
+
+    .. math::
+        \hat{r}_n = \arg\min_{x \in \mathcal{X}} |z_n - x|. \tag{3}
+
+    3. Correction of the state, with the Kalman gain :math:`\mathbf{K}_n`:
+
+    .. math::
+        \hat{\mathbf{x}}_n = \hat{\mathbf{x}}_n^- + \mathbf{K}_n(\mathbf{y}_n -
+        \hat{\mathbf{y}}_n^-), \quad \mathbf{K}_n = \mathbf{P}_n^-\mathbf{H}_n^T
+        \left[\mathbf{H}_n\mathbf{P}_n^-\mathbf{H}_n^T + \mathbf{R}\right]^{-1}, \quad
+        \mathbf{P}_n = (\mathbf{I} - \mathbf{K}_n\mathbf{H}_n)\mathbf{P}_n^-. \tag{4}
+
+    In (4), :math:`\mathbf{y}_n` has the real and imaginary parts of the symbol,
+    :math:`\mathbf{R} = (\sigma_v^2/2)\mathbf{I}`, and :math:`\mathbf{H}_n` is the Jacobian of
+    the measurement function. As only the phase affects the measurement, the
+    second column of :math:`\mathbf{H}_n`, with the real and imaginary parts of
+    :math:`\partial y/\partial\phi = j\hat{r}_ne^{j\hat{\phi}_n^-}`, is the only one that is
+    not null. The matrix inversion lemma reduces (4) to scalar operations:
+
+    .. math::
+        \hat{\mathbf{x}}_n = \hat{\mathbf{x}}_n^- + \mathbf{g}_n\,
+        \mathrm{Im}\{z_n\hat{r}_n^*\}, \quad
+        \mathbf{g}_n = \frac{\mathbf{p}_n}{|\hat{r}_n|^2 p_{\phi} + \sigma_v^2/2}, \quad
+        \mathbf{P}_n = \mathbf{P}_n^- - |\hat{r}_n|^2\mathbf{g}_n\mathbf{p}_n^T, \tag{5}
+
+    where :math:`\mathbf{p}_n` is the column of :math:`\mathbf{P}_n^-` that corresponds to the
+    phase, and :math:`p_\phi` is the variance of the phase. The error signal is the same
+    of the :func:`ddpll`. The differences are the gain, which is optimized for each symbol,
+    and the model of the laser, which replaces the loop filter.
+
+    In [1], the frequency offset appears in the state equation (Eq. (4)) and also in the
+    measurement function, as :math:`\Omega_n n` (Eqs. (8) and (18)). As the same rotation
+    would be counted twice, here it is included only in the state equation. The modes are
+    processed independently.
+
+    With :math:`\alpha = 0` in the model of the laser, the phase does not depend on the
+    relaxation oscillations, and the algorithm is the EKF for lasers with Lorentzian
+    lineshape.
+
+    References
+    ----------
+    [1] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
+
+    [2] W.-T. Lin and D.-C. Chang, "Adaptive carrier synchronization using decision-aided Kalman filtering algorithms," IEEE Transactions on Consumer Electronics, vol. 53, no. 4, pp. 1260-1267, 2007.
+    """
+    nSymbols, nModes = sigIn.shape
+    phaseEst = np.zeros((nSymbols, nModes), dtype=np.float64)
+
+    PHI = 1  # position of the phase in the state [Ω, ϕ, ρ, N]
+
+    # Boolean mask of pilot-symbol locations (O(1) lookup inside the loop)
+    isPilot = np.zeros(nSymbols, dtype=np.bool_)
+    for ind in pilotInd:
+        if 0 <= ind < nSymbols:
+            isPilot[int(ind)] = True
+
+    for m in range(nModes):
+        x = np.zeros(4)  # state of the laser
+        P = P0.copy()  # covariance of the error of the state
+        R = noiseVar[m] / 2  # variance of the noise in each quadrature
+
+        for n in range(nSymbols):
+            # Predict the state of the laser and the covariance of its error
+            if n > 0:
+                x = A @ x
+                P = A @ P @ A.T + Q
+
+                # Rounding errors make P asymmetric, which would grow at each iteration
+                # until the filter diverges
+                P = (P + P.T) / 2
+
+            # Remove the predicted phase from the received symbol
+            z = sigIn[n, m] * np.exp(-1j * x[PHI])
+
+            # Slicer (perform hard decision on symbol)
+            if isPilot[n]:
+                decided = symbTx[n, m] + 0j
+            else:
+                decided = constSymb[np.argmin(np.abs(z - constSymb))]
+            energy = decided.real**2 + decided.imag**2
+
+            # Kalman gain and phase error signal
+            pPhi = P[:, PHI].copy()
+            gain = pPhi / (energy * pPhi[PHI] + R)
+            error = np.imag(z * np.conj(decided))
+
+            # Correct the state and the covariance of its error
+            x = x + gain * error
+            P = P - energy * np.outer(gain, pPhi)
+
+            phaseEst[n, m] = -x[PHI]  # phase-shift that compensates ϕ
+
     return phaseEst
 
 

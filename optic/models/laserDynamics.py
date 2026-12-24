@@ -10,16 +10,17 @@ State-space model of semiconductor lasers (:mod:`optic.models.laserDynamics`)
    discretizeStateSpace -- Discrete-time equivalent of a linear stochastic state-space model.
    minStableDamping     -- Smallest K factor that gives a stable Euler-Maruyama discretization.
    laserNoiseSpectra    -- Theoretical spectra of the frequency and intensity noise.
+   kalmanLaserModel     -- Matrices of the model of the laser used by the EKF.
    covarianceSqrt       -- Square root of a covariance matrix, which can be singular.
    runStateSpace        -- Calculate the states of a discrete-time linear system.
 """
 
-"""Small-signal rate equations of semiconductor lasers."""
+"""Small-signal rate equations shared by the laser model and by the carrier recovery."""
 import logging as logg
 
 import numpy as np
 from numba import njit
-from scipy.linalg import expm
+from scipy.linalg import expm, solve_discrete_lyapunov
 
 
 def laserStateSpace(lw, alpha, fR, K, fcross=0, gammaI=0):
@@ -409,3 +410,74 @@ def runStateSpace(A, x0, noise):
                 states[n, i] += A[i, j] * states[n - 1, j]
 
     return states
+
+
+def kalmanLaserModel(param, Ts, ambiguity):
+    r"""
+    Calculate the matrices of the model of the laser used by the EKF.
+
+    Parameters
+    ----------
+    param : optic.utils.parameters object
+        Parameters of the EKF (see :func:`optic.dsp.carrierRecovery.cpr`).
+    Ts : float
+        Symbol period [s].
+    ambiguity : float
+        Phase ambiguity of the constellation [rad].
+
+    Returns
+    -------
+    A, Q, P0 : np.array
+        State transition matrix, covariance of the process noise and covariance of the
+        initial state, or a single None if a parameter is invalid.
+
+    Notes
+    -----
+    With the Euler-Maruyama discretization, used in [1], the relaxation oscillations are
+    unstable if the K factor is small, e.g. below 1.4 ns at 28 GBd. In this case, as in [1],
+    the filter uses the smallest K factor that gives stable oscillations, with the
+    correct resonance frequency (see :func:`minStableDamping`).
+    The exact discretization does not have this limitation.
+
+    The initial phase is uniformly distributed within the ambiguity :math:`\theta` of the
+    constellation, which gives the variance :math:`\theta^2/12`. The relaxation oscillations
+    are initially in the steady state.
+
+    References
+    ----------
+    [1] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
+    """
+    lw = getattr(param, "lw", 500e3)
+    alpha = getattr(param, "alpha", 3)
+    fR = getattr(param, "fR", 1e9)
+    K = getattr(param, "K", 0.1e-9)
+    fcross = getattr(param, "fcross", 100e3)
+    foStd = getattr(param, "foStd", 10e6)
+    method = getattr(param, "discretization", "euler")
+
+    if method == "euler" and fR > 0:
+        Kmin = minStableDamping(fR, Ts)
+        if 0 < K < Kmin:
+            logg.info(f"K factor increased to {Kmin*1e9:.2f} ns to have a stable EKF.")
+            K = Kmin
+
+    F, S = laserStateSpace(lw, alpha, fR, K, fcross)
+    if F is None:
+        return None
+    A, Q = discretizeStateSpace(F, S, Ts, method)
+    if A is None:
+        return None
+
+    if np.max(np.abs(np.linalg.eigvals(A[2:, 2:]))) >= 1:
+        logg.error(
+            "The model of the laser is unstable for this symbol rate. "
+            "Use param.discretization = 'exact'."
+        )
+        return None
+
+    P0 = np.zeros((4, 4))
+    P0[0, 0] = (2 * np.pi * foStd) ** 2
+    P0[1, 1] = ambiguity**2 / 12
+    P0[2:, 2:] = solve_discrete_lyapunov(A[2:, 2:], Q[2:, 2:])
+
+    return np.ascontiguousarray(A), np.ascontiguousarray(Q), P0
