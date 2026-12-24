@@ -16,6 +16,7 @@ from optic.models.laserDynamics import kalmanLaserModel, laserNoiseSpectra
 from optic.utils import parameters
 
 Rs = 28e9  # symbol rate of the experiment of the article
+alphaSCL = 3  # default linewidth enhancement factor of semiconductorLaser
 
 
 def params(**kwargs):
@@ -76,7 +77,9 @@ def ekfParam(**kwargs):
 def test_filter_is_equivalent_to_the_matrix_equations(discretization):
     sig, _, _ = transmit(semiconductorLaser, 18, nSymbols=2000)
     constSymb = pnorm(grayMapping(16, "qam"))
-    A, Q, P0 = kalmanLaserModel(ekfParam(discretization=discretization), 1 / Rs, np.pi / 2)
+    A, Q, P0 = kalmanLaserModel(
+        ekfParam(alpha=alphaSCL, discretization=discretization), 1 / Rs, np.pi / 2
+    )
     noiseVar = np.array([10**-1.8])
 
     # Eqs. (14) to (18), with the inverse of the 2x2 matrix
@@ -104,15 +107,15 @@ def test_damping_is_increased_to_have_a_stable_filter(caplog):
     # "A stable SCL Kalman filter cannot be formulated for a laser with these parameters, so
     # K was set to 1.4 ns" (1.41 ns plus the margin given by the eigenvalue of 0.999)
     with caplog.at_level(logging.INFO):
-        A, _, _ = kalmanLaserModel(ekfParam(K=0.1e-9), 1 / Rs, np.pi / 2)
+        A, _, _ = kalmanLaserModel(ekfParam(alpha=alphaSCL, K=0.1e-9), 1 / Rs, np.pi / 2)
     assert "1.47 ns" in caplog.text
     np.testing.assert_allclose(np.abs(np.linalg.eigvals(A[2:, 2:])), 0.999)
 
     # nothing is changed if the filter is already stable
     caplog.clear()
     with caplog.at_level(logging.INFO):
-        kalmanLaserModel(ekfParam(K=2e-9), 1 / Rs, np.pi / 2)
-        kalmanLaserModel(ekfParam(K=0.1e-9, discretization="exact"), 1 / Rs, np.pi / 2)
+        for values in ({"K": 2e-9}, {"K": 0.1e-9, "discretization": "exact"}):
+            kalmanLaserModel(ekfParam(alpha=alphaSCL, **values), 1 / Rs, np.pi / 2)
     assert caplog.text == ""
 
 
@@ -197,6 +200,26 @@ def test_ekf_tracks_both_laser_models(model, nModes, M, constType, SNR):
     assert np.all(ser < 1.5 * serBPS + 5e-4)
 
 
+def test_lorentzian_laser_is_the_default():
+    sig, _, _ = transmit(basicLaserModel, 18, nSymbols=5000)
+    expected = cpr(sig, ekfParam(alpha=0))[1]
+
+    np.testing.assert_array_equal(cpr(sig, ekfParam())[1], expected)
+    # the parameters of the relaxation oscillations are not relevant
+    for values in ({"fR": 5e9, "K": 1e-9}, {"discretization": "exact"}):
+        np.testing.assert_allclose(cpr(sig, ekfParam(**values))[1], expected, atol=1e-9)
+
+
+@pytest.mark.parametrize("Rs", [1e9, 32e9])
+def test_lorentzian_model_is_a_random_walk_for_any_symbol_rate(Rs, caplog):
+    with caplog.at_level(logging.INFO):
+        A, Q, _ = kalmanLaserModel(ekfParam(lw=500e3, fCross=0), 1 / Rs, np.pi / 2)
+
+    assert caplog.text == ""  # the K factor is not changed
+    np.testing.assert_allclose(A[1], [1 / Rs, 1, 0, 0], atol=1e-15)
+    np.testing.assert_allclose(Q[1], [0, 2 * np.pi * 500e3 / Rs, 0, 0], atol=1e-15)
+
+
 def test_ekf_with_lorentzian_laser_is_not_worse_than_the_ddpll():
     sig, _, phase = transmit(basicLaserModel, 18, nSymbols=200000, lw=500e3)
     mse = {}
@@ -214,7 +237,7 @@ def test_ekf_with_lorentzian_laser_is_not_worse_than_the_ddpll():
 def test_ekf_is_stable_for_long_signals(discretization):
     # rounding errors of recursive filters can cause a divergence after many symbols
     sig, symbTx, _ = transmit(semiconductorLaser, 22, nSymbols=600000, nModes=1)
-    sigOut, phaseEst = cpr(sig, ekfParam(discretization=discretization))
+    sigOut, phaseEst = cpr(sig, ekfParam(alpha=alphaSCL, discretization=discretization))
 
     assert np.all(np.isfinite(phaseEst))
     for block in np.split(np.arange(len(sig)), 6):
@@ -225,7 +248,7 @@ def test_ekf_is_stable_for_long_signals(discretization):
 def test_ekf_tracks_the_frequency_offset(offset):
     # frequency and phase are recovered in a single stage, without previous FOE
     sig, symbTx, _ = transmit(semiconductorLaser, 22, freqShift=offset)
-    sigOut, phaseEst = cpr(sig, ekfParam(foStd=50e6))
+    sigOut, phaseEst = cpr(sig, ekfParam(alpha=alphaSCL, foStd=50e6))
 
     slope = np.polyfit(np.arange(len(sig)) / Rs, phaseEst[:, 0], 1)[0]
     assert -slope / (2 * np.pi) == pytest.approx(offset, abs=1e6)
@@ -234,18 +257,19 @@ def test_ekf_tracks_the_frequency_offset(offset):
 
 def test_ekf_after_the_frequency_offset_estimation():
     sig, symbTx, _ = transmit(semiconductorLaser, 22, nModes=2, freqShift=1.5e9)
-    sigOut, _ = cpr(sig, ekfParam(runFOE=True))
+    sigOut, _ = cpr(sig, ekfParam(alpha=alphaSCL, runFOE=True))
     assert np.all(performance(sigOut, symbTx) < 1e-3)
 
 
 def test_pilots_remove_the_phase_ambiguity():
     sig, symbTx, _ = transmit(semiconductorLaser, 22, nModes=2)
     sig = 1j * sig
-    sigOut, _ = cpr(sig, ekfParam(pilotInd=np.arange(0, len(sig), 32)), symbTx)
+    pilotInd = np.arange(0, len(sig), 32)
+    sigOut, _ = cpr(sig, ekfParam(alpha=alphaSCL, pilotInd=pilotInd), symbTx)
 
     # small errors without any correction of the phase of the output
     assert np.mean(np.abs(sigOut - symbTx)[2000:] ** 2) < 0.02
-    assert np.mean(np.abs(cpr(sig, ekfParam())[0] - symbTx)[2000:] ** 2) > 0.5
+    assert np.mean(np.abs(cpr(sig, ekfParam(alpha=alphaSCL))[0] - symbTx)[2000:] ** 2) > 0.5
 
 
 def test_ekf_accepts_1D_signals_scaling_and_single_precision():
@@ -268,7 +292,7 @@ def test_ekf_accepts_1D_signals_scaling_and_single_precision():
         ({"K": 0}, "K factor"),
         ({"lw": -1}, "linewidth"),
         ({"discretization": "rk4"}, "discretization"),
-        ({"fR": 12e9}, "unstable"),  # above Rs/pi
+        ({"alpha": alphaSCL, "fR": 12e9}, "unstable"),  # above Rs/pi
     ],
 )
 def test_invalid_parameters(values, message, caplog):

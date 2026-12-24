@@ -442,6 +442,10 @@ def kalmanLaserModel(param, Ts, ambiguity):
     correct resonance frequency (see :func:`minStableDamping`).
     The exact discretization does not have this limitation.
 
+    By default, :math:`\alpha = 0`, i.e. the laser has a Lorentzian lineshape. In this case, the
+    relaxation oscillations do not affect the phase, and the exact discretization is always
+    used, so that the filter is stable for any symbol rate.
+
     The initial phase is uniformly distributed within the ambiguity :math:`\theta` of the
     constellation, which gives the variance :math:`\theta^2/12`. The relaxation oscillations
     are initially in the steady state.
@@ -451,12 +455,17 @@ def kalmanLaserModel(param, Ts, ambiguity):
     [1] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
     """
     lw = getattr(param, "lw", 500e3)
-    alpha = getattr(param, "alpha", 3)
+    alpha = getattr(param, "alpha", 0)
     fR = getattr(param, "fR", 1e9)
     K = getattr(param, "K", 0.1e-9)
     fCross = getattr(param, "fCross", 100e3)
     foStd = getattr(param, "foStd", 10e6)
     method = getattr(param, "discretization", "euler")
+
+    if method == "euler" and alpha == 0:
+        # the relaxation oscillations are not converted into phase noise: there is no reason
+        # to limit the symbol rate or to change the K factor because of their stability
+        method = "exact"
 
     if method == "euler" and fR > 0:
         Kmin = minStableDamping(fR, Ts)

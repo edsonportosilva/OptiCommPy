@@ -77,13 +77,13 @@ def cpr(sigIn, param=None, symbTx=None):
         EKF params (the ones of the laser are described in :func:`optic.models.devices.semiconductorLaser`):
 
         - param.lw : combined linewidth of the lasers [Hz]. [default: 500 kHz]
-        - param.alpha : linewidth enhancement factor. If zero, the filter is designed for lasers with Lorentzian lineshape. [default: 3]
-        - param.fR : relaxation resonance frequency [Hz]. [default: 1 GHz]
-        - param.K : K factor of the laser [s]. [default: 0.1 ns]
+        - param.alpha : linewidth enhancement factor. If zero, the filter is designed for lasers with Lorentzian lineshape. For semiconductor lasers with relaxation oscillations, use the value of the laser, e.g. 3. [default: 0]
+        - param.fR : relaxation resonance frequency [Hz], only relevant if alpha is not zero. [default: 1 GHz]
+        - param.K : K factor of the laser [s], only relevant if alpha is not zero. With the Euler discretization, it is increased if necessary to have a stable filter. [default: 0.1 ns]
         - param.fCross : crossing frequency of the low-frequency noise, which allows the filter to track variations of the frequency offset [Hz]. [default: 100 kHz]
         - param.foStd : standard deviation of the initial frequency offset [Hz]. [default: 10 MHz]
         - param.SNR : signal-to-noise ratio per symbol [dB]. [default: None, i.e. estimated from the received symbols]
-        - param.discretization : discretization of the rate equations ['euler', as in the reference, or 'exact']. [default: 'euler']
+        - param.discretization : discretization of the rate equations ['euler', as in the reference, or 'exact'], only relevant if alpha is not zero. [default: 'euler']
         - param.Ts : symbol period. [default: 1/32e9]
         - param.pilotInd : indexes of pilot-symbol locations.
 
