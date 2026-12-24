@@ -5,6 +5,10 @@ Physical Models
     :members:
     :noindex:
 
+.. automodule:: optic.models.laserDynamics
+    :members:
+    :noindex:
+
 .. automodule:: optic.models.channels
     :members:
     :noindex:

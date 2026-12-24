@@ -42,7 +42,7 @@ It is designed for **students** learning optical communications, **researchers**
 | Area | What is included |
 |---|---|
 | **Modulation and sources** | M-PAM, OOK, square M-QAM, M-PSK and APSK constellations with Gray mapping; random bits, PRBS, CAZAC (Zadoff-Chu) sequences; probabilistic constellation shaping (Maxwell-Boltzmann); NRZ, RC and RRC pulse shaping; OFDM modulation and demodulation |
-| **Transmitters** | WDM transmitter with multiple channels and polarization modes, optical PAM transmitter, laser model with phase noise and relative intensity noise (RIN), DAC with quantization and ENOB |
+| **Transmitters** | WDM transmitter with multiple channels and polarization modes, optical PAM transmitter, laser models with phase noise and relative intensity noise (RIN), including the relaxation oscillations of semiconductor lasers, DAC with quantization and ENOB |
 | **Optical and optoelectronic devices** | Phase modulator, Mach-Zehnder modulator (MZM), IQ modulator, polarization beam splitter, 90° optical hybrid, variable optical attenuator, PIN photodiode (shot and thermal noise, bandwidth limitation), balanced photodetector, single- and dual-polarization coherent receivers with IQ imbalance and skew, ADC with jitter, quantization and ENOB |
 | **Fiber channel** | Linear fiber channel (loss and chromatic dispersion), nonlinear Schrödinger equation (NLSE) and Manakov models solved with the split-step Fourier method with adaptive step size, first-order perturbation models of nonlinear interference, AWGN channel |
 | **Optical amplification** | Simple EDFA model (gain and ASE noise) and an advanced EDFA model solving the erbium rate and propagation equations |

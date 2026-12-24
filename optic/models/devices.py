@@ -18,6 +18,7 @@ Models for optoelectronic devices (:mod:`optic.models.devices`)
    pdmCoherentReceiver   -- Optical polarization-multiplexed coherent receiver.
    edfa                  -- Simple EDFA model (gain + AWGN noise).
    basicLaserModel       -- Laser model with Maxwellian random walk phase noise and RIN.
+   semiconductorLaser    -- Semiconductor laser model based on the small-signal rate equations.
    adc                   -- Analog-to-digital converter (ADC) model.
    dac                   -- Digital-to-analog converter (DAC) model.
 """
@@ -27,6 +28,7 @@ import logging as logg
 
 import numpy as np
 import scipy.constants as const
+from scipy.linalg import solve_continuous_lyapunov
 
 from optic.dsp.core import (
     calcMZM,
@@ -40,6 +42,12 @@ from optic.dsp.core import (
     lowPassFIR,
     phaseNoise,
     quantizer,
+)
+from optic.models.laserDynamics import (
+    covarianceSqrt,
+    discretizeStateSpace,
+    laserStateSpace,
+    runStateSpace,
 )
 from optic.utils import dBm2W, parameters
 
@@ -1011,6 +1019,134 @@ def basicLaserModel(param=None):
 
     # Return optical signal
     return np.sqrt(dBm2W(P) + deltaP) * np.exp(1j * (fo + pn))
+
+
+def semiconductorLaser(param=None):
+    r"""
+    Semiconductor laser model based on the small-signal rate equations.
+
+    The output is equivalent to the one of :func:`basicLaserModel`, and both functions can be
+    called with the same parameters. The phase and intensity noise, however, include the
+    relaxation oscillations of semiconductor lasers.
+
+    Parameters
+    ----------
+    param : optic.utils.parameters object
+        Parameters of the laser model.
+
+        - param.P : average laser power [dBm] [default: 10 dBm]
+        - param.lw : Lorentzian linewidth, given by the low-frequency plateau of the frequency noise [Hz] [default: 500 kHz]
+        - param.alpha : linewidth enhancement factor [default: 3]
+        - param.fR : relaxation resonance frequency [Hz] [default: 1 GHz]
+        - param.K : K factor, which gives the damping of the relaxation oscillations [s] [default: 0.1 ns]
+        - param.fcross : frequency below which the low-frequency noise exceeds the noise of the Lorentzian linewidth [Hz] [default: 0 Hz, i.e. no low-frequency noise]
+        - param.gammaI : damping rate of the intensity, between 0 and K*fR^2 [1/s] [default: 0]
+        - param.Fs : sampling rate [samples/s]
+        - param.Ns : number of signal samples [default: 1e3]
+        - param.seed : random seed for noise generation [default: None]
+        - param.freqShift : frequency shift with respect to the central simulation frequency [Hz] [default: 0 Hz]
+
+    Returns
+    -------
+    np.array
+        Optical signal with phase and intensity noise, or None if a parameter is invalid.
+
+    Notes
+    -----
+    The dynamics of the laser is described by the state :math:`\mathbf{x} = [\Omega, \phi,
+    \rho, N]^T`, with the angular frequency of the low-frequency noise, the phase, the
+    relative perturbation of the field amplitude and the normalized perturbation of the
+    carrier concentration. The linearized rate equations give the discrete-time model
+    (Eqs. (4) and (5) of [1])
+
+    .. math::
+        \mathbf{x}_n = \mathbf{A}\mathbf{x}_{n-1} + \mathbf{w}_{n-1}, \qquad
+        \mathbf{w}_n \sim \mathcal{N}(0, \mathbf{Q}), \tag{1}
+
+    where :math:`\mathbf{A}` and :math:`\mathbf{Q}` are calculated from the parameters of the
+    laser by :func:`optic.models.laserDynamics.laserStateSpace`. In [1], (1) is obtained
+    with the Euler-Maruyama method, which is unstable if :math:`K < (2\pi)^2/F_s`. Here,
+    the exact discretization is used (see
+    :func:`optic.models.laserDynamics.discretizeStateSpace`), so that the statistics of the
+    samples do not depend on the sampling rate :math:`F_s`. The optical field is
+
+    .. math::
+        E_n = \sqrt{\frac{P}{1 + \sigma_\rho^2}}\,(1 + \rho_n)\,
+        \exp\left\{j\left[2\pi\Delta f\,nT_s + \phi_n\right]\right\}, \tag{2}
+
+    where :math:`P` is the average power, :math:`\Delta f` is the frequency shift and
+    :math:`\sigma_\rho^2` is the variance of :math:`\rho`. The initial phase is zero, and
+    :math:`\rho` and :math:`N` start in the steady state.
+
+    The spontaneous emission gives a phase noise with the Schawlow-Townes linewidth
+    :math:`\Delta\nu/(1+\alpha^2)`. It also excites the relaxation oscillations, which are
+    converted into phase noise by :math:`\alpha`. The one-sided spectrum of the frequency
+    noise (see :func:`optic.models.laserDynamics.laserNoiseSpectra`), for
+    :math:`\Gamma_I = f_{cross} = 0`, is
+
+    .. math::
+        S_f(f) = \frac{\Delta\nu}{\pi(1+\alpha^2)}\left[1 + \frac{\alpha^2f_R^4}
+        {(f_R^2 - f^2)^2 + \left(\frac{K}{2\pi}f_R^2\right)^2f^2}\right]. \tag{3}
+
+    Hence, the phase noise is the one of :func:`basicLaserModel` with the same linewidth
+    for time intervals much longer than the relaxation oscillations, or for any interval if
+    :math:`\alpha = 0`.
+
+    The model is valid for small perturbations, :math:`\sigma_\rho \ll 1`. For
+    :math:`\Gamma_I = 0`, :math:`\sigma_\rho^2 \approx \pi\Delta\nu/[(1+\alpha^2)Kf_R^2]`.
+
+    References
+    ----------
+    [1] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
+
+    [2] C. Henry, "Phase noise in semiconductor lasers," Journal of Lightwave Technology, vol. 4, no. 3, pp. 298-311, 1986, doi: 10.1109/JLT.1986.1074721.
+
+    """
+    Fs = getattr(param, "Fs", None)
+    if Fs is None:
+        logg.error("Simulation sampling frequency (Fs) not provided.")
+        return None
+
+    P = getattr(param, "P", 10)  # Laser power in dBm
+    lw = getattr(param, "lw", 500e3)  # Linewidth in Hz
+    alpha = getattr(param, "alpha", 3)  # Linewidth enhancement factor
+    fR = getattr(param, "fR", 1e9)  # Relaxation resonance frequency in Hz
+    K = getattr(param, "K", 0.1e-9)  # K factor in s
+    fcross = getattr(param, "fcross", 0)  # Crossing frequency of the noises in Hz
+    gammaI = getattr(param, "gammaI", 0)  # Damping rate of the intensity in 1/s
+    Ns = int(getattr(param, "Ns", 1000))  # Number of samples of the signal
+    seed = getattr(param, "seed", None)  # Seed for the random number generator
+    freqShift = getattr(param, "freqShift", 0)  # Frequency shift in Hz
+
+    # State-space model of the laser, with the state [Ω, ϕ, ρ, N]
+    F, S = laserStateSpace(lw, alpha, fR, K, fcross, gammaI)
+    if F is None:
+        return None
+    A, Q = discretizeStateSpace(F, S, 1 / Fs)
+
+    # Steady-state covariance of the relaxation oscillations [ρ, N], which is the solution
+    # of F*C + C*F^T + S = 0. It does not exist for Ω and ϕ, which are random walks.
+    covSteady = np.zeros((4, 4))
+    covSteady[2:, 2:] = solve_continuous_lyapunov(F[2:, 2:], -S[2:, 2:])
+    varAmp = covSteady[2, 2]
+
+    if varAmp > 0.1:
+        logg.warning(
+            "The intensity noise is too large for the small-signal model of the laser."
+        )
+
+    # Generate the state of the laser at each sample
+    rng = np.random.default_rng(seed)
+    x0 = covarianceSqrt(covSteady) @ rng.normal(size=4)
+    noise = rng.normal(size=(Ns, 4)) @ covarianceSqrt(Q).T
+    states = runStateSpace(A, x0, noise)
+    phase, amplitude = states[:, 1], states[:, 2]
+
+    # Phase rotation due to the frequency shift
+    fo = 2 * np.pi * freqShift * np.arange(Ns) / Fs
+
+    # Optical field with average power P
+    return np.sqrt(dBm2W(P) / (1 + varAmp)) * (1 + amplitude) * np.exp(1j * (fo + phase))
 
 
 def adc(sigIn, param):
