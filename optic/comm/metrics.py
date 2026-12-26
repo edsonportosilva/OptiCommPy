@@ -43,6 +43,7 @@ from optic.comm.modulation import (
     grayBitMap,
     grayMapping,
     minEuclid,
+    squaredDistance,
     symmetryGroups,
     unitPowerConst,
 )
@@ -277,6 +278,11 @@ def calcLLR(rxSymb, σ2, constSymb, bitMap, px, maxLog=False):
     which avoids the evaluation of exponentials and logarithms at the cost of a small
     loss of accuracy at low SNR. Positive LLRs favor the bit value 0.
 
+    The received samples are processed in parallel. The metric of each constellation symbol is
+    calculated once and accumulated, for each bit of its label, in the sum (or maximum) of the
+    subset :math:`\mathcal{X}_i^0` or :math:`\mathcal{X}_i^1`. For example, the metric of the
+    symbol labeled 10 is added to :math:`\mathcal{X}_1^1` and to :math:`\mathcal{X}_2^0`.
+
     References
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
@@ -291,27 +297,40 @@ def calcLLR(rxSymb, σ2, constSymb, bitMap, px, maxLog=False):
         logPx = np.log(px + 1e-12)
 
         for i in prange(len(rxSymb)):
-            # Calculate the log-domain metric for all M symbols
-            # metric = -|y - s|^2 / sigma^2 + ln(P(x))
-            metric = -(np.abs(rxSymb[i] - constSymb) ** 2) / σ2 + logPx
+            # Maximum metric for bits 0 and 1 (Max-Log approximation)
+            max0 = np.full(b, -np.inf)
+            max1 = np.full(b, -np.inf)
+
+            for m in range(M):
+                # metric = -|y - s|^2 / sigma^2 + ln(P(x))
+                metric = -squaredDistance(rxSymb[i], constSymb[m]) / σ2 + logPx[m]
+
+                for indBit in range(b):
+                    if bitMap[m, indBit] == 0:
+                        max0[indBit] = max(max0[indBit], metric)
+                    else:
+                        max1[indBit] = max(max1[indBit], metric)
 
             for indBit in range(b):
-                # Find the maximum metric for bits 0 and 1 (Max-Log approximation)
-                max0 = np.max(metric[bitMap[:, indBit] == 0])
-                max1 = np.max(metric[bitMap[:, indBit] == 1])
-
-                # LLR = max(metric_0) - max(metric_1)
-                LLRs[i * b + indBit] = max0 - max1
+                LLRs[i * b + indBit] = max0[indBit] - max1[indBit]
     else:
         for i in prange(len(rxSymb)):
-            # Calculate the probability of each symbol
-            prob = np.exp((-np.abs(rxSymb[i] - constSymb) ** 2) / σ2) * px
+            # Probabilities of bits 0 and 1 (except for a common factor)
+            p0 = np.zeros(b)
+            p1 = np.zeros(b)
+
+            for m in range(M):
+                # Calculate the probability of the symbol
+                prob = np.exp(-squaredDistance(rxSymb[i], constSymb[m]) / σ2) * px[m]
+
+                for indBit in range(b):
+                    if bitMap[m, indBit] == 0:
+                        p0[indBit] += prob
+                    else:
+                        p1[indBit] += prob
 
             for indBit in range(b):
-                p0 = np.sum(prob[bitMap[:, indBit] == 0])
-                p1 = np.sum(prob[bitMap[:, indBit] == 1])
-
-                LLRs[i * b + indBit] = np.log(p0) - np.log(p1)
+                LLRs[i * b + indBit] = np.log(p0[indBit]) - np.log(p1[indBit])
     return LLRs
 
 

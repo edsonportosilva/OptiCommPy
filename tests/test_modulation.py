@@ -189,6 +189,27 @@ class TestDetector:
         assert decided[0].real == pytest.approx(-1.0)
 
 
+    # the contiguous complex64 constellation is a regression test: some implementations of
+    # the search for the closest symbol crash LLVM only in this case
+    @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+    @pytest.mark.parametrize("M", [4, 64])
+    def test_decisions_follow_the_definition(self, M, dtype):
+        rng = np.random.default_rng(5)
+        const = np.ascontiguousarray(grayMapping(M, "qam")).astype(dtype)
+        px = np.exp(-0.1 * np.abs(const) ** 2).astype(float)
+        px = px / np.sum(px)
+        noise = rng.normal(size=(2, 1000))
+        r = const[rng.integers(0, M, 1000)] + (noise[0] + 1j * noise[1]).astype(dtype)
+
+        dist = np.abs(r[:, None] - const) ** 2
+        indML = np.argmin(dist, axis=1)
+        indMAP = np.argmax(-dist / 2 + np.log(px), axis=1)
+
+        np.testing.assert_array_equal(minEuclid(r, const), indML)
+        np.testing.assert_array_equal(detector(r, 2, const, px, "ML")[1], indML)
+        np.testing.assert_array_equal(detector(r, 2, const, px, "MAP")[1], indMAP)
+
+
 class TestSymmetryGroups:
     @pytest.mark.parametrize(
         "M, constType, sizes",

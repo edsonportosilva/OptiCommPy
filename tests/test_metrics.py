@@ -239,6 +239,28 @@ class TestCalcLLR:
 
         assert np.all(np.diff(reliability) > 0)
 
+    @pytest.mark.parametrize("maxLog", [False, True])
+    def test_llrs_follow_the_definition(self, maxLog):
+        rng = np.random.default_rng(6)
+        M, σ2 = 16, 2.0
+        const = grayMapping(M, "qam").astype(complex)
+        bitMap = dec2bitarray(np.arange(M), 4).reshape(-1, 4)
+        px = np.exp(-0.1 * np.abs(const) ** 2)
+        px = px / np.sum(px)
+        rx = const[rng.integers(0, M, 200)] + rng.normal(size=200)
+
+        # sum (or maximum) of the probabilities of the symbols with each bit equal to 0 and 1
+        prob = np.exp(-np.abs(rx[:, None] - const) ** 2 / σ2) * px
+        combine = np.max if maxLog else np.sum
+        expected = [
+            np.log(combine(prob[:, bit == 0], axis=1) / combine(prob[:, bit == 1], axis=1))
+            for bit in bitMap.T
+        ]
+
+        np.testing.assert_allclose(
+            calcLLR(rx, σ2, const, bitMap, px, maxLog), np.array(expected).T.ravel(), atol=1e-6
+        )
+
 
 def pam4OpticalField(nSymbols=8192, SpS=8, Rs=53.125e9, bw=None, noise=0.0, seed=0):
     """Generate an optical 4-PAM field and its symbols, with optional Tx bandwidth limitation and noise."""

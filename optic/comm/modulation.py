@@ -12,6 +12,7 @@ Digital modulation utilities (:mod:`optic.comm.modulation`)
    qamConst                 -- Generate a Quadrature Amplitude Modulation (QAM) constellation
    pskConst                 -- Generate a Phase Shift Keying (PSK) constellation
    apskConst                -- Generate an Amplitude-Phase Shift Keying (APSK) constellation
+   squaredDistance          -- Calculate the squared Euclidean distance between two symbols
    minEuclid                -- Find minimum Euclidean distance
    demap                    -- Constellation symbol index to bit sequence demapping
    modulateGray             -- Modulate bit sequences to constellation symbol sequences (w/ Gray mapping)
@@ -345,6 +346,33 @@ def apskConst(M, m1=None, phaseOffset=None):
     return const * np.exp(1j * phaseOffset)
 
 
+@njit(cache=True)
+def squaredDistance(a, b):
+    r"""
+    Calculate the squared Euclidean distance between two symbols in the complex plane.
+
+    Parameters
+    ----------
+    a, b : scalar
+        Real or complex-valued symbols.
+
+    Returns
+    -------
+    float
+        Squared distance, :math:`|a - b|^2`.
+
+    Notes
+    -----
+    The squared distance is calculated without the square root of :math:`|a - b|`, i.e.
+
+    .. math::
+        |a - b|^2 = \left(a_I - b_I\right)^2 + \left(a_Q - b_Q\right)^2.
+
+    For example, the squared distance between :math:`1 + j` and :math:`-1 + j` is 4.
+    """
+    return (a.real - b.real) ** 2 + (a.imag - b.imag) ** 2
+
+
 @njit(parallel=True, cache=True)
 def minEuclid(symb, const):
     r"""
@@ -377,14 +405,26 @@ def minEuclid(symb, const):
     For equiprobable symbols and additive white Gaussian noise, this is the maximum
     likelihood (ML) decision rule.
 
+    The symbols are processed in parallel. For each one, the search keeps only the smallest
+    distance found so far, so that no array with the :math:`M` distances is created.
+
     References
     ----------
     [1] Proakis, J. G., & Salehi, M. Digital Communications (5th Edition). McGraw-Hill Education, 2008.
 
     """
-    ind = np.zeros(symb.shape, dtype=np.int64)
-    for ii in prange(len(symb)):
-        ind[ii] = np.abs(symb[ii] - const).argmin()
+    ind = np.zeros(symb.size, dtype=np.int64)
+
+    for ii in prange(symb.size):
+        minDist = np.inf
+        for m in range(const.size):
+            dist = squaredDistance(symb[ii], const[m])
+            if dist < minDist:
+                minDist = dist
+                # the index is stored directly in the output, since some versions of LLVM
+                # fail to compile this loop if it is kept in a local variable
+                ind[ii] = m
+
     return ind
 
 
@@ -507,7 +547,7 @@ def demodulateGray(symb, M, constType):
     return demap(indrx, bitMap)
 
 
-@njit(fastmath=True, cache=True)
+@njit(parallel=True, cache=True)
 def detector(r, σ2, constSymb, px=None, rule="MAP"):
     r"""
     Perform symbol detection using either the MAP (Maximum A Posteriori) or ML (Maximum Likelihood) rule.
@@ -555,6 +595,9 @@ def detector(r, σ2, constSymb, px=None, rule="MAP"):
     For non-uniform priors, as in probabilistically shaped constellations, the MAP
     decision regions shrink around the less likely symbols.
 
+    The ML decisions are calculated by :func:`minEuclid`. In the MAP rule, the received samples
+    are processed in parallel, and :math:`\ln p(x)` is calculated only once.
+
     References
     ----------
     [1] Proakis, J. G., & Salehi, M. Digital Communications (5th Edition). McGraw-Hill Education, 2008.
@@ -564,35 +607,27 @@ def detector(r, σ2, constSymb, px=None, rule="MAP"):
 
     decided = np.zeros(r.size, dtype=r.dtype)
     indDec = np.zeros(r.size, dtype=np.int64)
-    π = np.pi
 
     if rule == "MAP":
-        for ii, ri in enumerate(r):  # for each received symbol
-            logProbMetric = np.zeros(constSymb.size)
+        logPx = np.log(px)
 
-            # calculate MAP probability metric
-            # calculate log(P(sm|r)) = log(p(r|sm)*P(sm)) for m= 1,2,...,M
-            logProbMetric = -np.abs(ri - constSymb) ** 2 / σ2 + np.log(px)
-
-            # find the constellation symbol with the largest P(sm|r)
-            indDec[ii] = np.argmax(logProbMetric)
+        for ii in prange(r.size):  # for each received symbol
+            # find the constellation symbol with the largest metric, given by
+            # log(P(sm|r)) = log(p(r|sm)*P(sm)) + constant, for m = 1,2,...,M
+            maxMetric = -np.inf
+            for m in range(constSymb.size):
+                metric = -squaredDistance(r[ii], constSymb[m]) / σ2 + logPx[m]
+                if metric > maxMetric:
+                    maxMetric = metric
+                    indDec[ii] = m  # stored as in minEuclid
 
             # make the decision in favor of the symbol with the largest metric
             decided[ii] = constSymb[indDec[ii]]
 
     elif rule == "ML":
-        for ii, ri in enumerate(r):  # for each received symbol
-            distMetric = np.zeros(constSymb.size)
-            # calculate distance metric
-
-            # calculate |r-sm|**2, for m= 1,2,...,M
-            distMetric = np.abs(ri - constSymb) ** 2
-
-            # find the constellation symbol with the smallest distance metric
-            indDec[ii] = np.argmin(distMetric)
-
-            # make the decision in favor of the symbol with the smallest metric
-            decided[ii] = constSymb[indDec[ii]]
+        # make the decision in favor of the closest symbol
+        indDec = minEuclid(r, constSymb)
+        decided[:] = constSymb[indDec]
     else:
         print("Detection rule should be either MAP or ML")
 

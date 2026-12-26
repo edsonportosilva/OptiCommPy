@@ -18,7 +18,7 @@ DSP algorithms for carrier phase and frequency recovery (:mod:`optic.dsp.carrier
 import logging as logg
 
 import numpy as np
-from numba import njit
+from numba import njit, prange
 from scipy.fft import fft, next_fast_len
 
 from optic.comm.modulation import grayMapping, rotationalSymmetry
@@ -248,7 +248,7 @@ def cpr(sigIn, param=None, symbTx=None):
     return (sigOut, phaseEst) if returnPhases else sigOut
 
 
-@njit(fastmath=True, cache=True)
+@njit(parallel=True, fastmath=True, cache=True)
 def bps(sigIn, N, constSymb, B, symmetry=4):
     r"""
     Blind phase search (BPS) algorithm
@@ -303,6 +303,8 @@ def bps(sigIn, N, constSymb, B, symmetry=4):
     :math:`2\pi/k` ambiguity of the estimates is removed later by phase unwrapping
     (see :func:`cpr`).
 
+    The modes are independent and are processed in parallel.
+
     References
     ----------
     [1] T. Pfau, S. Hoffmann, e R. Noé, “Hardware-efficient coherent digital receiver concept with feedforward carrier recovery for M-QAM constellations”, Journal of Lightwave Technology, vol. 27, nº 8, p. 989–999, 2009, doi: 10.1109/JLT.2008.2010511.
@@ -325,7 +327,7 @@ def bps(sigIn, N, constSymb, B, symmetry=4):
 
     nSamples = x.shape[0]
 
-    for indMode in range(nModes):
+    for indMode in prange(nModes):
         # circular buffer with the min. distances inside the averaging window
         dmin = np.zeros((windowLen, B), dtype="float")
         sumDmin = np.zeros(B, dtype="float")  # running sum over the window
@@ -354,7 +356,7 @@ def bps(sigIn, N, constSymb, B, symmetry=4):
     return phaseEst
 
 
-@njit(fastmath=True, cache=True)
+@njit(parallel=True, fastmath=True, cache=True)
 def ddpll(sigIn, Ts, Kv, tau1, tau2, constSymb, symbTx, pilotInd):
     r"""
     Decision-directed Phase-locked Loop (DDPLL) algorithm
@@ -408,7 +410,7 @@ def ddpll(sigIn, Ts, Kv, tau1, tau2, constSymb, symbTx, pilotInd):
     .. math::
         \hat{\theta}[k+1] = \hat{\theta}[k] - K_v u_f[k], \tag{3}
 
-    where :math:`K_v` is the loop gain.
+    where :math:`K_v` is the loop gain. The modes are independent and are processed in parallel.
 
     References
     ----------
@@ -428,7 +430,7 @@ def ddpll(sigIn, Ts, Kv, tau1, tau2, constSymb, symbTx, pilotInd):
         if 0 <= ind < nSymbols:
             isPilot[int(ind)] = True
 
-    for indMode in range(nModes):
+    for indMode in prange(nModes):
         error = 0.0  # output of the phase detector, u_d in Eq. (1)
         errorFilt = 0.0  # output of the loop filter, u_f in Eq. (2)
 

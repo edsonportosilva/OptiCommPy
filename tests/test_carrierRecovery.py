@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from optic.comm.modulation import grayMapping, rotationalSymmetry
-from optic.dsp.carrierRecovery import cpr, fourthPowerFOE
+from optic.dsp.carrierRecovery import bps, cpr, ddpll, fourthPowerFOE
 from optic.dsp.core import pnorm
 from optic.utils import parameters
 
@@ -207,3 +207,22 @@ def test_unknown_algorithm(caplog):
 
     assert cpr(np.ones((100, 1), dtype=complex), param) is None
     assert "Unknown CPR algorithm: unknown" in caplog.text
+
+
+@pytest.mark.parametrize("alg", ["bps", "ddpll"])
+def test_modes_are_processed_independently(alg):
+    # the modes are processed in parallel, and should give the same result as one at a time
+    rng = np.random.default_rng(7)
+    constSymb = pnorm(grayMapping(16, "qam"))
+    shape = (2000, 3)
+    phase = np.cumsum(0.01 * rng.normal(size=shape), axis=0)
+    sig = constSymb[rng.integers(0, 16, shape)] * np.exp(1j * phase)
+
+    def run(x):
+        if alg == "bps":
+            return bps(x, 10, constSymb, 32)
+        tau = 1 / (2 * np.pi * 10e6)
+        return ddpll(x, 1 / 32e9, 0.1, tau, tau, constSymb, x, np.array([0]))
+
+    separate = np.hstack([run(sig[:, [k]]) for k in range(3)])
+    np.testing.assert_allclose(run(sig), separate, atol=1e-10)
