@@ -26,6 +26,7 @@ from optic.comm.metrics import (
     monteCarloGMI,
     monteCarloMI,
     theoryBER,
+    theoryMI,
 )
 from optic.comm.modulation import grayMapping, modulateGray
 from optic.dsp.core import firFilter, lowPassFIR, pnorm
@@ -196,6 +197,19 @@ class TestInformationRates:
         px = np.ones(16, dtype=np.float32) / 16
         MI = monteCarloMI(symbRx, symbTx, 16, "qam", px)
         assert MI == pytest.approx(monteCarloMI(symbRx, symbTx, 16, "qam"))
+
+
+    @pytest.mark.parametrize("uniform", [True, False])
+    def test_theoretical_mi_does_not_depend_on_the_symmetry_option(self, uniform):
+        # regression test: 5+5j and 7+1j have the same magnitude, but are not equivalent
+        M = 64 if uniform else 16
+        pX = np.ones(M) if uniform else 1.0 + np.arange(M)
+        pX = pX / np.sum(pX)
+        MI = [
+            theoryMI(M, "qam", 10, pX, symmetry=symmetry, lim=4, tol=1e-5)
+            for symmetry in (True, False)
+        ]
+        assert MI[0] == pytest.approx(MI[1], abs=1e-3)
 
 
 class TestCalcLLR:

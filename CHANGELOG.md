@@ -40,6 +40,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- **Metrics:** `theoryMI` with `symmetry=True` (default) assumed that all symbols with the same magnitude are equivalent, which is wrong for square QAM with 64 or more symbols and for probabilities that do not depend only on the magnitude. The MI of 64-QAM was overestimated by up to about 0.03 bit. The symbols are now grouped by the new function `symmetryGroups` of `optic.comm.modulation`, according to the rotations and reflections that preserve the constellation and the probabilities.
 - **Metrics:** `monteCarloGMI` and `monteCarloMI` modified the arrays of symbols given by the user, and `monteCarloMI` failed with symbol probabilities in single precision.
 - **Clock recovery:** with a negative clock drift, `gardnerClockRecovery` left one output sample equal to zero each time the delay exceeded one sample.
 - **Carrier phase recovery:** `cpr` shows the available algorithms and returns `None` if `param.alg` is unknown, instead of failing with an `UnboundLocalError`.

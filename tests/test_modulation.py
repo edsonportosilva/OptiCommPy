@@ -18,6 +18,7 @@ from optic.comm.modulation import (
     pamConst,
     pskConst,
     qamConst,
+    symmetryGroups,
 )
 from optic.utils import bitarray2dec, dec2bitarray
 
@@ -186,3 +187,26 @@ class TestDetector:
         decided, _ = detector(r, 1.0, const, px=np.array([0.99, 0.01]), rule="MAP")
 
         assert decided[0].real == pytest.approx(-1.0)
+
+
+class TestSymmetryGroups:
+    @pytest.mark.parametrize(
+        "M, constType, sizes",
+        [
+            (16, "qam", [4, 4, 8]),
+            (64, "qam", [4, 4, 4, 4, 8, 8, 8, 8, 8, 8]),
+            (8, "psk", [8]),
+            (4, "pam", [2, 2]),
+            (2, "ook", [1, 1]),
+        ],
+    )
+    def test_groups_of_uniform_constellations(self, M, constType, sizes):
+        groups = symmetryGroups(grayMapping(M, constType))
+        assert sorted(len(group) for group in groups) == sizes
+        assert np.array_equal(np.sort(np.concatenate(groups)), np.arange(M))
+
+    def test_groups_preserve_the_probabilities(self):
+        # each symbol has a different probability: there are no equivalent symbols
+        px = 1.0 + np.arange(16)
+        groups = symmetryGroups(grayMapping(16, "qam"), px / np.sum(px))
+        assert [len(group) for group in groups] == [1] * 16

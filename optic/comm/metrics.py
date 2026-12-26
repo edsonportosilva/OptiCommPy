@@ -29,7 +29,6 @@ Metrics for signal and performance characterization (:mod:`optic.comm.metrics`)
 """Metrics for signal and performance characterization."""
 import logging as logg
 import math
-from collections import defaultdict
 
 import numpy as np
 import scipy.constants as const
@@ -44,6 +43,7 @@ from optic.comm.modulation import (
     grayBitMap,
     grayMapping,
     minEuclid,
+    symmetryGroups,
     unitPowerConst,
 )
 from optic.dsp.core import (
@@ -1189,7 +1189,7 @@ def theoryMI(M, constType, SNR, pX=None, symmetry=True, lim=np.inf, tol=1e-3):
     pX : np.array, optional
         Probability of each transmitted symbol (default is None).
     symmetry : bool, optional
-        Flag to exploit rotational symmetry of the constellation (default is True).
+        Flag to exploit the symmetries of the constellation (default is True).
     lim : int, optional
         Limit for numerical integration (default is np.inf).
     tol : float, optional
@@ -1219,10 +1219,11 @@ def theoryMI(M, constType, SNR, pX=None, symmetry=True, lim=np.inf, tol=1e-3):
 
     where :math:`\sigma^2` is the noise variance per real dimension (for PAM, a
     real-valued Gaussian with :math:`\sigma^2 = 1/\mathrm{SNR}` is used). The integral
-    in Eq. (1) is evaluated numerically. Since the integrand of constellation points
-    with the same magnitude is identical for rotationally symmetric constellations,
-    the integral may be computed once for each group of such points
-    (``symmetry=True``).
+    in Eq. (1) is evaluated numerically. The integral is the same for the constellation
+    points that are mapped to each other by a rotation or a reflection that preserves the
+    constellation and the probabilities of its symbols. Hence, it may be computed once for
+    each group of such points (``symmetry=True``, see
+    :func:`optic.comm.modulation.symmetryGroups`).
 
     References
     ----------
@@ -1233,11 +1234,7 @@ def theoryMI(M, constType, SNR, pX=None, symmetry=True, lim=np.inf, tol=1e-3):
 
     # groups of symbols for which the integral is calculated only once
     if symmetry:
-        # Exploit rotational symmetry of the constellation to speed up calculations
-        groups = defaultdict(list)
-        for ind, x in enumerate(constSymb):
-            groups[round(abs(x) / 1e-14)].append(ind)
-        groups = list(groups.values())
+        groups = symmetryGroups(constSymb, pX)
     else:
         groups = [[ind] for ind in range(M)]
 

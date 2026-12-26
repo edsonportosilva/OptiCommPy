@@ -21,6 +21,7 @@ Digital modulation utilities (:mod:`optic.comm.modulation`)
    softEstimator            -- Estimate the mean and variance of the received symbols based on LLRs and a given bit mapping
    mlse                     -- Perform Maximum Likelihood Sequence Estimation (MLSE) using the Viterbi algorithm
    rotationalSymmetry       -- Calculate the order of the rotational symmetry of a constellation
+   symmetryGroups           -- Group the symbols of a constellation that are equivalent by symmetry
    unitPowerConst           -- Generate a Gray-mapped constellation normalized to unit average power
    grayBitMap               -- Generate the bits of each symbol of a Gray-mapped constellation
 """
@@ -918,6 +919,69 @@ def rotationalSymmetry(constSymb, tol=1e-5):
             return k
 
     return 1
+
+
+def symmetryGroups(constSymb, px=None, tol=1e-5):
+    r"""
+    Group the symbols of a constellation that are equivalent by symmetry.
+
+    Parameters
+    ----------
+    constSymb : complex-valued np.array
+        Constellation symbols.
+    px : np.array, optional
+        Probabilities of the symbols. If None, a uniform distribution is used.
+    tol : float, optional
+        Tolerance of the comparison between the symbols, relative to the largest
+        amplitude of the constellation, and between the probabilities, relative to the
+        largest one. [default: 1e-5]
+
+    Returns
+    -------
+    groups : list of np.array
+        Indexes of the symbols of each group. Each symbol belongs to a single group.
+
+    Notes
+    -----
+    Two symbols are equivalent if one is mapped to the other by a rotation, or by a complex
+    conjugation followed by a rotation, that maps the whole constellation onto itself and
+    preserves the probabilities of the symbols. The neighborhoods of equivalent symbols are
+    identical, and so are, for example, their error probabilities in the AWGN channel.
+
+    Symbols with the same magnitude are not necessarily equivalent. In 64-QAM, for example,
+    :math:`|5 + 5j| = |7 + 1j|`, but the first is an inner symbol, with 8 neighbors, and the
+    second is at the edge of the constellation.
+
+    Examples
+    --------
+    The 16-QAM constellation has 3 groups: the 4 corners, the 8 symbols at the edges and the
+    4 inner symbols.
+
+    >>> [len(group) for group in symmetryGroups(grayMapping(16, 'qam'))]
+    [4, 8, 4]
+    """
+    constSymb = np.asarray(constSymb).flatten()
+    M = len(constSymb)
+    px = np.ones(M) / M if px is None else np.asarray(px).flatten()
+    distTol = tol * np.max(np.abs(constSymb))
+
+    # equivalent[i, j] is True if some symmetry maps the symbol i to the symbol j
+    equivalent = np.eye(M, dtype=bool)
+    k = rotationalSymmetry(constSymb, tol)
+
+    for symb in (constSymb, np.conj(constSymb)):
+        for n in range(k):
+            dist = np.abs(symb[:, None] * np.exp(2j * np.pi * n / k) - constSymb[None, :])
+            image = np.argmin(dist, axis=1)  # symbol to which each one is mapped
+
+            sameConst = np.all(np.min(dist, axis=1) < distTol)
+            sameProb = np.allclose(px[image], px, rtol=0, atol=tol * np.max(px))
+            if sameConst and sameProb:
+                equivalent[np.arange(M), image] = True
+
+    # the rows of equivalent symbols are equal: keep the one of the first symbol of each group
+    firstSymb = np.argmax(equivalent, axis=1)
+    return [np.flatnonzero(equivalent[ind]) for ind in np.unique(firstSymb)]
 
 
 def unitPowerConst(M, constType, px=None):
