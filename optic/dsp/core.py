@@ -481,7 +481,7 @@ def quantizer(x, nBits=16, maxV=1, minV=-1):
     Parameters
     ----------
     x : np.array
-        The input signal to be quantized.
+        A real-valued 1D signal or a 2D array with one signal per column.
     nBits : int
         Number of bits used for quantization. The quantizer will have 2^nBits levels.
     maxV : float, optional
@@ -492,7 +492,7 @@ def quantizer(x, nBits=16, maxV=1, minV=-1):
     Returns
     -------
     np.array
-        The quantized output signal with the same shape as 'x', quantized using 'nBits' levels.
+        The float64 quantized signal with the same shape as `x`.
 
     Notes
     -----
@@ -514,16 +514,22 @@ def quantizer(x, nBits=16, maxV=1, minV=-1):
     noise with power :math:`\Delta^2/12`. Inputs outside the range are mapped to the
     closest end level.
     """
+    if x.ndim != 1 and x.ndim != 2:
+        raise ValueError("quantizer expects a 1D or 2D array")
+
+    # View 1D inputs as a single column without copying strided samples.
+    samples = np.atleast_2d(x.T).T
+
     Δ = (maxV - minV) / (2**nBits - 1)
 
     d = np.arange(minV, maxV + Δ, Δ)
     lastLevel = len(d) - 1
 
-    y = np.zeros(x.shape, dtype=np.float64)
+    y = np.zeros(samples.shape, dtype=np.float64)
 
-    for idx in prange(len(x)):
-        for indMode in range(x.shape[1]):
-            xk = x[idx, indMode]
+    for idx in prange(len(samples)):
+        for indMode in range(samples.shape[1]):
+            xk = samples[idx, indMode]
 
             # the closest level is at most one position away from the rounded
             # (and clipped) level index, so only these candidates are checked
@@ -536,7 +542,7 @@ def quantizer(x, nBits=16, maxV=1, minV=-1):
 
             y[idx, indMode] = d[closest]
 
-    return y
+    return y.reshape(x.shape)
 
 
 def lowPassFIR(fc, fs, N, typeF="rect", order=4):
