@@ -20,9 +20,9 @@ Metrics for signal and performance characterization (:mod:`optic.comm.metrics`)
    theoryGMI                -- Calculate generalized mutual information for the DCMC AWGN channel
    calcLinOSNR              -- Calculate the OSNR evolution in a multi-span fiber transmission system
    calcOSNRfromPSD          -- Calculate the OSNR from power spectral density (PSD) data
-   GN_Model_NyquistWDM      -- Calculate the nonlinear interference power of a Nyquist WDM link with the GN model
-   ASE_NyquistWDM           -- Calculate the accumulated ASE noise power in a multi-span EDFA link
-   GNmodel_OSNR             -- Calculate the OSNR of a Nyquist WDM link as a function of the launch power
+   GNmodelNyquistWDM        -- Calculate the nonlinear interference power of a Nyquist WDM link with the GN model
+   aseNyquistWDM            -- Calculate the accumulated ASE noise power in a multi-span EDFA link
+   GNmodelOSNR              -- Calculate the OSNR of a Nyquist WDM link as a function of the launch power
    calcTDECQ                -- Calculate the TDECQ (transmitter and dispersion eye closure quaternary) of a 4-PAM signal
 """
 
@@ -641,10 +641,10 @@ def calcMI(rx, tx, σ2, constSymb, pX):
     of the channel, achievable by a receiver designed for the AWGN channel.
     """
     N = len(rx)
-    H_XgY = 0.0
+    HXgY = 0.0
 
     # Unconditional Entropy H(X)
-    H_X = np.sum(-pX * np.log2(np.maximum(pX, 1e-50)))
+    HX = np.sum(-pX * np.log2(np.maximum(pX, 1e-50)))
 
     # Dimensionality Toggle: Adjust variance scale based on data type
     isReal = not (np.iscomplexobj(rx) or np.iscomplexobj(constSymb))
@@ -655,7 +655,7 @@ def calcMI(rx, tx, σ2, constSymb, pX):
         indSymb = np.argmin(np.abs(tx[k] - constSymb))
 
         # log2 p(Y|X) for the transmitted symbol
-        log2_pYgX = -(1.0 / varScale) * np.abs(rx[k] - tx[k]) ** 2 * np.log2(np.exp(1))
+        log2pYgX = -(1.0 / varScale) * np.abs(rx[k] - tx[k]) ** 2 * np.log2(np.exp(1))
 
         # p(Y) = sum_x( p(Y|X=x)*p(X=x) ) over all constellation points
         pXY = np.exp(-(1.0 / varScale) * np.abs(rx[k] - constSymb) ** 2) * pX
@@ -663,11 +663,11 @@ def calcMI(rx, tx, σ2, constSymb, pX):
 
         # H(X|Y) Accumulation: -( log2(p(Y|X)) + log2(p(X)) - log2(p(Y)) )
         # Using max() to prevent log2(0) underflow at very high SNRs
-        H_XgY -= log2_pYgX + np.log2(pX[indSymb]) - np.log2(max(pY, 1e-300))
+        HXgY -= log2pYgX + np.log2(pX[indSymb]) - np.log2(max(pY, 1e-300))
 
-    H_XgY = H_XgY / N
+    HXgY = HXgY / N
 
-    return H_X - H_XgY
+    return HX - HXgY
 
 
 def Qfunc(x):
@@ -1488,7 +1488,7 @@ def condEntropyBit1D(y, const, bitMap, pX, i, σ):
     return _condEntropyBit(y, 0.0, const, bitMap, pX, i, σ, 1)
 
 
-def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
+def GNmodelNyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc):
     r"""
     Calculate the nonlinear interference power of a Nyquist WDM link with the GN model.
 
@@ -1508,7 +1508,7 @@ def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
         Span length [km].
     Ns : int or np.array
         Number of spans.
-    Ptx_dBm : scalar or np.array
+    Ptx : scalar or np.array
         Launch power per channel [dBm].
     D : scalar
         Fiber dispersion parameter [ps/nm/km].
@@ -1519,7 +1519,7 @@ def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
 
     Returns
     -------
-    P_nli : scalar or np.array
+    Pnli : scalar or np.array
         Power of the nonlinear interference noise [W] in the bandwidth Bref,
         accumulated over Ns spans.
 
@@ -1569,14 +1569,14 @@ def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
     NLI power, in dBm, of a link with 10 spans of 80 km and 11 channels of 32 GBd, for the
     launch powers of 0 and 1 dBm per channel. The NLI increases by 3 dB per dB:
 
-    >>> P_nli = GN_Model_NyquistWDM(32e9, 11, 37.5e9, 0.2, 1.3, 80, 10, np.array([0, 1]),
-    ...                             16, 12.5e9, 193.1e12)
-    >>> np.round(10 * np.log10(P_nli / 1e-3), 2)
+    >>> Pnli = GNmodelNyquistWDM(32e9, 11, 37.5e9, 0.2, 1.3, 80, 10, np.array([0, 1]),
+    ...                          16, 12.5e9, 193.1e12)
+    >>> np.round(10 * np.log10(Pnli / 1e-3), 2)
     array([-23.88, -20.88])
 
     References
     ----------
-    [1] P. Poggiolini, G. Bosco, A. Carena, V. Curri, Y. Jiang, e F. Forghieri, “The GN-Model of Fiber Non-Linear Propagation and its Applications”, Journal of Lightwave Technology, vol. 32, nº 4, p. 694–721, fev. 2014.
+    [1] P. Poggiolini, G. Bosco, A. Carena, V. Curri, Y. Jiang, e F. Forghieri, “The GN-Model of Fiber Non-Linear Propagation and its Applications”, Journal of Lightwave Technology, vol. 32, nº 4, p. 694–721, fev. 2014, doi: 10.1109/JLT.2013.2295208.
 
     [2] P. Poggiolini, “The GN Model of Non-Linear Propagation in Uncompensated Coherent Optical Systems”, Journal of Lightwave Technology, vol. 30, nº 24, p. 3857–3879, dez. 2012, doi: 10.1109/JLT.2012.2217729.
     """
@@ -1597,7 +1597,7 @@ def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
     )
 
     # power spectral density of the NLI generated in one span, Eq. (1)
-    psdTx = dBm2W(Ptx_dBm) / Bch  # power spectral density of the channels [W/Hz]
+    psdTx = dBm2W(Ptx) / Bch  # power spectral density of the channels [W/Hz]
     psdNLI = (
         (8 / 27)
         * γ**2
@@ -1613,7 +1613,7 @@ def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
     return Ns ** (1 + ϵ) * psdNLI * Bref
 
 
-def ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
+def aseNyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
     r"""
     Calculate the accumulated ASE noise power in a multi-span EDFA link.
 
@@ -1638,7 +1638,7 @@ def ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
 
     Returns
     -------
-    P_ase : scalar or np.array
+    Pase : scalar or np.array
         ASE noise power [W] in the bandwidth Bref, in two polarizations,
         accumulated over Ns spans.
 
@@ -1669,7 +1669,7 @@ def ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
     return 2 * Ns * psdASE * Bref
 
 
-def GNmodel_OSNR(
+def GNmodelOSNR(
     Bch,
     Nch,
     Δf,
@@ -1716,9 +1716,9 @@ def GNmodel_OSNR(
     -------
     OSNR : np.array
         Linear OSNR for each launch power in Ptx.
-    P_nli : np.array
+    Pnli : np.array
         Nonlinear interference noise power [W] for each launch power.
-    P_ase : np.array
+    Pase : np.array
         ASE noise power [W] for each launch power.
 
     Notes
@@ -1732,7 +1732,7 @@ def GNmodel_OSNR(
         + A_{out}P/\mathrm{OSNR}_0}, \tag{1}
 
     where :math:`P` is the launch power per channel, :math:`P_{NLI}` is given by
-    :func:`GN_Model_NyquistWDM`, :math:`P_{ASE}` is given by :func:`ASE_NyquistWDM`,
+    :func:`GNmodelNyquistWDM`, :math:`P_{ASE}` is given by :func:`aseNyquistWDM`,
     :math:`\mathrm{OSNR}_0` is the OSNR at the input of the link and :math:`A_{out}` is the
     extra loss after the amplifiers (`lossOut`), in linear scale. As :math:`P_{NLI} \propto P^3`,
     the OSNR has a maximum at the launch power for which :math:`P_{ASE} = 2A_{out}P_{NLI}`
@@ -1741,7 +1741,7 @@ def GNmodel_OSNR(
 
     References
     ----------
-    [1] P. Poggiolini, G. Bosco, A. Carena, V. Curri, Y. Jiang, e F. Forghieri, “The GN-Model of Fiber Non-Linear Propagation and its Applications”, Journal of Lightwave Technology, vol. 32, nº 4, p. 694–721, fev. 2014.
+    [1] P. Poggiolini, G. Bosco, A. Carena, V. Curri, Y. Jiang, e F. Forghieri, “The GN-Model of Fiber Non-Linear Propagation and its Applications”, Journal of Lightwave Technology, vol. 32, nº 4, p. 694–721, fev. 2014, doi: 10.1109/JLT.2013.2295208.
 
     [2] R.-J. Essiambre, G. Kramer, P. J. Winzer, G. J. Foschini, e B. Goebel, “Capacity Limits of Optical Fiber Networks”, Journal of Lightwave Technology, vol. 28, nº 4, p. 662–701, fev. 2010, doi: 10.1109/JLT.2009.2039464.
     """
@@ -1761,19 +1761,19 @@ def GNmodel_OSNR(
     Ptx = np.asarray(Ptx, dtype=np.float64)
 
     # powers at the input of the fiber: signal, noise at the input of the link and NLI
-    P_sig = dBm2W(Ptx)
-    P_in = P_sig / dB2lin(OSNRstart)
-    P_nli = GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc)
+    Psig = dBm2W(Ptx)
+    PnoiseIn = Psig / dB2lin(OSNRstart)
+    Pnli = GNmodelNyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc)
 
     # power at the output of the EDFA (it does not depend on the launch power)
-    P_ase = ASE_NyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn, lossOut) * np.ones_like(Ptx)
+    Pase = aseNyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn, lossOut) * np.ones_like(Ptx)
 
     # OSNR at the output of the last EDFA, Eq. (1): the launch power is measured after
     # the output loss, hence the powers at the output of the EDFA are Aout times higher
     Aout = dB2lin(lossOut)
-    OSNR = Aout * P_sig / (Aout * (P_nli + P_in) + P_ase)
+    OSNR = Aout * Psig / (Aout * (Pnli + PnoiseIn) + Pase)
 
-    return OSNR, P_nli, P_ase
+    return OSNR, Pnli, Pase
 
 
 def calcLinOSNR(
@@ -1851,7 +1851,7 @@ def calcLinOSNR(
     Extra losses before (:math:`L_{in}`) and after (:math:`L_{out}`) each amplifier
     are compensated by the amplifiers, i.e. :math:`G = \alpha L_s + L_{in} + L_{out}`
     (in dB), so that (3) holds with :math:`P_{ASE}` attenuated by :math:`L_{out}`. The
-    ASE noise power is calculated with :func:`ASE_NyquistWDM`.
+    ASE noise power is calculated with :func:`aseNyquistWDM`.
 
     For a negligible input noise, the OSNR decreases by 3 dB each time the number of
     spans doubles.
@@ -1865,16 +1865,16 @@ def calcLinOSNR(
     [3] R. Schober, P. Bayvel, e F. D. Pasquale, “Analytical model for the calculation of the optical signal-to-noise ratio (SNR) of WDM EDFA chains”, Optical and Quantum Electronics, vol. 31, no 3, p. 237–241. 1999, doi: 10.1023/A:1006948826091.
 
     """
-    P_sig = dBm2W(Pin)
-    P_in = P_sig / dB2lin(OSNRin)  # noise at the input of the link
+    Psig = dBm2W(Pin)
+    PnoiseIn = Psig / dB2lin(OSNRin)  # noise at the input of the link
 
     # ASE noise accumulated after each span, referred to the input of the fiber
     spans = np.arange(1, Ns + 1)
-    P_ase = ASE_NyquistWDM(α, Ls, spans, NF, Bref, Fc, lossIn, lossOut) / dB2lin(lossOut)
+    Pase = aseNyquistWDM(α, Ls, spans, NF, Bref, Fc, lossIn, lossOut) / dB2lin(lossOut)
 
     OSNR = np.zeros(Ns + 1)
     OSNR[0] = OSNRin
-    OSNR[1:] = lin2dB(P_sig / (P_in + P_ase))  # Eq. (3)
+    OSNR[1:] = lin2dB(Psig / (PnoiseIn + Pase))  # Eq. (3)
 
     return OSNR
 
@@ -2701,3 +2701,9 @@ def calcTDECQ(sigRx, sigTx, param=None):
     sigRxEQ = (sigRxEQ - np.mean(sigRxEQ)) / np.std(sigRxEQ)
 
     return TDECQbest, heqBest, CeqBest, sigRxEQ
+
+
+# previous names, kept for backward compatibility
+GN_Model_NyquistWDM = GNmodelNyquistWDM
+ASE_NyquistWDM = aseNyquistWDM
+GNmodel_OSNR = GNmodelOSNR

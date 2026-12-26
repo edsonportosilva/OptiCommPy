@@ -9,9 +9,8 @@ import pytest
 import scipy.constants as const
 from scipy.special import erfcinv
 
+from optic.comm import metrics
 from optic.comm.metrics import (
-    GN_Model_NyquistWDM,
-    GNmodel_OSNR,
     Qfunc,
     calcEVM,
     calcLinOSNR,
@@ -23,6 +22,8 @@ from optic.comm.metrics import (
     calcOSNRfromPSD,
     calcTDECQ,
     fastBERcalc,
+    GNmodelNyquistWDM,
+    GNmodelOSNR,
     monteCarloGMI,
     monteCarloMI,
     theoryBER,
@@ -524,7 +525,7 @@ class TestOSNR:
     def test_gn_model_is_ase_limited_at_low_power(self):
         param = parameters()
         param.Ltotal, param.Lspan = 800, 80
-        OSNR, _, _ = GNmodel_OSNR(32e9, 11, 37.5e9, np.array([-20.0]), param)
+        OSNR, _, _ = GNmodelOSNR(32e9, 11, 37.5e9, np.array([-20.0]), param)
         expected = calcLinOSNR(10, -20, 0.2, 80, np.inf)[-1]
         assert 10 * np.log10(OSNR[0]) == pytest.approx(expected, abs=0.01)
 
@@ -536,19 +537,19 @@ class TestOSNR:
         # expected: NLI power [dBm] in 12.5 GHz of the central channel, obtained
         # with the GPU manakovSSF for 5 channels with Gaussian symbols and
         # rectangular spectrum, ideal amplification, EDC and matched filtering
-        P_nli = GN_Model_NyquistWDM(
+        Pnli = GNmodelNyquistWDM(
             32e9, 5, 37.5e9, 0.2, 1.3, 80, Ns, Ptx, 16, 12.5e9, 193.1e12
         )
-        assert 10 * np.log10(P_nli / 1e-3) == pytest.approx(expected, abs=0.4)
+        assert 10 * np.log10(Pnli / 1e-3) == pytest.approx(expected, abs=0.4)
 
     @pytest.mark.parametrize("Nch, Δf", [(1, 50e9), (5, 37.5e9), (9, 33.6e9)])
     def test_gn_model_matches_the_sum_over_the_channels(self, Nch, Δf):
         # P. Poggiolini et al., JLT 32(4), 2014, Eq. (38): single span, with the
         # contribution of each channel. The compact formula differs by about 0.1 dB
-        Bch, α_dB, γ, Ls, D, Fc = 32e9, 0.2, 1.3, 100, 16.7, 193.1e12
+        Bch, αdB, γ, Ls, D, Fc = 32e9, 0.2, 1.3, 100, 16.7, 193.1e12
         c_kms = const.c / 1e3
         β2 = D * (c_kms / Fc) ** 2 / (2 * np.pi * c_kms)
-        α = α_dB * np.log(10) / 10
+        α = αdB * np.log(10) / 10
         Leff, LeffAsymp = (1 - np.exp(-α * Ls)) / α, 1 / α
         k = np.arange(1, (Nch - 1) // 2 + 1)
         arg = np.pi**2 * β2 * LeffAsymp * Bch
@@ -558,8 +559,8 @@ class TestOSNR:
         psdTx = 1e-3 / Bch
         psdNLI = (2 / 3) ** 3 * γ**2 * psdTx**3 * Leff**2 * total
         psdNLI /= np.pi * β2 * LeffAsymp
-        P_nli = GN_Model_NyquistWDM(Bch, Nch, Δf, α_dB, γ, Ls, 1, 0, D, 12.5e9, Fc)
-        assert 10 * np.log10(P_nli / (psdNLI * 12.5e9)) == pytest.approx(0, abs=0.15)
+        Pnli = GNmodelNyquistWDM(Bch, Nch, Δf, αdB, γ, Ls, 1, 0, D, 12.5e9, Fc)
+        assert 10 * np.log10(Pnli / (psdNLI * 12.5e9)) == pytest.approx(0, abs=0.15)
 
     @pytest.mark.parametrize(
         "Nch, Δf, Ls, Ns, expected",
@@ -568,15 +569,15 @@ class TestOSNR:
     def test_gn_model_matches_the_numerical_integration(self, Nch, Δf, Ls, Ns, expected):
         # expected: NLI power [dBm] in 12.5 GHz from the numerical integration of the
         # reference formula (P. Poggiolini et al., JLT 32(4), 2014, Eqs. (2), (6) and (8))
-        P_nli = GN_Model_NyquistWDM(
+        Pnli = GNmodelNyquistWDM(
             32e9, Nch, Δf, 0.2, 1.3, Ls, Ns, 0, 16, 12.5e9, 193.1e12
         )
-        assert 10 * np.log10(P_nli / 1e-3) == pytest.approx(expected, abs=0.25)
+        assert 10 * np.log10(Pnli / 1e-3) == pytest.approx(expected, abs=0.25)
 
     def test_gn_model_accepts_scalar_and_array_launch_powers(self):
         Ptx = np.array([-3.0, 0.0, 3.0])
-        curves = GNmodel_OSNR(32e9, 11, 37.5e9, Ptx)
-        points = [GNmodel_OSNR(32e9, 11, 37.5e9, P) for P in Ptx]
+        curves = GNmodelOSNR(32e9, 11, 37.5e9, Ptx)
+        points = [GNmodelOSNR(32e9, 11, 37.5e9, P) for P in Ptx]
         assert np.shape(curves) == (3, 3)
         assert np.allclose(curves, np.transpose(points), rtol=1e-12)
 
@@ -584,9 +585,14 @@ class TestOSNR:
         param = parameters()
         param.Ltotal, param.Lspan = 800, 80
         Ptx = np.array([30.0])
-        ref = GNmodel_OSNR(32e9, 11, 37.5e9, Ptx, param)[0]
-        OSNR = GNmodel_OSNR(32e9, 11, 37.5e9, Ptx, param, lossOut=5)[0]
+        ref = GNmodelOSNR(32e9, 11, 37.5e9, Ptx, param)[0]
+        OSNR = GNmodelOSNR(32e9, 11, 37.5e9, Ptx, param, lossOut=5)[0]
         assert OSNR[0] == pytest.approx(ref[0], rel=1e-3)
+
+    def test_previous_names_still_work(self):
+        assert metrics.GN_Model_NyquistWDM is GNmodelNyquistWDM
+        assert metrics.ASE_NyquistWDM is metrics.aseNyquistWDM
+        assert metrics.GNmodel_OSNR is GNmodelOSNR
 
     @pytest.mark.parametrize("OSNR", [15, 30])
     def test_calcOSNRfromPSD_recovers_the_osnr_of_a_flat_spectrum(self, OSNR, caplog):
