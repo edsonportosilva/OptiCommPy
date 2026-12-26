@@ -227,6 +227,27 @@ class TestQuantizer:
         assert np.all(y >= -1) and np.all(y <= 1)
 
 
+    @pytest.mark.parametrize(
+        "nBits,minV,maxV",
+        [(1, 0.05, 1.10), (3, -0.3, 0.7), (4, -1.0, 1.0)],
+    )
+    def test_quantizer_uses_exactly_the_full_scale_levels(self, nBits, minV, maxV):
+        levels = np.linspace(minV, maxV, 2**nBits)
+        span = maxV - minV
+        # Cover every level and both clipping directions in a two-mode signal.
+        probes = np.concatenate(
+            ([minV - 3 * span], levels, levels[:-1] + 0.75 * np.diff(levels), [maxV + 3 * span])
+        )
+        x = np.column_stack((probes, probes[::-1]))
+        expected = levels[np.argmin(np.abs(x[..., None] - levels), axis=-1)]
+
+        y = quantizer(x, nBits, maxV, minV)
+
+        np.testing.assert_allclose(y, expected, rtol=0, atol=1e-14)
+        np.testing.assert_array_equal(np.unique(y)[[0, -1]], [minV, maxV])
+        assert np.unique(y).size == 2**nBits
+
+
 class TestLowPassFIR:
     def test_lowpass_filter_passes_dc_and_rejects_the_stopband(self):
         fs, fc, N = 100.0, 10.0, 401
