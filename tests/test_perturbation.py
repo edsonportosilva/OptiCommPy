@@ -30,24 +30,24 @@ def qamSymbols(N, seed=0):
     return (rng.choice(levels, N) + 1j * rng.choice(levels, N)) / np.sqrt(10)
 
 
-def referencePerturbation(C_ifwm, C_ixpm, C_ispm, x, y, ind=None):
+def referencePerturbation(coeffIFWM, coeffIXPM, coeffISPM, x, y, ind=None):
     """
     Literal implementation of the first-order perturbation model.
 
     For each symbol, the fields at the offsets of every coefficient are gathered in
     matrices (Xm = x[t+m], Xn = x[t+n], X_NplusM = x[t+m+n]), flattened, and the
     coefficients at the flat positions `ind` (all, by default) are applied. The XPM
-    terms use the row L (n = 0) of C_ixpm.
+    terms use the row L (n = 0) of coeffIXPM.
     """
-    L = (C_ifwm.shape[0] - 1) // 2
+    L = (coeffIFWM.shape[0] - 1) // 2
     D = 2 * L
-    n_ = 2 * L + 1
-    ind = np.arange(n_**2) if ind is None else ind
+    nOffsets = 2 * L + 1
+    ind = np.arange(nOffsets**2) if ind is None else ind
 
-    rows, cols = np.indices((n_, n_))
+    rows, cols = np.indices((nOffsets, nOffsets))
     mask1 = (rows == L).astype(float)  # row L
-    cf = C_ifwm.flatten()[ind]
-    c1 = (C_ixpm * mask1).flatten()[ind]
+    cf = coeffIFWM.flatten()[ind]
+    c1 = (coeffIXPM * mask1).flatten()[ind]
 
     x = x / np.sqrt(np.mean(np.abs(x) ** 2))
     y = y / np.sqrt(np.mean(np.abs(y) ** 2))
@@ -62,7 +62,7 @@ def referencePerturbation(C_ifwm, C_ixpm, C_ispm, x, y, ind=None):
     idxNM = (2 * L - rows + cols).flatten()[ind]
 
     dx, dy = np.zeros(N, complex), np.zeros(N, complex)
-    phix, phiy = np.zeros(N), np.zeros(N)
+    phiX, phiY = np.zeros(N), np.zeros(N)
     for t in range(N):
         wx, wy = px[t : t + 2 * D + 1], py[t : t + 2 * D + 1]
         Xm, Xn, Xnm = wx[idxM], wx[idxN], wx[idxNM]
@@ -70,26 +70,26 @@ def referencePerturbation(C_ifwm, C_ixpm, C_ispm, x, y, ind=None):
         A1, A2 = np.abs(Xm) ** 2, np.abs(Ym) ** 2
         M1, M2 = Xn * np.conj(Xnm), Yn * np.conj(Ynm)
         current = np.abs(wx[D]) ** 2 + np.abs(wy[D]) ** 2
-        phix[t] = np.imag(np.dot(2 * A1 + A2, c1) + current * C_ispm)
-        phiy[t] = np.imag(np.dot(2 * A2 + A1, c1) + current * C_ispm)
+        phiX[t] = np.imag(np.dot(2 * A1 + A2, c1) + current * coeffISPM)
+        phiY[t] = np.imag(np.dot(2 * A2 + A1, c1) + current * coeffISPM)
         dx[t] = np.dot((M1 + M2) * Xm, cf) + np.dot(M2 * Xm, c1)
         dy[t] = np.dot((M1 + M2) * Ym, cf) + np.dot(M1 * Ym, c1)
 
-    return dx, dy, phix, phiy
+    return dx, dy, phiX, phiY
 
 
 @pytest.fixture(scope="module")
 def coefficients():
-    _, C_ifwm, C_ixpm, C_ispm = pert.calcPertCoeffMatrix(makeParam())
-    return C_ifwm, C_ixpm, C_ispm
+    _, coeffIFWM, coeffIXPM, coeffISPM = pert.calcPertCoeffMatrix(makeParam())
+    return coeffIFWM, coeffIXPM, coeffISPM
 
 
 def reducedIndexes(coefficients, coeffTol):
     """Flat indexes of the coefficients kept by the reduced-complexity model."""
-    C_ifwm, C_ixpm, C_ispm = coefficients
-    L = (C_ifwm.shape[0] - 1) // 2
-    C = C_ifwm + C_ixpm
-    C[L, L] = C_ispm
+    coeffIFWM, coeffIXPM, coeffISPM = coefficients
+    L = (coeffIFWM.shape[0] - 1) // 2
+    C = coeffIFWM + coeffIXPM
+    C[L, L] = coeffISPM
     absC = np.abs(C).flatten()
     nKept = int(np.sum(20 * np.log10(absC / absC.max()) > coeffTol))
 
@@ -105,13 +105,13 @@ class TestFirstOrderPerturbation:
         # to first order, exp(j*phi) = 1 + j*phi and the additive-multiplicative model is the sum
         # over all (m, n) of C[m, n]*(x[n]*x[m+n]^* + y[n]*y[m+n]^*)*x[m]: Eqs. (3) and (5) of
         # Z. Tao, et al., J. Lightw. Technol., vol. 33, no. 10, pp. 2111-2119, 2015
-        C_ifwm, C_ixpm, C_ispm = coefficients
-        L = (C_ifwm.shape[0] - 1) // 2
-        C = C_ifwm + C_ixpm
-        C[L, L] = C_ispm
+        coeffIFWM, coeffIXPM, coeffISPM = coefficients
+        L = (coeffIFWM.shape[0] - 1) // 2
+        C = coeffIFWM + coeffIXPM
+        C[L, L] = coeffISPM
 
         x, y = (s / np.sqrt(np.mean(np.abs(s) ** 2)) for s in (qamSymbols(50, 0), qamSymbols(50, 1)))
-        dx, dy, phix, phiy = pert.calcNLINperturbation(C_ifwm, C_ixpm, C_ispm, x, y, np.complex128)
+        dx, dy, phiX, phiY = pert.calcNLINperturbation(coeffIFWM, coeffIXPM, coeffISPM, x, y, np.complex128)
 
         px, py = np.pad(x, 2 * L), np.pad(y, 2 * L)
         t = np.arange(50) + 2 * L
@@ -121,7 +121,7 @@ class TestFirstOrderPerturbation:
                 s = px[t + n] * px[t + m + n].conj() + py[t + n] * py[t + m + n].conj()
                 ref += C[L - n, m + L] * s * np.stack([px[t + m], py[t + m]])
 
-        np.testing.assert_allclose(np.stack([dx + 1j * phix * x, dy + 1j * phiy * y]), ref, rtol=1e-10)
+        np.testing.assert_allclose(np.stack([dx + 1j * phiX * x, dy + 1j * phiY * y]), ref, rtol=1e-10)
 
     @pytest.mark.parametrize("N", [5, 40, 1500])
     def test_full_model_matches_the_reference(self, coefficients, N):
@@ -170,27 +170,27 @@ class TestFirstOrderPerturbation:
         assert relError(out, ref) < 2e-5
 
     def test_xpm_terms_are_included(self, coefficients):
-        """The XPM terms (row/column L of C_ixpm) must contribute to every output."""
-        C_ifwm, C_ixpm, C_ispm = coefficients
+        """The XPM terms (row/column L of coeffIXPM) must contribute to every output."""
+        coeffIFWM, coeffIXPM, coeffISPM = coefficients
         x, y = qamSymbols(100, 0), qamSymbols(100, 1)
 
-        with_xpm = pert.calcNLINperturbation(C_ifwm, C_ixpm, C_ispm, x, y, np.complex128)
-        without = pert.calcNLINperturbation(C_ifwm, np.zeros_like(C_ixpm), C_ispm, x, y, np.complex128)
+        withXPM = pert.calcNLINperturbation(coeffIFWM, coeffIXPM, coeffISPM, x, y, np.complex128)
+        without = pert.calcNLINperturbation(coeffIFWM, np.zeros_like(coeffIXPM), coeffISPM, x, y, np.complex128)
 
-        for a, b in zip(with_xpm, without):
+        for a, b in zip(withXPM, without):
             assert np.abs(a - b).max() > 1e-3 * np.abs(a).max()
 
     def test_inputs_are_not_modified(self, coefficients):
-        C_ifwm, C_ixpm, C_ispm = (np.copy(c) for c in coefficients)
+        coeffIFWM, coeffIXPM, coeffISPM = (np.copy(c) for c in coefficients)
         x, y = qamSymbols(50, 0) * 3, qamSymbols(50, 1) * 3
         x0, y0 = x.copy(), y.copy()
 
-        pert.calcNLINperturbation(C_ifwm, C_ixpm, C_ispm, x, y)
-        pert.calcNLINperturbationSimplified(C_ifwm, C_ixpm, C_ispm, x, y, -10)
+        pert.calcNLINperturbation(coeffIFWM, coeffIXPM, coeffISPM, x, y)
+        pert.calcNLINperturbationSimplified(coeffIFWM, coeffIXPM, coeffISPM, x, y, -10)
 
         np.testing.assert_array_equal(x, x0)
         np.testing.assert_array_equal(y, y0)
-        for a, b in zip((C_ifwm, C_ixpm), coefficients):
+        for a, b in zip((coeffIFWM, coeffIXPM), coefficients):
             np.testing.assert_array_equal(a, b)
 
     def test_symbols_are_power_normalized(self, coefficients):
@@ -438,9 +438,9 @@ class TestRRCPulses:
         np.testing.assert_array_equal(terms[0] + terms[1] + terms[2] * (np.eye(7)[L][:, None] * np.eye(7)[L]), C[2])
 
         dx, dy = pert.calcNLINneighborTerms(C, Ein[:, 0], Ein[:, 1], np.complex128)
-        _, _, phix, phiy = pert.calcNLINperturbation(*terms, Ein[:, 0], Ein[:, 1], np.complex128)
+        _, _, phiX, phiY = pert.calcNLINperturbation(*terms, Ein[:, 0], Ein[:, 1], np.complex128)
         P = 0.5e-3 * 10**0.3
-        neighbors = P**1.5 * np.stack([dx * np.exp(1j * P * phix), dy * np.exp(1j * P * phiy)], axis=1)
+        neighbors = P**1.5 * np.stack([dx * np.exp(1j * P * phiX), dy * np.exp(1j * P * phiY)], axis=1)
         np.testing.assert_allclose(out, central + neighbors, atol=1e-12 * np.abs(out).max())
 
     def test_default_pulses_are_rrc_with_roll_off_of_1_percent(self):
@@ -480,16 +480,16 @@ class TestPerturbationNLIN:
 
         # reference: the equations applied to the coefficients of the model
         # (calcPertCoeffMatrix defaults to Fc = 193.2 THz, perturbationNLIN to 193.1 THz)
-        _, C_ifwm, C_ixpm, C_ispm = pert.calcPertCoeffMatrix(makeParam(Fc=193.1e12))
-        ind = reducedIndexes((C_ifwm, C_ixpm, C_ispm), -15)[0] if mode == "AMR" else None
-        dx, dy, phx, phy = referencePerturbation(C_ifwm, C_ixpm, C_ispm, Ein[:, 0], Ein[:, 1], ind)
+        _, coeffIFWM, coeffIXPM, coeffISPM = pert.calcPertCoeffMatrix(makeParam(Fc=193.1e12))
+        ind = reducedIndexes((coeffIFWM, coeffIXPM, coeffISPM), -15)[0] if mode == "AMR" else None
+        dx, dy, phiX, phiY = referencePerturbation(coeffIFWM, coeffIXPM, coeffISPM, Ein[:, 0], Ein[:, 1], ind)
         P = 0.5 * 1e-3 * 10 ** (3.0 / 10)
         xn = Ein[:, 0] / np.sqrt(np.mean(np.abs(Ein[:, 0]) ** 2))
         yn = Ein[:, 1] / np.sqrt(np.mean(np.abs(Ein[:, 1]) ** 2))
         ref = np.stack(
             [
-                np.sqrt(P) * xn * (np.exp(1j * P * phx) - 1) + P**1.5 * dx * np.exp(1j * P * phx),
-                np.sqrt(P) * yn * (np.exp(1j * P * phy) - 1) + P**1.5 * dy * np.exp(1j * P * phy),
+                np.sqrt(P) * xn * (np.exp(1j * P * phiX) - 1) + P**1.5 * dx * np.exp(1j * P * phiX),
+                np.sqrt(P) * yn * (np.exp(1j * P * phiY) - 1) + P**1.5 * dy * np.exp(1j * P * phiY),
             ],
             axis=1,
         )

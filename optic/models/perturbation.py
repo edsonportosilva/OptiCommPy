@@ -16,7 +16,7 @@ Perturbation models for fiber nonlinear interference (:mod:`optic.models.perturb
 """
 
 """Perturbation models for NLIN calculation."""
-import logging
+import logging as logg
 import os
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache, partial
@@ -56,11 +56,11 @@ def calcPertCoeffMatrix(param):
     -------
     C : np.array of shape (2L+1, 2L+1)
         Matrix of perturbation coefficients for nonlinear impairments.
-    C_ifwm : np.array of shape (2L+1, 2L+1)
+    coeffIFWM : np.array of shape (2L+1, 2L+1)
         Nonlinear coefficient matrix for intrachannel four-wave mixing (IFWM).
-    C_ixpm : np.array of shape (2L+1, 2L+1)
+    coeffIXPM : np.array of shape (2L+1, 2L+1)
         Nonlinear coefficient matrix for intrachannel cross-phase modulation (IXPM).
-    C_ispm : complex
+    coeffISPM : complex
         Scalar nonlinear coefficient for intrachannel self-phase modulation (SPM).
 
     Notes
@@ -144,17 +144,17 @@ def calcPertCoeffMatrix(param):
     matrixOrder = getattr(param, "matrixOrder", 25)  # Matrix order (int)
 
     # Setup logging
-    logging.basicConfig(level=logging.INFO)
-    log = logging.getLogger()
+    logg.basicConfig(level=logg.INFO)
+    log = logg.getLogger()
     c_kms = c_light / 1e3
     # signal parameters
     symbolPeriod = 1 / Rs  # Symbol period (s)
     pulseWidth = pulseWidth * symbolPeriod  # Pulse width (s)
 
     # Link parameters
-    λ = c_kms / Fc
+    wavelength = c_kms / Fc
     alpha = alpha / (10 * np.log10(np.e))
-    beta2 = -D * λ**2 / (2 * np.pi * c_kms)
+    beta2 = -D * wavelength**2 / (2 * np.pi * c_kms)
 
     # Matrix indices
     mValues = np.arange(-matrixOrder, matrixOrder + 1)
@@ -170,8 +170,8 @@ def calcPertCoeffMatrix(param):
             matrixOrder, symbolPeriod, pulseWidth, beta2, alpha, lspan, length
         )
         scaleFactor = 1j * (8 / 9) * gamma
-        C_ifwm, C_ixpm = integral.copy(), integral.copy()
-        C_ispm = integral[matrixOrder, matrixOrder]
+        coeffIFWM, coeffIXPM = integral.copy(), integral.copy()
+        coeffISPM = integral[matrixOrder, matrixOrder]
     else:
         log.info("Calculating matrix of perturbation coefficients (standard)...")
         Leff = (1 - np.exp(-alpha * lspan)) / alpha
@@ -184,27 +184,27 @@ def calcPertCoeffMatrix(param):
             * Leff
             / lspan
         )
-        C_ifwm = exp1(-1j * M * N * symbolPeriod**2 / (beta2 * length))
-        C_ixpm = 0.5 * exp1(
+        coeffIFWM = exp1(-1j * M * N * symbolPeriod**2 / (beta2 * length))
+        coeffIXPM = 0.5 * exp1(
             (N - M) ** 2
             * symbolPeriod**2
             * pulseWidth**2
             / (3 * np.abs(beta2) ** 2 * length**2)
         )
         constantIntegral = pulseWidth**4 / (3 * beta2**2)
-        C_ispm, _ = quad(_ispmIntegrand, 0, length, args=(constantIntegral,))
+        coeffISPM, _ = quad(_ispmIntegrand, 0, length, args=(constantIntegral,))
 
-    C_ifwm[~isIFWM] = 0
-    C_ixpm[~isIXPM] = 0
+    coeffIFWM[~isIFWM] = 0
+    coeffIXPM[~isIXPM] = 0
 
     # Scale the matrices
-    C_ifwm = scaleFactor * C_ifwm
-    C_ixpm = scaleFactor * C_ixpm
-    C_ispm = scaleFactor * C_ispm
+    coeffIFWM = scaleFactor * coeffIFWM
+    coeffIXPM = scaleFactor * coeffIXPM
+    coeffISPM = scaleFactor * coeffISPM
 
     # Combine results
-    C = C_ifwm + C_ixpm
-    C[matrixOrder, matrixOrder] = C_ispm
+    C = coeffIFWM + coeffIXPM
+    C[matrixOrder, matrixOrder] = coeffISPM
 
     log.info(
         "Matrix of perturbation coefficients calculated. Dimensions: %d x %d",
@@ -212,7 +212,7 @@ def calcPertCoeffMatrix(param):
         2 * matrixOrder + 1,
     )
 
-    return C, C_ifwm, C_ixpm, C_ispm
+    return C, coeffIFWM, coeffIXPM, coeffISPM
 
 
 @lru_cache(maxsize=4)
@@ -505,7 +505,7 @@ def calcPertCoeffRRC(param):
     alpha = alpha / (10 * np.log10(np.e))
     beta2 = -D * (c_kms / Fc) ** 2 / (2 * np.pi * c_kms)
 
-    logging.info("Calculating matrices of perturbation coefficients (RRC pulses)...")
+    logg.info("Calculating matrices of perturbation coefficients (RRC pulses)...")
     integral = _rrcPulseIntegral(
         matrixOrder, nNeighbors, rollOff, beta2 * Rs**2, alpha, lspan, length
     )
@@ -524,23 +524,23 @@ def _splitCoefficients(C):
 
     Returns
     -------
-    C_ifwm : np.array of shape (2L+1, 2L+1)
+    coeffIFWM : np.array of shape (2L+1, 2L+1)
         Coefficients with m and n different from zero.
-    C_ixpm : np.array of shape (2L+1, 2L+1)
+    coeffIXPM : np.array of shape (2L+1, 2L+1)
         Coefficients with either m or n equal to zero.
-    C_ispm : complex
+    coeffISPM : complex
         Coefficient with m = n = 0.
     """
     L = (C.shape[0] - 1) // 2
-    C_ispm = C[L, L]
+    coeffISPM = C[L, L]
 
-    C_ifwm = C.copy()
-    C_ifwm[L, :] = 0
-    C_ifwm[:, L] = 0
-    C_ixpm = C - C_ifwm
-    C_ixpm[L, L] = 0
+    coeffIFWM = C.copy()
+    coeffIFWM[L, :] = 0
+    coeffIFWM[:, L] = 0
+    coeffIXPM = C - coeffIFWM
+    coeffIXPM[L, L] = 0
 
-    return C_ifwm, C_ixpm, C_ispm
+    return coeffIFWM, coeffIXPM, coeffISPM
 
 
 @lru_cache(maxsize=4)
@@ -567,7 +567,7 @@ def _rrcPulseIntegral(L, P, rollOff, beta2, alpha, lspan, length, minWindow=1024
     minWindow : int, optional
         Minimum number of symbols of the time window. [default: 1024]
     nRows : int, optional
-        Number of values of :math:`f_1` processed at a time. [default: 128]
+        Number of values of :math:`f_1` processed at a time. [default: 64]
 
     Returns
     -------
@@ -605,7 +605,7 @@ def _rrcPulseIntegral(L, P, rollOff, beta2, alpha, lspan, length, minWindow=1024
     f = (np.arange(-halfBand, halfBand) + 0.5) / W
     G = _rrcSpectrum(f, rollOff)
     nf = len(f)
-    nfft = next_fast_len(2 * nf)
+    Nfft = next_fast_len(2 * nf)
     pValues = np.arange(P + 1)
     phases = np.exp(-2j * np.pi * np.outer(pValues, f))
 
@@ -617,13 +617,13 @@ def _rrcPulseIntegral(L, P, rollOff, beta2, alpha, lspan, length, minWindow=1024
 
         # Q(f) = G(f) G(f + f1), one row for each f1
         Q = np.stack([G * _shiftWithZeros(G, row) for row in rows])
-        Qf = fft(Q, nfft, axis=1, workers=-1)
+        Qf = fft(Q, Nfft, axis=1, workers=-1)
 
         phaseRate = -4 * np.pi**2 * beta2 * np.outer(rows, shifts) / W**2
         efficiency = _fwmEfficiency(phaseRate, alpha, lspan, length)
 
         for p in pValues:
-            Qp = Qf if p == 0 else fft(Q * phases[p], nfft, axis=1, workers=-1)
+            Qp = Qf if p == 0 else fft(Q * phases[p], Nfft, axis=1, workers=-1)
             S = ifft(Qp.conj() * Qf, axis=1, workers=-1, overwrite_x=True)
             _foldSpectrum(folded[p], S, efficiency, rows, shifts)
 
@@ -671,7 +671,7 @@ def _foldSpectrum(folded, S, efficiency, rows, columns):
     ----------
     folded : np.array of shape (W, W)
         Folded spectrum, modified in place.
-    S : np.array of shape (len(rows), nfft)
+    S : np.array of shape (len(rows), Nfft)
         Function :math:`S_p(f_1,f_2)`. The columns are in the order of the FFT, i.e. the values
         of negative :math:`f_2` are at the end.
     efficiency : np.array of shape (len(rows), len(columns))
@@ -687,12 +687,12 @@ def _foldSpectrum(folded, S, efficiency, rows, columns):
     :math:`W = 1024`, the values of :math:`f_2W` equal to -1000 and 24 are added in the column 24.
     """
     W = folded.shape[0]
-    nfft = S.shape[1]
+    Nfft = S.shape[1]
 
     for i in prange(len(rows)):
         row = rows[i] % W
         for k in range(len(columns)):
-            folded[row, columns[k] % W] += S[i, columns[k] % nfft] * efficiency[i, k]
+            folded[row, columns[k] % W] += S[i, columns[k] % Nfft] * efficiency[i, k]
 
 
 def _rrcSpectrum(f, rollOff):
@@ -853,15 +853,15 @@ def _tripletSums(C, pValues, x, y, prec, averagePower=0):
     L = (C.shape[1] - 1) // 2
     N = len(x)
     pad = 2 * L + max(abs(p) for p in pValues)  # largest offset, |m + n + p|
-    nfft = next_fast_len(max(1024, 8 * L))
-    blockSize = nfft - 2 * L  # number of valid outputs of each block
+    Nfft = next_fast_len(max(1024, 8 * L))
+    blockSize = Nfft - 2 * L  # number of valid outputs of each block
 
-    signals = np.zeros((2, N + 2 * pad + nfft), dtype=prec)
+    signals = np.zeros((2, N + 2 * pad + Nfft), dtype=prec)
     signals[:, pad : pad + N] = x, y
 
     # frequency responses of the filters: impulse response h[-n] = C_p[m, n]
-    responses = np.zeros((len(pValues), 2 * L + 1, nfft), dtype=complex)
-    responses[:, :, np.arange(-L, L + 1) % nfft] = C.transpose(0, 2, 1)
+    responses = np.zeros((len(pValues), 2 * L + 1, Nfft), dtype=complex)
+    responses[:, :, np.arange(-L, L + 1) % Nfft] = C.transpose(0, 2, 1)
     responses = fft(responses, axis=-1, workers=-1).astype(prec)
 
     processBlock = partial(
@@ -887,7 +887,7 @@ def _tripletBlock(start, signals, responses, pValues, averagePower):
         Position of the first symbol of the block.
     signals : np.array of shape (2, Ns)
         Signals of the two polarizations, padded with zeros.
-    responses : np.array of shape (len(pValues), 2L+1, nfft)
+    responses : np.array of shape (len(pValues), 2L+1, Nfft)
         Frequency responses of the filters, for each :math:`p` and :math:`m`.
     pValues : np.array of int
         Values of :math:`p`.
@@ -896,16 +896,16 @@ def _tripletBlock(start, signals, responses, pValues, averagePower):
 
     Returns
     -------
-    np.array of shape (2, nfft-2L)
+    np.array of shape (2, Nfft-2L)
         Sums for the polarizations X and Y.
     """
     L = (responses.shape[1] - 1) // 2
-    nfft = responses.shape[2]
+    Nfft = responses.shape[2]
     P = np.max(np.abs(pValues))
     qMax = L + P
 
     # s_q[t] for all the values of q = m + p
-    products = _symbolProducts(signals, start - L, qMax, nfft)
+    products = _symbolProducts(signals, start - L, qMax, Nfft)
     products[qMax] -= averagePower
 
     # v_m[t]: filters applied in the frequency domain
@@ -914,7 +914,7 @@ def _tripletBlock(start, signals, responses, pValues, averagePower):
     filtered = ifft(filtered, axis=1, overwrite_x=True)
 
     # the first and the last L outputs are affected by the circular convolution
-    return _sumFilterOutputs(filtered[:, L : nfft - L], signals, start - L)
+    return _sumFilterOutputs(filtered[:, L : Nfft - L], signals, start - L)
 
 
 @njit(fastmath=True, nogil=True, cache=True)
@@ -959,9 +959,9 @@ def _applyFilters(spectra, responses, firstRow):
 
     Parameters
     ----------
-    spectra : np.array of shape (nq, nfft)
+    spectra : np.array of shape (nq, Nfft)
         Spectrum of :math:`s_q[t]` for each :math:`q`.
-    responses : np.array of shape (nP, 2L+1, nfft)
+    responses : np.array of shape (nP, 2L+1, Nfft)
         Frequency responses of the filters, for each :math:`p` and :math:`m`.
     firstRow : np.array of int, of shape (nP,)
         For each :math:`p`, row of `spectra` used with the first :math:`m`, i.e. the one with
@@ -969,16 +969,16 @@ def _applyFilters(spectra, responses, firstRow):
 
     Returns
     -------
-    filtered : np.array of shape (2L+1, nfft)
+    filtered : np.array of shape (2L+1, Nfft)
         Spectrum of :math:`v_m[t]` for each :math:`m`.
     """
-    nP, nM, nfft = responses.shape
-    filtered = np.zeros((nM, nfft), dtype=spectra.dtype)
+    nP, nM, Nfft = responses.shape
+    filtered = np.zeros((nM, Nfft), dtype=spectra.dtype)
 
     for m in range(nM):
         for p in range(nP):
             q = firstRow[p] + m
-            for f in range(nfft):
+            for f in range(Nfft):
                 filtered[m, f] += spectra[q, f] * responses[p, m, f]
 
     return filtered
@@ -1070,16 +1070,16 @@ def _xpmKernel(x, y, m, c, spm, pad):
     return phi, delta
 
 
-def _nlinPerturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec):
+def _nlinPerturbation(coeffIFWM, coeffIXPM, coeffISPM, x, y, prec):
     """
     Calculate the first-order perturbations using a given set of coefficients.
 
     Parameters
     ----------
-    C_ifwm, C_ixpm : np.array of shape (2L+1, 2L+1)
+    coeffIFWM, coeffIXPM : np.array of shape (2L+1, 2L+1)
         Coefficients of the intrachannel FWM and XPM terms. The terms with coefficients equal to
         zero are not included in the model.
-    C_ispm : complex
+    coeffISPM : complex
         Coefficient of the intrachannel SPM term.
     x, y : np.array of shape (N,)
         Signals of the two polarizations.
@@ -1090,7 +1090,7 @@ def _nlinPerturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec):
     -------
     dx, dy : np.array of shape (N,)
         Additive perturbations of the two polarizations.
-    phi_x, phi_y : np.array of shape (N,)
+    phiX, phiY : np.array of shape (N,)
         Phase rotations of the two polarizations [rad].
 
     Notes
@@ -1099,16 +1099,16 @@ def _nlinPerturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec):
     the offsets :math:`m = j - L` and :math:`n = L - i`. The model is described in
     :func:`calcNLINperturbation`.
     """
-    L = (C_ifwm.shape[0] - 1) // 2
+    L = (coeffIFWM.shape[0] - 1) // 2
     x, y = _normalizePower(x), _normalizePower(y)
 
     # four-wave mixing terms
-    delta = _tripletSums(C_ifwm[None], [0], x, y, prec)
+    delta = _tripletSums(coeffIFWM[None], [0], x, y, prec)
 
     # cross-phase and self-phase modulation terms. The coefficients of the row L (n = 0) are
     # sufficient, since those of the column L (m = 0) are the same
     phi, deltaXPM = _xpmKernel(
-        np.pad(x, L), np.pad(y, L), np.arange(-L, L + 1), C_ixpm[L].copy(), complex(C_ispm), L
+        np.pad(x, L), np.pad(y, L), np.arange(-L, L + 1), coeffIXPM[L].copy(), complex(coeffISPM), L
     )
     dx, dy = (delta + deltaXPM).astype(prec)
 
@@ -1134,19 +1134,19 @@ def _normalizePower(x):
     return x / np.sqrt(np.mean(np.abs(x) ** 2))
 
 
-def calcNLINperturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec=np.complex64):
+def calcNLINperturbation(coeffIFWM, coeffIXPM, coeffISPM, x, y, prec=np.complex64):
     r"""
     Fast calculation of the first-order perturbation model.
 
     Parameters
     ----------
-    C_ifwm : np.array of shape (2L+1, 2L+1)
+    coeffIFWM : np.array of shape (2L+1, 2L+1)
         Nonlinear coefficient matrix for intrachannel four-wave mixing (IFWM).
 
-    C_ixpm : np.array of shape (2L+1, 2L+1)
+    coeffIXPM : np.array of shape (2L+1, 2L+1)
         Nonlinear coefficient matrix for intrachannel cross-phase modulation (IXPM).
 
-    C_ispm : float
+    coeffISPM : float
         Scalar nonlinear coefficient for intrachannel self-phase modulation (SPM).
 
     x : np.array of shape (N,)
@@ -1166,11 +1166,11 @@ def calcNLINperturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec=np.complex64):
     dy : np.array of shape (N,)
         Nonlinear perturbation waveform for polarization Y.
 
-    phi_ixpm_x : np.array of shape (N,)
-        Phase rotation due to cross-phase modulation affecting polarization X.
+    phiX : np.array of shape (N,)
+        Phase rotation due to cross-phase and self-phase modulation affecting polarization X.
 
-    phi_ixpm_y : np.array of shape (N,)
-        Phase rotation due to cross-phase modulation affecting polarization Y.
+    phiY : np.array of shape (N,)
+        Phase rotation due to cross-phase and self-phase modulation affecting polarization Y.
 
     Notes
     -----
@@ -1206,24 +1206,24 @@ def calcNLINperturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec=np.complex64):
 
     [2] E. P. da Silva, et al., "Perturbation-Based FEC-Assisted Iterative Nonlinearity Compensation for WDM Systems," Journal of Lightwave Technology, vol. 37, no. 3, pp. 875-881, 2019.
     """
-    return _nlinPerturbation(C_ifwm, C_ixpm, C_ispm, x, y, prec)
+    return _nlinPerturbation(coeffIFWM, coeffIXPM, coeffISPM, x, y, prec)
 
 
 def calcNLINperturbationSimplified(
-    C_ifwm, C_ixpm, C_ispm, x, y, coeffTol=-20, prec=np.complex64
+    coeffIFWM, coeffIXPM, coeffISPM, x, y, coeffTol=-20, prec=np.complex64
 ):
     r"""
     Fast calculation of the first-order perturbation model with reduced number of coefficients.
 
     Parameters
     ----------
-    C_ifwm : np.array of shape (2L+1, 2L+1)
+    coeffIFWM : np.array of shape (2L+1, 2L+1)
         Nonlinear coefficient matrix for intrachannel four-wave mixing (IFWM).
 
-    C_ixpm : np.array of shape (2L+1, 2L+1)
+    coeffIXPM : np.array of shape (2L+1, 2L+1)
         Nonlinear coefficient matrix for intrachannel cross-phase modulation (IXPM).
 
-    C_ispm : float
+    coeffISPM : float
         Scalar nonlinear coefficient for intrachannel self-phase modulation (SPM).
 
     x : np.array of shape (N,)
@@ -1248,11 +1248,11 @@ def calcNLINperturbationSimplified(
     dy : np.array of shape (N,)
         Nonlinear perturbation waveform for polarization Y.
 
-    phi_ixpm_x : np.array of shape (N,)
-        Phase rotation due to cross-phase modulation affecting polarization X.
+    phiX : np.array of shape (N,)
+        Phase rotation due to cross-phase and self-phase modulation affecting polarization X.
 
-    phi_ixpm_y : np.array of shape (N,)
-        Phase rotation due to cross-phase modulation affecting polarization Y.
+    phiY : np.array of shape (N,)
+        Phase rotation due to cross-phase and self-phase modulation affecting polarization Y.
 
     nReducedCoeffs : int
         Number of coefficients used in the calculation.
@@ -1278,11 +1278,11 @@ def calcNLINperturbationSimplified(
 
     [2] E. P. da Silva, et al., "Perturbation-Based FEC-Assisted Iterative Nonlinearity Compensation for WDM Systems," Journal of Lightwave Technology, vol. 37, no. 3, pp. 875-881, 2019.
     """
-    L = (C_ifwm.shape[0] - 1) // 2
+    L = (coeffIFWM.shape[0] - 1) // 2
 
     # coefficient reduction
-    C = C_ifwm + C_ixpm
-    C[L, L] = C_ispm
+    C = coeffIFWM + coeffIXPM
+    C[L, L] = coeffISPM
     absC = np.abs(C).flatten()
     with np.errstate(divide="ignore"):
         nReducedCoeffs = int(np.sum(20 * np.log10(absC / np.max(absC)) > coeffTol))
@@ -1291,11 +1291,11 @@ def calcNLINperturbationSimplified(
     selected = selected.reshape(C.shape)
     reductionFactor = np.round(100 * (1 - nReducedCoeffs / len(absC)), 2)
 
-    dx, dy, phi_ixpm_x, phi_ixpm_y = _nlinPerturbation(
-        C_ifwm * selected, C_ixpm * selected, C_ispm, x, y, prec
+    dx, dy, phiX, phiY = _nlinPerturbation(
+        coeffIFWM * selected, coeffIXPM * selected, coeffISPM, x, y, prec
     )
 
-    return dx, dy, phi_ixpm_x, phi_ixpm_y, nReducedCoeffs, reductionFactor
+    return dx, dy, phiX, phiY, nReducedCoeffs, reductionFactor
 
 
 def calcNLINneighborTerms(C, x, y, prec=np.complex64):
@@ -1444,7 +1444,7 @@ def perturbationNLIN(Ein, param):
     )  # Power-weighted calculation (bool)
     param.Rs = getattr(param, "Rs", 32e9)  # Symbol rate (baud)
     param.matrixOrder = getattr(param, "matrixOrder", 25)  # Matrix order (int)
-    mode = getattr(param, "mode", "AM")  # Dispersion parameter (ps/nm/km)
+    mode = getattr(param, "mode", "AM")  # Calculation mode
     prec = getattr(
         param, "prec", np.complex128
     )  # Precision of the computation (complex64 or complex128)
@@ -1453,7 +1453,7 @@ def perturbationNLIN(Ein, param):
     Pin = getattr(param, "Pin", 0)  # Power (dBm)
 
     Plaunch = dBm2W(Pin)  # Launch power (W)
-    PeakPower = 0.5 * Plaunch  # Peak power (W)
+    peakPower = 0.5 * Plaunch  # Peak power (W)
 
     Ein[:, 0] = pnorm(Ein[:, 0])
     Ein[:, 1] = pnorm(Ein[:, 1])
@@ -1461,32 +1461,32 @@ def perturbationNLIN(Ein, param):
     # Calculate the perturbation coefficients matrix
     if param.pulseType == "rrc":
         if param.powerWeighted:
-            logging.warning(
+            logg.warning(
                 "param.powerWeighted is only used with param.pulseType = 'gaussian'. "
                 "The power profile is always included for RRC pulses."
             )
         C = calcPertCoeffRRC(param)
-        C_ifwm, C_ixpm, C_ispm = _splitCoefficients(C[param.nNeighbors])
+        coeffIFWM, coeffIXPM, coeffISPM = _splitCoefficients(C[param.nNeighbors])
     elif param.pulseType == "gaussian":
-        _, C_ifwm, C_ixpm, C_ispm = calcPertCoeffMatrix(param)
+        _, coeffIFWM, coeffIXPM, coeffISPM = calcPertCoeffMatrix(param)
     else:
-        logging.error("Unknown pulse type: %s. Use 'gaussian' or 'rrc'.", param.pulseType)
+        logg.error("Unknown pulse type: %s. Use 'gaussian' or 'rrc'.", param.pulseType)
         return None
 
     nlin = np.zeros((len(Ein), 2), dtype=Ein.dtype)
     if mode == "AM":
         # Calculate the perturbation-based additive and multiplicative NLIN
-        dx, dy, phi_ixpm_x, phi_ixpm_y = calcNLINperturbation(
-            C_ifwm, C_ixpm, C_ispm, Ein[:, 0], Ein[:, 1], prec
+        dx, dy, phiX, phiY = calcNLINperturbation(
+            coeffIFWM, coeffIXPM, coeffISPM, Ein[:, 0], Ein[:, 1], prec
         )
     elif mode == "AMR":
         # Calculate the perturbation-based additive and multiplicative NLIN with reduced complexity
-        dx, dy, phi_ixpm_x, phi_ixpm_y, nReducedCoeffs, reductionFactor = (
+        dx, dy, phiX, phiY, nReducedCoeffs, reductionFactor = (
             calcNLINperturbationSimplified(
-                C_ifwm, C_ixpm, C_ispm, Ein[:, 0], Ein[:, 1], coeffTol, prec
+                coeffIFWM, coeffIXPM, coeffISPM, Ein[:, 0], Ein[:, 1], coeffTol, prec
             )
         )
-        logging.info(
+        logg.info(
             f"Reduced complexity perturbation calculation: {nReducedCoeffs} coefficients used, reduction factor: {reductionFactor:.2f}%"
         )
 
@@ -1496,16 +1496,16 @@ def perturbationNLIN(Ein, param):
         dy = dy + dyNeighbors
 
     # Scale the perturbation results according to the peak power
-    deltaX = PeakPower ** (3 / 2) * dx
-    deltaY = PeakPower ** (3 / 2) * dy
-    phiX = PeakPower * phi_ixpm_x
-    phiY = PeakPower * phi_ixpm_y
+    deltaX = peakPower ** (3 / 2) * dx
+    deltaY = peakPower ** (3 / 2) * dy
+    phiX = peakPower * phiX
+    phiY = peakPower * phiY
 
     # Calculate the nonlinear perturbation for each polarization
-    nlin[:, 0] = np.sqrt(PeakPower) * Ein[:, 0] * (
+    nlin[:, 0] = np.sqrt(peakPower) * Ein[:, 0] * (
         np.exp(1j * phiX) - 1
     ) + deltaX * np.exp(1j * phiX)
-    nlin[:, 1] = np.sqrt(PeakPower) * Ein[:, 1] * (
+    nlin[:, 1] = np.sqrt(peakPower) * Ein[:, 1] * (
         np.exp(1j * phiY) - 1
     ) + deltaY * np.exp(1j * phiY)
 
