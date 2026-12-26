@@ -512,6 +512,45 @@ class TestOSNR:
         )
         assert 10 * np.log10(P_nli / 1e-3) == pytest.approx(expected, abs=0.4)
 
+    @pytest.mark.parametrize("Nch, Δf", [(1, 50e9), (5, 37.5e9), (9, 33.6e9)])
+    def test_gn_model_matches_the_sum_over_the_channels(self, Nch, Δf):
+        # P. Poggiolini et al., JLT 32(4), 2014, Eq. (38): single span, with the
+        # contribution of each channel. The compact formula differs by about 0.1 dB
+        Bch, α_dB, γ, Ls, D, Fc = 32e9, 0.2, 1.3, 100, 16.7, 193.1e12
+        c_kms = const.c / 1e3
+        β2 = D * (c_kms / Fc) ** 2 / (2 * np.pi * c_kms)
+        α = α_dB * np.log(10) / 10
+        Leff, LeffAsymp = (1 - np.exp(-α * Ls)) / α, 1 / α
+        k = np.arange(1, (Nch - 1) // 2 + 1)
+        arg = np.pi**2 * β2 * LeffAsymp * Bch
+        total = np.arcsinh(arg * Bch / 2) + 2 * np.sum(
+            np.arcsinh(arg * (k * Δf + Bch / 2)) - np.arcsinh(arg * (k * Δf - Bch / 2))
+        )
+        psdTx = 1e-3 / Bch
+        psdNLI = (2 / 3) ** 3 * γ**2 * psdTx**3 * Leff**2 * total
+        psdNLI /= np.pi * β2 * LeffAsymp
+        P_nli = GN_Model_NyquistWDM(Bch, Nch, Δf, α_dB, γ, Ls, 1, 0, D, 12.5e9, Fc)
+        assert 10 * np.log10(P_nli / (psdNLI * 12.5e9)) == pytest.approx(0, abs=0.15)
+
+    @pytest.mark.parametrize(
+        "Nch, Δf, Ls, Ns, expected",
+        [(5, 37.5e9, 80, 1, -36.04), (5, 37.5e9, 80, 20, -21.58), (9, 33.6e9, 100, 5, -27.06)],
+    )
+    def test_gn_model_matches_the_numerical_integration(self, Nch, Δf, Ls, Ns, expected):
+        # expected: NLI power [dBm] in 12.5 GHz from the numerical integration of the
+        # reference formula (P. Poggiolini et al., JLT 32(4), 2014, Eqs. (2), (6) and (8))
+        P_nli = GN_Model_NyquistWDM(
+            32e9, Nch, Δf, 0.2, 1.3, Ls, Ns, 0, 16, 12.5e9, 193.1e12
+        )
+        assert 10 * np.log10(P_nli / 1e-3) == pytest.approx(expected, abs=0.25)
+
+    def test_gn_model_accepts_scalar_and_array_launch_powers(self):
+        Ptx = np.array([-3.0, 0.0, 3.0])
+        curves = GNmodel_OSNR(32e9, 11, 37.5e9, Ptx)
+        points = [GNmodel_OSNR(32e9, 11, 37.5e9, P) for P in Ptx]
+        assert np.shape(curves) == (3, 3)
+        assert np.allclose(curves, np.transpose(points), rtol=1e-12)
+
     def test_gn_model_nli_limited_osnr_is_independent_of_the_output_loss(self):
         param = parameters()
         param.Ltotal, param.Lspan = 800, 80

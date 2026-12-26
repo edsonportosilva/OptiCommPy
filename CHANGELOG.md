@@ -34,6 +34,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Examples:** the notebook `test_WDM_transmission` estimates the OSNR at the input of the receiver from the optical spectrum. The redundant notebook `test_OSNR_calculation` was removed.
 - **Manakov models:** the CPU and GPU versions of `manakovSSF`, `manakovSSFwRaman` and `manakovDBP` share a single split-step core (`optic.models.manakovCore`).
 - `edc` warns if the filter length is calculated without the symbol rate `Rs`.
+- **Metrics:** `GN_Model_NyquistWDM` and `GNmodel_OSNR` accept scalars or arrays of launch powers, `GN_Model_NyquistWDM` and `ASE_NyquistWDM` accept arrays of numbers of spans, `calcLinOSNR` uses the ASE model of `ASE_NyquistWDM`, and the documentation of the GN model gives its range of validity and the equations of P. Poggiolini et al. (JLT 2014).
 - **Metrics:** the first argument of `GNmodel_OSNR` and `GN_Model_NyquistWDM` is now named `Bch` (channel bandwidth) instead of `Rs`.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
