@@ -32,6 +32,8 @@ Core digital signal processing utilities (:mod:`optic.dsp.core`)
    freqShift               -- Apply a frequency shift to a signal.
    iqMixing                -- Add IQ mixing (IQ imbalance and skew) to a signal.
    compensateIQSkew        -- Compensate the time skew of the Q component of each mode with respect to I.
+   peakAmplitude           -- Calculate the peak amplitude of each mode of a signal.
+   addWDMChannel           -- Add a channel to a WDM signal, with a given power and carrier.
    calcMZM                 -- Fast function to be used in the Mach-Zehnder modulator (MZM) model.
    calcPM                  -- Fast function to be used in the phase modulator (PM) model.
    levinson                -- Solve the Toeplitz system of equations using the Levinson-Durbin algorithm.
@@ -47,6 +49,8 @@ Core digital signal processing utilities (:mod:`optic.dsp.core`)
 
 """Digital signal processing utilities."""
 import logging as logg
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import numpy as np
 from numba import njit, prange
@@ -175,7 +179,9 @@ def firFilter(h, x):
 
     so that :math:`y[n]` has the same length as :math:`x[n]` and is time-aligned with
     it. The convolution is evaluated with the overlap-add method, which is efficient
-    when :math:`L \ll N`. Each column of :math:`x` is filtered independently.
+    when :math:`L \ll N`. Each column of :math:`x` is filtered independently, and the columns
+    are processed in parallel. The threads are effective because the FFTs release the global
+    lock of the Python interpreter.
 
     References
     ----------
@@ -190,11 +196,17 @@ def firFilter(h, x):
         x = x.reshape(len(x), 1)
 
     y = x.copy()
-    nModes = x.shape[1]
 
-    for n in range(nModes):
-        # overlap-add convolution: faster than a single long FFT when len(h) << len(x)
-        y[:, n] = signal.oaconvolve(x[:, n], h, mode="same")
+    # overlap-add convolution: faster than a single long FFT when len(h) << len(x)
+    convolve = partial(signal.oaconvolve, in2=h, mode="same")
+
+    if x.shape[1] == 1:
+        y[:, 0] = convolve(x[:, 0])
+    else:
+        # more than a few threads are limited by the access to the memory
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            for n, yn in enumerate(executor.map(convolve, x.T)):
+                y[:, n] = yn
 
     if input1D:
         # If the input is 1D, return it as a 1D array
@@ -1792,7 +1804,91 @@ def freqShift(x, deltaF, Fs):
     return y
 
 
-@njit(cache=True)
+@njit(parallel=True, fastmath=True, cache=True)
+def peakAmplitude(x):
+    r"""
+    Calculate the peak amplitude of each mode of a signal.
+
+    Parameters
+    ----------
+    x : np.array
+        Signal, with shape (nSamples, nModes).
+
+    Returns
+    -------
+    peak : np.array
+        Maximum of :math:`|x[n]|` of each mode.
+
+    Notes
+    -----
+    The maximum of :math:`|x[n]|^2` is found first, so that only one square root is
+    calculated per mode. The samples are processed in parallel.
+    """
+    nSamples, nModes = x.shape
+    peak = np.zeros(nModes)
+
+    for indMode in range(nModes):
+        maxPower = 0.0
+        for n in prange(nSamples):
+            maxPower = max(
+                maxPower, x[n, indMode].real ** 2 + x[n, indMode].imag ** 2
+            )
+        peak[indMode] = np.sqrt(maxPower)
+
+    return peak
+
+
+@njit(parallel=True, fastmath=True, cache=True)
+def addWDMChannel(sigWDM, sigCh, phase, deltaF, Fs, power):
+    r"""
+    Add a channel to a WDM signal, with a given power and carrier.
+
+    Parameters
+    ----------
+    sigWDM : complex-valued np.array
+        WDM signal, with shape (nSamples, nModes), modified in place.
+    sigCh : np.array
+        Baseband signal of the channel, with the same shape of `sigWDM`.
+    phase : np.array
+        Phase noise of the carrier [rad], with shape (nSamples,).
+    deltaF : float
+        Frequency of the carrier, relative to the center of the WDM signal [Hz].
+    Fs : float
+        Sampling frequency [Hz].
+    power : float
+        Average power of the channel in each mode [W].
+
+    Notes
+    -----
+    Each mode :math:`s[n]` of the channel is normalized, multiplied by the field of its
+    carrier, and added to the WDM signal,
+
+    .. math::
+        E_{WDM}[n] \leftarrow E_{WDM}[n] + \sqrt{\frac{P}{P_s}}\,s[n]\,
+        e^{j\left(\phi[n] + 2\pi\Delta f\,n/F_s\right)}, \qquad
+        P_s = \frac{1}{N}\sum_{n=0}^{N-1}|s[n]|^2. \tag{1}
+
+    The samples are processed in parallel, and all the operations of Eq. (1) are done in a
+    single pass. With NumPy, each operation would create another array with the length of
+    the signal, and the access to the memory would take longer than the calculations.
+    """
+    nSamples, nModes = sigCh.shape
+    omega = 2 * np.pi * deltaF / Fs
+    gain = np.zeros(nModes)
+
+    for indMode in range(nModes):
+        energy = 0.0
+        for n in prange(nSamples):
+            energy += sigCh[n, indMode].real ** 2 + sigCh[n, indMode].imag ** 2
+        gain[indMode] = np.sqrt(power * nSamples / energy)
+
+    for n in prange(nSamples):
+        carrier = np.exp(1j * (phase[n] + omega * n))
+        for indMode in range(nModes):
+            sigWDM[n, indMode] += gain[indMode] * sigCh[n, indMode] * carrier
+
+
+@njit(parallel=True, cache=True)
 def calcMZM(sigIn, Vpi, u, Vb, ER):
     r"""
     Fast function to calculate the Mach-Zehnder modulator (MZM) model.
@@ -1843,6 +1939,8 @@ def calcMZM(sigIn, Vpi, u, Vb, ER):
     :math:`c_I^2/c_Q^2 = \varepsilon`. For an infinite extinction ratio,
     :math:`c_I = 1` and :math:`c_Q = 0`, and Eq. (3) reduces to the transfer function
     of the ideal MZM, :math:`E_{out} = E_{in}\cos\theta`.
+
+    Numba calculates the samples of the arrays in parallel.
 
     References
     ----------

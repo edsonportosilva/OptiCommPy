@@ -9,7 +9,9 @@ import pytest
 
 from optic.comm.metrics import calcTDECQ
 from optic.comm.sources import ssprq
-from optic.models.tx import pamTransmitter
+from optic.dsp.core import firFilter, phaseNoise, pulseShape, upsample
+from optic.models.devices import iqm
+from optic.models.tx import pamTransmitter, simpleWDMTx
 from optic.utils import dBm2W, parameters
 
 
@@ -108,3 +110,107 @@ class TestPamTransmitter:
     def test_invalid_patterns_are_logged(self, kwargs, caplog):
         assert pamTransmitter(pamParams(**kwargs)) is None
         assert "pattern" in caplog.text
+
+
+def wdmParams(**kwargs):
+    """Parameters of a short WDM signal with two polarizations."""
+    param = parameters()
+    param.SpS = 8
+    param.nBits = 4 * 2000
+    param.nFilterTaps = 256
+    param.nPolModes = 2
+    param.laserLinewidth = 100e3
+    param.seed = 123
+    param.prgsBar = False
+    for key, value in kwargs.items():
+        setattr(param, key, value)
+    return param
+
+
+class TestSimpleWDMTx:
+    @pytest.mark.parametrize("nChannels", [1, 2, 3])
+    def test_signal_is_the_sum_of_the_modulated_channels(self, nChannels):
+        power = [-3 + k for k in range(nChannels)]
+        sigWDM, symbTx, param = simpleWDMTx(
+            wdmParams(nChannels=nChannels, powerPerChannel=power)
+        )
+
+        paramPulse = parameters()
+        paramPulse.SpS = param.SpS
+        paramPulse.nFilterTaps = param.nFilterTaps
+        paramPulse.rollOff = param.pulseRollOff
+        pulse = pulseShape(paramPulse)
+
+        # direct implementation of the model, for one channel and one mode at a time
+        Fs = param.Rs * param.SpS
+        t = np.arange(len(sigWDM)) / Fs
+        expected = np.zeros_like(sigWDM)
+        for indCh, f in enumerate(param.wdmFreqGrid[:nChannels]):
+            seed = param.seed if indCh == 0 else None  # seeded only once
+            phase = phaseNoise(param.laserLinewidth, len(t), 1 / Fs, seed=seed)
+            laser = np.exp(1j * (phase + 2 * np.pi * f * t))
+            for indMode in range(param.nPolModes):
+                sig = firFilter(pulse, upsample(symbTx[:, indMode, indCh], param.SpS))
+                sig = iqm(laser, param.mzmScale * sig / np.max(np.abs(sig)))
+                P = dBm2W(power[indCh]) / param.nPolModes
+                expected[:, indMode] += np.sqrt(P / np.mean(np.abs(sig) ** 2)) * sig
+
+        np.testing.assert_allclose(
+            sigWDM, expected, rtol=0, atol=1e-8 * np.max(np.abs(expected))
+        )
+
+    def test_seed_makes_the_signal_reproducible(self):
+        sig1, symb1, _ = simpleWDMTx(wdmParams(nChannels=2))
+        sig2, symb2, _ = simpleWDMTx(wdmParams(nChannels=2))
+        sig3, symb3, _ = simpleWDMTx(wdmParams(nChannels=2, seed=None))
+
+        np.testing.assert_array_equal(symb1, symb2)
+        np.testing.assert_allclose(sig1, sig2, rtol=0, atol=1e-12)
+        assert not np.array_equal(symb1, symb3)
+        # each channel and mode has its own symbols
+        assert not np.array_equal(symb1[:, 0, 0], symb1[:, 1, 0])
+        assert not np.array_equal(symb1[:, 0, 0], symb1[:, 0, 1])
+
+    def test_lasers_are_independent_and_reproducible(self):
+        def laserPhases(nChannels, **kwargs):
+            # only one channel is modulated in each call, since the others have no power
+            phases = []
+            for indCh in range(nChannels):
+                power = [-np.inf] * nChannels
+                power[indCh] = 0
+                config = dict(nChannels=nChannels, powerPerChannel=power, **kwargs)
+                sig, _, param = simpleWDMTx(wdmParams(laserLinewidth=1e6, **config))
+                ref, _, _ = simpleWDMTx(wdmParams(laserLinewidth=0, **config))
+                # the signals without phase noise have the same symbols and carriers
+                phases.append(np.unwrap(np.angle(np.sum(sig * ref.conj(), axis=1))))
+            return np.array(phases)
+
+        phases = laserPhases(3)
+        steps = np.diff(phases, axis=1)
+        correlation = np.corrcoef(steps)
+
+        assert np.all(np.abs(correlation[~np.eye(3, dtype=bool)]) < 0.05)
+        # variance of the increments of the phase, 2π*linewidth*Ts
+        np.testing.assert_allclose(
+            np.var(steps, axis=1), 2 * np.pi * 1e6 / (8 * 32e9), rtol=0.1
+        )
+        np.testing.assert_allclose(laserPhases(3), phases, atol=1e-9)
+        # the lasers do not depend on the number of channels, only on the seed
+        np.testing.assert_allclose(laserPhases(2), phases[:2], atol=1e-9)
+        assert not np.allclose(laserPhases(2, seed=124), phases[:2], atol=1e-3)
+
+    @pytest.mark.parametrize("nPolModes", [1, 2])
+    def test_power_of_the_signal(self, nPolModes):
+        sig, _, _ = simpleWDMTx(
+            wdmParams(nChannels=1, nPolModes=nPolModes, powerPerChannel=2)
+        )
+        powerPerMode = np.mean(np.abs(sig) ** 2, axis=0)
+        np.testing.assert_allclose(powerPerMode, dBm2W(2) / nPolModes)
+
+
+def test_firFilter_processes_the_columns_independently():
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(3000, 6)) + 1j * rng.normal(size=(3000, 6))
+    h = np.hanning(65)
+    separate = np.stack([firFilter(h, x[:, k]) for k in range(6)], axis=1)
+    np.testing.assert_array_equal(firFilter(h, x), separate)

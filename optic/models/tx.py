@@ -16,7 +16,9 @@ from tqdm.auto import tqdm
 from optic.comm.modulation import grayMapping
 from optic.comm.sources import ssprq, symbolSource
 from optic.dsp.core import (
+    addWDMChannel,
     lowPassFIR,
+    peakAmplitude,
     phaseNoise,
     pnorm,
     pulseShape,
@@ -94,6 +96,17 @@ def simpleWDMTx(param):
     laser with phase noise of linewidth :math:`\Delta\nu` (see
     :func:`optic.dsp.core.phaseNoise`). With :math:`N_{pol}` polarization modes, each
     mode carries independent symbols and the power :math:`P_k/N_{pol}`.
+
+    The channels are generated one at a time, to limit the use of memory, while the samples of
+    each one are processed in parallel. As the output of the IQM is proportional to the field
+    of the laser, the modulator is simulated with a constant field, and the phase noise and the
+    frequency of the carrier are included when the channel is added to the WDM signal (see
+    :func:`optic.dsp.core.addWDMChannel`).
+
+    The lasers of the channels are independent, i.e. each one has its own realization of the
+    phase noise. If a seed is given, all of them are reproducible: the random number generator
+    is initialized only in the first channel, and the phase noise of each of the next channels
+    is drawn from the continuation of the same random sequence.
 
     References
     ----------
@@ -177,37 +190,28 @@ def simpleWDMTx(param):
         Pch = 10 ** (param.powerPerChannel / 10) * 1e-3
         Pch = Pch * np.ones(param.nChannels)
 
-    π = np.pi
-    # time array
-    t = np.arange(0, int(nSymbols * param.SpS))
-
-    # allocate array
-    sigTxWDM = np.zeros((len(t), param.nPolModes), dtype="complex")
+    # allocate arrays
+    nSamples = int(nSymbols * param.SpS)
+    sigTxWDM = np.zeros((nSamples, param.nPolModes), dtype="complex")
     symbTxWDM = np.zeros(
-        (len(t) // param.SpS, param.nPolModes, param.nChannels), dtype="complex"
+        (nSymbols, param.nPolModes, param.nChannels), dtype="complex"
     )
 
     Psig = 0
-
-    if param.seed is not None:
-        seed = param.seed
-    else:
-        seed = None
+    seed = param.seed
 
     for indCh in tqdm(range(param.nChannels), disable=not (param.prgsBar)):
         logg.info(
             "channel %d\t fc : %3.4f THz" % (indCh, (param.Fc + freqGrid[indCh]) / 1e12)
         )
 
-        # generate LO field with phase noise, already shifted to the channel
-        # frequency (the IQM is linear in the LO field, so the frequency shift
-        # is computed once per channel instead of once per mode)
-        ϕ_pn_lo = phaseNoise(param.laserLinewidth, len(t), 1 / Fs, seed=param.seed)
-        sigLO = np.exp(1j * (ϕ_pn_lo + 2 * π * freqGrid[indCh] * (t * (1 / Fs))))
+        # phase noise of the laser: the generator is seeded only in the first channel, and
+        # continues the random sequence in the next ones, whose lasers are independent
+        seedLaser = param.seed if indCh == 0 else None
+        ϕ_pn = phaseNoise(param.laserLinewidth, nSamples, 1 / Fs, seed=seedLaser)
 
         PchMode = Pch[indCh] / param.nPolModes  # optical signal power per mode
 
-        Pmode = 0
         for indMode in range(param.nPolModes):
             logg.info(
                 "  mode #%d\t power: %.2f dBm" % (indMode, 10 * np.log10(PchMode / 1e-3))
@@ -215,28 +219,25 @@ def simpleWDMTx(param):
 
             # Generate sequence of constellation symbols
             paramSymb.seed = seed
-            symbTx = symbolSource(paramSymb)
+            symbTxWDM[:, indMode, indCh] = symbolSource(paramSymb)
 
             if param.seed is not None:
                 seed += 1  # increment seed for next pol/channel
 
-            symbTxWDM[:, indMode, indCh] = symbTx
+        # upsampling
+        symbolsUp = upsample(symbTxWDM[:, :, indCh], param.SpS)
 
-            # upsampling
-            symbolsUp = upsample(symbTx, param.SpS)
+        # pulse shaping
+        sigTx = firFilter(pulse, symbolsUp)
 
-            # pulse shaping
-            sigTx = firFilter(pulse, symbolsUp)
+        # optical modulation (driving signal of each mode normalized to amplitude mzmScale)
+        sigTx *= param.mzmScale / peakAmplitude(sigTx)
+        sigTxCh = iqm(1, sigTx)
 
-            # optical modulation (driving signal normalized to amplitude mzmScale)
-            sigTxCh = iqm(sigLO, (param.mzmScale / np.max(np.abs(sigTx))) * sigTx)
+        # include the carrier, set the optical power and add the channel to the WDM signal
+        addWDMChannel(sigTxWDM, sigTxCh, ϕ_pn, freqGrid[indCh], Fs, PchMode)
 
-            # set the optical signal power of the mode
-            PsigTxCh = np.vdot(sigTxCh, sigTxCh).real / len(sigTxCh)
-            sigTxWDM[:, indMode] += np.sqrt(PchMode / PsigTxCh) * sigTxCh
-
-            Pmode += PchMode
-
+        Pmode = Pch[indCh]
         Psig += Pmode
 
         logg.info(
