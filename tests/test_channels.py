@@ -348,6 +348,20 @@ class TestManakovModels:
         )
 
 
+@pytest.mark.parametrize("device", ["CPU", "GPU"])
+@pytest.mark.parametrize("model", ["SSF", "DBP"])
+def test_adaptive_step_without_nonlinearity(device, model):
+    # regression test: the adaptive step-size was divided by zero with gamma = 0
+    channel = dict(zip(["SSF", "DBP"], manakovModels(device)))[model]
+    Ei = randomField(2)
+    adaptive = channel(Ei, manakovParams(amp="ideal", gamma=0, nlprMethod=True))
+    fixed = channel(Ei, manakovParams(amp="ideal", gamma=0, nlprMethod=False))
+
+    # the linear propagation does not depend on the step-size
+    assert np.allclose(adaptive, fixed, atol=1e-6 * np.abs(Ei).max())
+    assert not np.allclose(adaptive, Ei, atol=1e-2 * np.abs(Ei).max())
+
+
 def test_cpu_and_gpu_manakov_models_agree():
     Ei = randomField(4)
     kwargs = {"amp": "ideal", "nlprMethod": True, "extraLoss": 2}

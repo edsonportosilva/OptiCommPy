@@ -55,6 +55,7 @@ All notable changes to OptiCommPy are documented in this file.
 - `cpr` with `ddpll` failed for one-dimensional signals, unless two-dimensional reference symbols were given.
 - `bpsGPU` failed with some CuPy versions on GPUs with compute capability below 7.0.
 - The notebook `benchmarck_GPU_processing` runs with the current API.
+- `manakovSSF`, `manakovSSFwRaman` and `manakovDBP` failed with a division by zero for `gamma = 0` with the adaptive step-size (`nlprMethod = True`). Each span is now calculated in a single step in this case.
 - `manakovSSF` and `manakovDBP` failed to save the spans of signals with more than one pair of polarizations propagated in parallel.
 - **Amplifier noise:** with a fixed `seed`, `manakovSSF` (CPU and GPU) added the same ASE noise to both polarizations, and the CPU `ssfm` and `manakovSSF` repeated it in all spans. The noise is now independent, so seeded results differ from previous versions.
 - `GNmodelNyquistWDM`: attenuation and dispersion coefficients and exponent of the number of channels in the coherence factor. The empirical factor of two was removed; the model now agrees with split-step simulations within 0.4 dB (the NLI power was underestimated by about 2 dB).

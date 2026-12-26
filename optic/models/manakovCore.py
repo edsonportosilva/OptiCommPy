@@ -294,7 +294,9 @@ def propagateManakov(
     .. math::
         h = \frac{\phi_{max}}{\max_t \phi_{NL}(t)}, \tag{4}
 
-    where :math:`\phi_{max}` is ``param.maxNlinPhaseRot``. Otherwise, the step-size is
+    where :math:`\phi_{max}` is ``param.maxNlinPhaseRot``. If there is no nonlinear phase
+    rotation (e.g. ``param.gamma = 0``), the propagation is linear and each span is
+    calculated in a single step, which is exact. If ``param.nlprMethod`` is False, the step-size is
     ``param.hz``. In both cases, the last step is adjusted to end exactly at the end of
     the span.
 
@@ -356,12 +358,14 @@ def propagateManakov(
 
             phiRot = phaseRotation(Ex_conv, Ey_conv, Pch, γ)
 
+            if param.nlprMethod:
+                # without nonlinear phase rotation, the step-size is not limited
+                maxPhiRot = float(xp.max(phiRot))
+                hz_ = param.maxNlinPhaseRot / maxPhiRot if maxPhiRot > 0 else Lspan
+            else:
+                hz_ = param.hz
+
             # the last step is limited by the remaining length of the span
-            hz_ = (
-                param.maxNlinPhaseRot / float(xp.max(phiRot))
-                if param.nlprMethod
-                else param.hz
-            )
             hz_ = min(hz_, Lspan - zStart)
             zEnd = zStart + hz_
 
