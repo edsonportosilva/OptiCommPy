@@ -1,0 +1,139 @@
+"""Tests of the clock recovery algorithms."""
+
+import numpy as np
+import pytest
+
+from optic.comm.modulation import modulateGray
+from optic.dsp.clockRecovery import (
+    calcClockDrift,
+    farrowCubicInterpolator,
+    gardnerClockRecovery,
+    gardnerTED,
+    gardnerTEDnyquist,
+    interpSignal,
+    tedGardner,
+    tedGardnerNyquist,
+)
+from optic.dsp.core import (
+    clockSamplingInterp,
+    firFilter,
+    pnorm,
+    pulseShape,
+    upsample,
+)
+from optic.utils import parameters
+
+
+def signalWithDrift(ppm, nSymbols=60000, nModes=2, SpSout=2):
+    """Generate a 16-QAM signal with SpSout samples/symbol and a clock deviation in ppm."""
+    rng = np.random.default_rng(0)
+    SpS = 16
+
+    bits = rng.integers(0, 2, 4 * nSymbols * nModes)
+    symbTx = pnorm(modulateGray(bits, 16, "qam")).reshape(-1, nModes)
+
+    param = parameters()
+    param.SpS = SpS
+    param.nFilterTaps = 1024
+    param.rollOff = 0.05
+    param.pulseType = "rc"
+    sigTx = firFilter(pulseShape(param), upsample(symbTx, SpS))
+
+    return pnorm(clockSamplingInterp(sigTx, SpS, SpSout * (1 + ppm / 1e6))), symbTx
+
+
+def test_farrowCubicInterpolator_is_exact_for_cubic_polynomials():
+    coeffs = [0.3, -1.2, 0.7, 2.0]
+    x = np.polyval(coeffs, np.array([-1.0, 0.0, 1.0, 2.0]))
+
+    for mu in (0.0, 0.25, 0.5, 0.9):
+        assert farrowCubicInterpolator(mu, x) == pytest.approx(np.polyval(coeffs, mu))
+
+
+def test_interpSignal_delays_the_signal():
+    n = np.arange(200)
+    x = np.exp(1j * 0.1 * n)
+
+    # one delay for all the samples, and one delay per sample
+    for mu in (0.3, np.linspace(0, 0.99, len(n))):
+        y = interpSignal(x, mu)
+        np.testing.assert_allclose(y[1:-2], np.exp(1j * 0.1 * (n + mu))[1:-2], atol=1e-3)
+
+    # integer signals are not truncated
+    np.testing.assert_allclose(interpSignal(np.arange(10), 0.5)[1:-2], n[1:8] + 0.5)
+
+
+def test_previous_detectors_are_equivalent_to_the_current_ones():
+    early, middle, late = 0.5 - 1j, 0.2 + 0.1j, -1 + 0.7j
+    x = np.array([early, middle, late])
+
+    assert gardnerTED(x) == tedGardner(late, middle, early)
+    assert gardnerTEDnyquist(x) == tedGardnerNyquist(late, middle, early)
+
+
+@pytest.mark.parametrize("ppm", [-200, 200])
+@pytest.mark.parametrize("isNyquist, kp, ki", [(True, 1e-3, 1e-6), (False, 5e-3, 1e-5)])
+def test_clock_drift_is_estimated_and_compensated(ppm, isNyquist, kp, ki):
+    sigRx, symbTx = signalWithDrift(ppm)
+
+    param = parameters()
+    param.isNyquist = isNyquist
+    param.kp = kp
+    param.ki = ki
+    param.returnTiming = True
+    sigOut, tNcoValues = gardnerClockRecovery(sigRx, param)
+
+    np.testing.assert_allclose(calcClockDrift(tNcoValues), ppm, rtol=0.01)
+
+    # no output sample is skipped
+    assert np.all(sigOut[2:] != 0)
+    assert tNcoValues.shape == sigOut.shape
+
+    # the symbols are aligned with the transmitted ones along the whole signal
+    ind = slice(5000, 55000)
+    symbRx = pnorm(sigOut[0::2, :][ind])
+    errorPower = np.mean(np.abs(symbRx - symbTx[ind]) ** 2)
+    assert errorPower < 0.02
+
+
+@pytest.mark.parametrize("SpS", [3, 4])
+def test_input_with_more_than_two_samples_per_symbol(SpS):
+    sigRx, symbTx = signalWithDrift(100, SpSout=SpS)
+
+    param = parameters()
+    param.SpS = SpS
+    param.returnTiming = True
+    sigOut, tNcoValues = gardnerClockRecovery(sigRx, param)
+
+    np.testing.assert_allclose(calcClockDrift(tNcoValues, SpS), 100, rtol=0.01)
+
+    ind = slice(5000, 55000)
+    symbRx = pnorm(sigOut[0::2, :][ind])
+    assert np.mean(np.abs(symbRx - symbTx[ind]) ** 2) < 0.02
+
+
+def test_divergence_of_the_loop_is_reported(caplog):
+    sigRx, _ = signalWithDrift(0, nSymbols=5000)
+
+    # the power of the signal is too large for the gains of the loop
+    gardnerClockRecovery(100 * sigRx)
+
+    assert "stopped before the end of the signal" in caplog.text
+
+
+def test_dimensions_of_the_output_follow_the_input():
+    sigRx, _ = signalWithDrift(100, nSymbols=20000)
+
+    out2D = gardnerClockRecovery(sigRx[:, :1])
+    out1D = gardnerClockRecovery(sigRx[:, 0])
+
+    assert out2D.shape == (len(out1D), 1)
+    np.testing.assert_array_equal(out1D, out2D[:, 0])
+
+
+def test_calcClockDrift_of_a_sawtooth():
+    # the delay is wrapped every 5000 samples, i.e. 200 ppm
+    tNcoValues = (np.arange(50000) % 5000) / 5000
+
+    assert calcClockDrift(tNcoValues) == pytest.approx([200])
+    assert calcClockDrift(-tNcoValues) == pytest.approx([-200])
