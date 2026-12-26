@@ -35,10 +35,12 @@ All notable changes to OptiCommPy are documented in this file.
 - **Manakov models:** the CPU and GPU versions of `manakovSSF`, `manakovSSFwRaman` and `manakovDBP` share a single split-step core (`optic.models.manakovCore`).
 - `edc` warns if the filter length is calculated without the symbol rate `Rs`.
 - **Metrics:** `GN_Model_NyquistWDM` and `GNmodel_OSNR` accept scalars or arrays of launch powers, `GN_Model_NyquistWDM` and `ASE_NyquistWDM` accept arrays of numbers of spans, `calcLinOSNR` uses the ASE model of `ASE_NyquistWDM`, and the documentation of the GN model gives its range of validity and the equations of P. Poggiolini et al. (JLT 2014).
+- **Metrics:** the code repeated in the functions of `optic.comm.metrics` was moved to auxiliary functions. `toColumns`, `compensateGain` and `alignSymbols` are in `optic.dsp.core`, and `unitPowerConst` and `grayBitMap` in `optic.comm.modulation`. The unused function `minR` was removed.
 - **Metrics:** the first argument of `GNmodel_OSNR` and `GN_Model_NyquistWDM` is now named `Bch` (channel bandwidth) instead of `Rs`.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- **Metrics:** `monteCarloGMI` and `monteCarloMI` modified the arrays of symbols given by the user, and `monteCarloMI` failed with symbol probabilities in single precision.
 - **Clock recovery:** with a negative clock drift, `gardnerClockRecovery` left one output sample equal to zero each time the delay exceeded one sample.
 - **Carrier phase recovery:** `cpr` shows the available algorithms and returns `None` if `param.alg` is unknown, instead of failing with an `UnboundLocalError`.
 - **Perturbation models:** `calcPertCoeffMatrix` and `perturbationNLIN` failed with `powerWeighted=True`. With this option, the coefficients are now calculated by numerical integration of the exact expression for Gaussian pulses (Eq. (6) of Z. Tao et al., JLT 2015), with the exponential power profile of the spans and without the large-dispersion approximation of the standard calculation. The parameter `powerWeightN` is no longer used.

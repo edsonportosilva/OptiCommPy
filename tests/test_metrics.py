@@ -183,6 +183,21 @@ class TestInformationRates:
         assert np.all(np.diff(GMI) > 0)
 
 
+    @pytest.mark.parametrize("metric", [monteCarloGMI, monteCarloMI])
+    def test_the_symbols_are_not_modified(self, metric):
+        symbTx, symbRx = awgnSymbols(16, snrdB=15, nSymbols=1000)
+        symbTx, symbRx = 2 * symbTx.reshape(-1, 1), 3 * symbRx.reshape(-1, 1)
+        tx, rx = symbTx.copy(), symbRx.copy()
+        metric(symbRx, symbTx, 16, "qam")
+        assert np.array_equal(symbTx, tx) and np.array_equal(symbRx, rx)
+
+    def test_mi_accepts_probabilities_in_single_precision(self):
+        symbTx, symbRx = awgnSymbols(16, snrdB=15, nSymbols=1000)
+        px = np.ones(16, dtype=np.float32) / 16
+        MI = monteCarloMI(symbRx, symbTx, 16, "qam", px)
+        assert MI == pytest.approx(monteCarloMI(symbRx, symbTx, 16, "qam"))
+
+
 class TestCalcLLR:
     def test_llr_sign_follows_the_log_p0_over_p1_convention(self):
         M = 4

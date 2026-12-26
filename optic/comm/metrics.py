@@ -39,15 +39,24 @@ from scipy.integrate import dblquad, quad
 from scipy.linalg import toeplitz
 from scipy.special import erfc, erfcinv
 
-from optic.comm.modulation import demodulateGray, grayMapping, minEuclid
+from optic.comm.modulation import (
+    demodulateGray,
+    grayBitMap,
+    grayMapping,
+    minEuclid,
+    unitPowerConst,
+)
 from optic.dsp.core import (
+    alignSymbols,
     bandPower,
+    compensateGain,
     firFilter,
     lowPassFIR,
     pnorm,
     signalPower,
+    toColumns,
 )
-from optic.utils import dB2lin, dBm2W, dec2bitarray, lin2dB, llr2bitProb, parameters
+from optic.utils import dB2lin, dBm2W, lin2dB, llr2bitProb, parameters
 
 
 def bert(Irx, bitsTx=None, seed=123):
@@ -133,15 +142,8 @@ def bert(Irx, bitsTx=None, seed=123):
     Id = (std1 * I0 + std0 * I1) / (std1 + std0)  # optimal decision threshold
     Q = (I1 - I0) / (std1 + std0)  # Qfactor
 
-    # apply the optimal decision rule
-    bitsRx = np.empty(bitsTx.size)
-    bitsRx[Irx > Id] = 1
-    bitsRx[Irx <= Id] = 0
-
-    # calculate the BER
-    err = np.logical_xor(bitsRx, bitsTx)
-
-    BER = np.mean(err)
+    bitsRx = Irx > Id  # apply the optimal decision rule
+    BER = np.mean(np.logical_xor(bitsRx, bitsTx))
 
     return BER, Q
 
@@ -202,55 +204,26 @@ def fastBERcalc(rx, tx, M, constType, px=None):
         logg.warning("OOK has only 2 symbols, but M != 2. Changing M to 2.")
         M = 2
 
-    # constellation parameters
-    if px is None:
-        px = []
-    if len(px) == 0:  # if px is not defined
-        px = 1 / M * np.ones(M)  # assume uniform distribution
+    _, _, Es = unitPowerConst(M, constType, px)
+    rx, tx = alignSymbols(rx, tx, constType)
 
-    # constellation parameters
-    constSymb = grayMapping(M, constType)
-    Es = np.sum(np.abs(constSymb) ** 2 * px)
-
-    # make copies of inputs
-    tx = tx.copy()
-    rx = rx.copy()
-
-    # We want all the signal sequences to be disposed in columns:
-    try:
-        if rx.shape[1] > rx.shape[0]:
-            rx = rx.T
-    except IndexError:
-        rx = rx.reshape(len(rx), 1)
-    try:
-        if tx.shape[1] > tx.shape[0]:
-            tx = tx.T
-    except IndexError:
-        tx = tx.reshape(len(tx), 1)
-    nModes = int(tx.shape[1])  # number of sinal modes
+    nModes = tx.shape[1]  # number of signal modes
     SNR = np.zeros(nModes)
     BER = np.zeros(nModes)
     SER = np.zeros(nModes)
 
-    # pre-processing
     for k in range(nModes):
-        if constType in ["qam", "psk"]:
-            # correct (possible) phase ambiguity
-            rot = np.mean(tx[:, k] / rx[:, k])
-            rx[:, k] = rot * rx[:, k]
-        # symbol normalization
-        rx[:, k] = pnorm(rx[:, k])
-        tx[:, k] = pnorm(tx[:, k])
-
         # estimate SNR of the received constellation
-        SNR[k] = 10 * np.log10(signalPower(tx[:, k]) / signalPower(rx[:, k] - tx[:, k]))
-    for k in range(nModes):
+        SNR[k] = lin2dB(signalPower(tx[:, k]) / signalPower(rx[:, k] - tx[:, k]))
+
+        # hard decisions, with the symbols in the scale of the constellation
         brx = demodulateGray(np.sqrt(Es) * rx[:, k], M, constType)
         btx = demodulateGray(np.sqrt(Es) * tx[:, k], M, constType)
 
         err = np.logical_xor(brx, btx)
         BER[k] = np.mean(err)
-        SER[k] = np.mean(np.sum(err.reshape(-1, int(np.log2(M))), axis=1) > 0)
+        SER[k] = np.mean(np.any(err.reshape(-1, int(np.log2(M))), axis=1))
+
     return BER, SER, SNR
 
 
@@ -480,7 +453,8 @@ def monteCarloGMI(rx, tx, M, constType, px=None, bitMap=None):
     constType : string
         Modulation type: 'qam' or 'psk'
     px : (M, 1) np.array
-        Prior symbol probabilities. The default is [].
+        Prior symbol probabilities. The default is None (uniform
+        distribution).
     bitMap : (M, b) np.array
         Bit mapping matrix. The default is None.
 
@@ -521,55 +495,26 @@ def monteCarloGMI(rx, tx, M, constType, px=None, bitMap=None):
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
 
     """
-    if px is None:
-        px = []
-    # constellation parameters
-    constSymb = grayMapping(M, constType)
+    constSymb, px, Es = unitPowerConst(M, constType, px)
     b = int(np.log2(M))
 
     # if bitMap is not provided, consider Gray mapping
     if bitMap is None:
-        bitMap = dec2bitarray(np.arange(len(constSymb)), b)
-        bitMap = bitMap.reshape(-1, b)
+        bitMap = grayBitMap(M)
 
-    # We want all the signal sequences to be disposed in columns:
-    try:
-        if rx.shape[1] > rx.shape[0]:
-            rx = rx.T
-    except IndexError:
-        rx = rx.reshape(len(rx), 1)
-    try:
-        if tx.shape[1] > tx.shape[0]:
-            tx = tx.T
-    except IndexError:
-        tx = tx.reshape(len(tx), 1)
-    nModes = int(tx.shape[1])  # number of sinal modes
+    rx, tx = alignSymbols(rx, tx, constType)
+
+    nModes = tx.shape[1]  # number of signal modes
     GMI = np.zeros(nModes)
-    NGMI = np.zeros(nModes)
-
-    if len(px) == 0:  # if px is not defined, assume uniform distribution
-        px = 1 / M * np.ones(constSymb.shape)
-
-    # Normalize constellation
-    Es = np.sum(np.abs(constSymb) ** 2 * px)
-    constSymb = constSymb / np.sqrt(Es)
 
     # Calculate source entropy
     H = np.sum(-px * np.log2(px))
 
-    # symbol normalization
-    for k in range(nModes):
-        if constType in ["qam", "psk"]:
-            # correct (possible) phase ambiguity
-            rot = np.mean(tx[:, k] / rx[:, k])
-            rx[:, k] = rot * rx[:, k]
-        # symbol normalization
-        rx[:, k] = pnorm(rx[:, k])
-        tx[:, k] = pnorm(tx[:, k])
     for k in range(nModes):
         # set the noise variance
-        noiseVar = np.var(rx[:, k] - tx[:, k], axis=0)
+        noiseVar = np.var(rx[:, k] - tx[:, k])
 
+        # calcLLR assumes complex noise, with half of the variance in each dimension
         if constType in ["pam", "ook"]:
             noiseVar *= 2
 
@@ -583,16 +528,11 @@ def monteCarloGMI(rx, tx, M, constType, px=None, bitMap=None):
         LLRs[LLRs == np.inf] = 500
         LLRs[LLRs == -np.inf] = -500
 
-        # Compute bitwise MIs and their sum
-        MIperBitPosition = np.zeros(b)
+        # information missing about each bit position, Eq. (1)
+        missingInfo = np.log2(1 + np.exp((2 * btx - 1) * LLRs)).reshape(-1, b)
+        GMI[k] = H - np.sum(np.mean(missingInfo, axis=0))
 
-        for n in range(b):
-            MIperBitPosition[n] = H / b - np.mean(
-                np.log2(1 + np.exp((2 * btx[n::b] - 1) * LLRs[n::b]))
-            )
-        GMI[k] = np.sum(MIperBitPosition)
-        NGMI[k] = GMI[k] / H
-    return GMI, NGMI
+    return GMI, GMI / H
 
 
 def monteCarloMI(rx, tx, M, constType, px=None):
@@ -640,44 +580,16 @@ def monteCarloMI(rx, tx, M, constType, px=None):
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
-    if px is None:
-        px = []
-    if len(px) == 0:  # if px is not defined
-        px = 1 / M * np.ones(M)  # assume uniform distribution
-    # constellation parameters
-    constSymb = grayMapping(M, constType)
-    Es = np.sum(np.abs(constSymb) ** 2 * px)
-    constSymb = constSymb / np.sqrt(Es)
+    constSymb, px, _ = unitPowerConst(M, constType, px)
+    rx, tx = alignSymbols(rx, tx, constType)
 
-    # We want all the signal sequences to be disposed in columns:
-    try:
-        if rx.shape[1] > rx.shape[0]:
-            rx = rx.T
-    except IndexError:
-        rx = rx.reshape(len(rx), 1)
-    try:
-        if tx.shape[1] > tx.shape[0]:
-            tx = tx.T
-    except IndexError:
-        tx = tx.reshape(len(tx), 1)
-    nModes = int(rx.shape[1])  # number of sinal modes
+    nModes = tx.shape[1]  # number of signal modes
     MI = np.zeros(nModes)
 
     for k in range(nModes):
-        if constType in ["qam", "psk"]:
-            # correct (possible) phase ambiguity
-            rot = np.mean(tx[:, k] / rx[:, k])
-            rx[:, k] = rot * rx[:, k]
-        # symbol normalization
-        rx[:, k] = pnorm(rx[:, k])
-        tx[:, k] = pnorm(tx[:, k])
+        noiseVar = np.var(rx[:, k] - tx[:, k])  # estimated from the data
+        MI[k] = calcMI(rx[:, k], tx[:, k], noiseVar, constSymb, px)
 
-    # Estimate noise variance from the data
-    noiseVar = np.var(rx - tx, axis=0)
-
-    for k in range(nModes):
-        σ2 = noiseVar[k]
-        MI[k] = calcMI(rx[:, k], tx[:, k], σ2, constSymb, px)
     return MI
 
 
@@ -806,7 +718,7 @@ def calcEVM(symb, M, constType, symbTx=None):
     constType : string
         Modulation type: 'pam', 'qam' or 'psk'
     symbTx : np.array, optional
-        Sequence of transmitted symbols (noiseless). The default is [].
+        Sequence of transmitted symbols (noiseless). The default is None.
 
     Returns
     -------
@@ -839,44 +751,27 @@ def calcEVM(symb, M, constType, symbTx=None):
     [2] H. A. Mahmoud e H. Arslan, “Error vector magnitude to SNR conversion for nondata-aided receivers”, IEEE Transactions on Wireless Communications, vol. 8, nº 5, p. 2694–2704, 2009, doi: 10.1109/TWC.2009.080862.
 
     """
-    if symbTx is None:
-        symbTx = []
-    symb = pnorm(symb)
+    symb = toColumns(pnorm(symb))
+    constSymb = pnorm(grayMapping(M, constType))
 
-    # We want all the signal sequences to be disposed in columns:
-    try:
-        if symb.shape[1] > symb.shape[0]:
-            symb = symb.T
-    except IndexError:
-        symb = symb.reshape(len(symb), 1)
-    if len(symbTx):  # if symbTx is provided
-        try:
-            if symbTx.shape[1] > symbTx.shape[0]:
-                symbTx = symbTx.T
-        except IndexError:
-            symbTx = symbTx.reshape(len(symbTx), 1)
-        symbTx = pnorm(symbTx)
-    # constellation parameters
-    constSymb = grayMapping(M, constType)
-    constSymb = pnorm(constSymb)
+    dataAided = symbTx is not None and len(symbTx) > 0
+    if dataAided:
+        symbTx = toColumns(pnorm(symbTx))
 
-    EVM = np.zeros(symb.shape[1])
+    nModes = symb.shape[1]  # number of signal modes
+    EVM = np.zeros(nModes)
 
-    for ii in range(symb.shape[1]):
-        if not len(symbTx):
-            decided = np.zeros(symb.shape[0], dtype="complex")
-            ind = minEuclid(symb[:, ii], constSymb)  # min. dist. decision
-            decided = constSymb[ind]
-        else:
+    for k in range(nModes):
+        rx = symb[:, k]
+        if dataAided:
+            ref = symbTx[:, k]
             if constType in ["qam", "psk"]:
-                # correct (possible) phase ambiguity
-                rot = np.mean(symbTx[:, ii] / symb[:, ii])
-                symb[:, ii] = rot * symb[:, ii]
-            decided = symbTx[:, ii]
+                rx = compensateGain(rx, ref)
+        else:
+            ref = constSymb[minEuclid(rx, constSymb)]  # min. dist. decision
 
-        EVM[ii] = np.mean(np.abs(symb[:, ii] - decided) ** 2) / np.mean(
-            np.abs(decided) ** 2
-        )
+        EVM[k] = np.mean(np.abs(rx - ref) ** 2) / np.mean(np.abs(ref) ** 2)
+
     return EVM
 
 
@@ -1175,6 +1070,29 @@ def grayPSKErrProb(M, EsN0, dH, nodes, weights):
     return Ps, Pb / np.log2(M)
 
 
+@njit(cache=True)
+def _gaussianPDF(dist2, σ, nDims):
+    r"""
+    Probability density of circular Gaussian noise.
+
+    Parameters
+    ----------
+    dist2 : float
+        Squared distance to the mean, :math:`|y - x|^2`.
+    σ : float
+        Standard deviation of the noise per real dimension.
+    nDims : int
+        Number of real dimensions (1 for real and 2 for complex signals).
+
+    Returns
+    -------
+    float
+        :math:`(2\pi\sigma^2)^{-n/2}\exp\left[-|y - x|^2/(2\sigma^2)\right]`, where :math:`n`
+        is the number of dimensions.
+    """
+    return np.exp(-dist2 / (2 * σ**2)) / (2 * np.pi * σ**2) ** (nDims / 2)
+
+
 @njit(cache=True, fastmath=True)
 def condEntropy(yI, yQ, const, pX, ind, σ):
     r"""
@@ -1218,58 +1136,42 @@ def condEntropy(yI, yQ, const, pX, ind, σ):
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
-    π = np.pi
-    prob = 0
-    M = len(const)
+    pY = 0.0  # p(Y)
+    for ii in range(len(const)):
+        dist2 = (yI - const[ii].real) ** 2 + (yQ - const[ii].imag) ** 2
+        pY += _gaussianPDF(dist2, σ, 2) * pX[ii]
 
-    for ii in prange(len(const)):
-        xI = const[ii].real
-        xQ = const[ii].imag
-        prob += (
-            1
-            / (2 * π * σ**2)
-            * np.exp(-((yI - xI) ** 2 + (yQ - xQ) ** 2) / (2 * σ**2))
-            * pX[ii]
-        )
+    # p(Y|X) of the transmitted symbol
+    dist2 = (yI - const[ind].real) ** 2 + (yQ - const[ind].imag) ** 2
+    pYgX = _gaussianPDF(dist2, σ, 2)
 
-    log2pY = np.log2(max([prob, 1e-50]))
-
-    xI = const[ind].real
-    xQ = const[ind].imag
-
-    expTerm = (
-        1 / (2 * π * σ**2) * np.exp(-((yI - xI) ** 2 + (yQ - xQ) ** 2) / (2 * σ**2))
+    # -p(Y,X)*log2(p(Y|X)p(X)/p(Y)), where 1e-50 prevents log2(0)
+    return (
+        -pYgX
+        * pX[ind]
+        * (np.log2(max(pYgX, 1e-50)) + np.log2(pX[ind]) - np.log2(max(pY, 1e-50)))
     )
 
-    int1 = expTerm * np.log2(max(expTerm, 1e-50))  # p(Y|X)*log2(p(Y|X))
 
-    int2 = expTerm * np.log2(pX[ind])  # p(Y|X)*log2(p(X))
-
-    int3 = expTerm * log2pY  # p(Y|X)*log2(p(Y))
-
-    return (
-        -(int1 + int2 - int3) * pX[ind]
-    )  # integral of p(Y,X)*log2(p(Y|X)p(X)/p(Y)) = H(X|Y)
-
-
-@njit(cache=True)
-def minR(R, x):
-    """
-    Find the index of the minimum absolute difference between an array R and a value x.
+def _noiseStd(SNR, constType):
+    r"""
+    Standard deviation of the noise, per real dimension, for signals with unit power.
 
     Parameters
     ----------
-    R : np.array
-        Array of values.
-    x : float
-        Value for comparison.
+    SNR : float
+        Signal-to-noise ratio in dB.
+    constType : str
+        Type of constellation. The noise of 'pam' and 'ook' has a single real dimension.
 
     Returns
     -------
-    int
-        Index of the minimum absolute difference.
+    float
+        :math:`\sqrt{1/\mathrm{SNR}}` for real constellations and
+        :math:`\sqrt{1/(2\,\mathrm{SNR})}` for complex ones.
     """
-    return np.argmin(np.abs(R - np.abs(x)))
+    nDims = 1 if constType in ["pam", "ook"] else 2
+    return np.sqrt(1 / (nDims * dB2lin(SNR)))
 
 
 def theoryMI(M, constType, SNR, pX=None, symmetry=True, lim=np.inf, tol=1e-3):
@@ -1326,56 +1228,32 @@ def theoryMI(M, constType, SNR, pX=None, symmetry=True, lim=np.inf, tol=1e-3):
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
-    if pX is None:
-        pX = 1 / M * np.ones(M)
+    constSymb, pX, _ = unitPowerConst(M, constType, pX)
+    σ = _noiseStd(SNR, constType)
 
-    constSymb = grayMapping(M, constType)  # get constellation
-    Es = np.sum(np.abs(constSymb) ** 2 * pX)  # calculate average symbol energy
-    constSymb = constSymb / np.sqrt(Es)  # normalize average symbol energy
-
-    if constType in ["pam", "ook"]:
-        σ = np.sqrt(1 / dB2lin(SNR))  # noise std per dimension
-    else:
-        σ = np.sqrt((1 / 2) * 1 / dB2lin(SNR))  # noise std per dimension
-
-    MI = -np.sum(pX * np.log2(pX))
-
+    # groups of symbols for which the integral is calculated only once
     if symmetry:
         # Exploit rotational symmetry of the constellation to speed up calculations
         groups = defaultdict(list)
-        for i, x in enumerate(constSymb):
-            key = round(abs(x) / 1e-14) * 1e-14
-            groups[key].append(i)
-
-        for key, indices in groups.items():
-            # Choose a representative index for the group
-            repIndex = indices[0]
-            # Number of elements sharing the same |constSymb|
-            count = len(indices)
-            MI -= (
-                dblquad(
-                    condEntropy,
-                    -lim,
-                    lim,
-                    -lim,
-                    lim,
-                    args=(constSymb, pX, repIndex, σ),
-                    epsabs=tol,
-                )[0]
-                * count
-            )
-
+        for ind, x in enumerate(constSymb):
+            groups[round(abs(x) / 1e-14)].append(ind)
+        groups = list(groups.values())
     else:
-        for ind in range(len(constSymb)):
-            MI -= dblquad(
-                condEntropy,
-                -lim,
-                lim,
-                -lim,
-                lim,
-                args=(constSymb, pX, ind, σ),
-                epsabs=tol,
-            )[0]
+        groups = [[ind] for ind in range(M)]
+
+    MI = -np.sum(pX * np.log2(pX))
+
+    for group in groups:
+        integral = dblquad(
+            condEntropy,
+            -lim,
+            lim,
+            -lim,
+            lim,
+            args=(constSymb, pX, group[0], σ),
+            epsabs=tol,
+        )[0]
+        MI -= len(group) * integral
 
     return MI
 
@@ -1432,74 +1310,83 @@ def theoryGMI(M, constType, SNR, bitMap=None, pX=None, lim=None, tol=1e-3):
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
-    # if pX is not provided, assume uniform distribution
-    if pX is None:
-        pX = np.ones(M) / M
-
-    constSymb = grayMapping(M, constType)
-    b = int(np.log2(M))
+    constSymb, pX, _ = unitPowerConst(M, constType, pX)
+    σ = _noiseStd(SNR, constType)
+    is1D = constType in ["pam", "ook"]
 
     # if bitMap is not provided, consider Gray mapping
     if bitMap is None:
-        bitMap = dec2bitarray(np.arange(len(constSymb)), b)
-        bitMap = bitMap.reshape(-1, b)
-
-    Es = np.sum(np.abs(constSymb) ** 2 * pX)
-    constSymb = constSymb / np.sqrt(Es)
-
-    if constType in ["pam", "ook"]:
-        σ = np.sqrt(1 / dB2lin(SNR))
-    else:
-        σ = np.sqrt((1 / 2) * 1 / dB2lin(SNR))
+        bitMap = grayBitMap(M)
 
     if lim is None:
         lim = np.max(np.abs(constSymb)) + 6 * σ
 
     GMI = 0.0
 
-    if constType in ["pam", "ook"]:
-        is1D = True
-    else:
-        is1D = False
-
     # Iterate over each parallel bit channel
-    for i in range(b):
-        #  Marginal bit probabilities P(B_i = 0) and P(B_i = 1)
-        pB0 = np.sum(pX[bitMap[:, i] == 0])
-        pB1 = np.sum(pX[bitMap[:, i] == 1])
-
-        # Bit entropy H(B_i)
+    for i in range(int(np.log2(M))):
+        # Bit entropy H(B_i), from the marginal probabilities P(B_i = 0) and P(B_i = 1)
         Hb = 0.0
-        if pB0 > 0:
-            Hb -= pB0 * np.log2(max(pB0, 1e-50))
-        if pB1 > 0:
-            Hb -= pB1 * np.log2(max(pB1, 1e-50))
+        for bit in (0, 1):
+            pB = np.sum(pX[bitMap[:, i] == bit])
+            if pB > 0:
+                Hb -= pB * np.log2(pB)
 
+        # Conditional entropy H(B_i | Y) via numerical integration
         if is1D:
-            # Conditional entropy H(B_i | Y) via numerical integration (1D case)
-            H_b_y = quad(
-                condEntropyBit1D,
-                -lim,
-                lim,
-                args=(constSymb.real, bitMap, pX, i, σ),
-                epsabs=tol,
-            )[0]
+            args = (constSymb.real, bitMap, pX, i, σ)
+            HbgY = quad(condEntropyBit1D, -lim, lim, args=args, epsabs=tol)[0]
         else:
-            # Conditional entropy H(B_i | Y) via numerical integration
-            H_b_y = dblquad(
-                condEntropyBit2D,
-                -lim,
-                lim,
-                -lim,
-                lim,
-                args=(constSymb, bitMap, pX, i, σ),
-                epsabs=tol,
+            args = (constSymb, bitMap, pX, i, σ)
+            HbgY = dblquad(
+                condEntropyBit2D, -lim, lim, -lim, lim, args=args, epsabs=tol
             )[0]
 
         # Accumulate I(B_i; Y)
-        GMI += Hb - H_b_y
+        GMI += Hb - HbgY
 
     return GMI
+
+
+@njit(cache=True)
+def _condEntropyBit(yI, yQ, const, bitMap, pX, i, σ, nDims):
+    """
+    Calculate the integrand of the conditional bit entropy for real or complex signals.
+
+    Parameters
+    ----------
+    yI, yQ : float
+        Real and imaginary parts of the received signal Y.
+    const, bitMap, pX, i, σ
+        See :func:`condEntropyBit2D`.
+    nDims : int
+        Number of real dimensions of the noise (1 for real and 2 for complex signals).
+
+    Returns
+    -------
+    float
+        Integrand of Eq. (1) of :func:`condEntropyBit2D`.
+    """
+    pB = np.zeros(2)  # P(B_i = b)
+    pYB = np.zeros(2)  # joint probability p(Y, B_i = b)
+
+    for ii in range(len(const)):
+        dist2 = (yI - const[ii].real) ** 2 + (yQ - const[ii].imag) ** 2
+        bit = int(bitMap[ii, i])
+        pB[bit] += pX[ii]
+        pYB[bit] += _gaussianPDF(dist2, σ, nDims) * pX[ii]
+
+    log2pY = np.log2(max(pYB[0] + pYB[1], 1e-50))  # 1e-50 prevents log2(0)
+
+    entropy = 0.0
+    for bit in range(2):
+        if pB[bit] > 0:
+            pYgB = pYB[bit] / pB[bit]  # p(Y | B_i = b)
+            entropy -= pYB[bit] * (
+                np.log2(max(pYgB, 1e-50)) + np.log2(pB[bit]) - log2pY
+            )
+
+    return entropy
 
 
 @njit(cache=True)
@@ -1550,65 +1437,7 @@ def condEntropyBit2D(yI, yQ, const, bitMap, pX, i, σ):
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
-    π = np.pi
-    M = len(const)
-
-    # Accumulate joint probabilities for B_i = 0 and B_i = 1
-    p_y_b0 = 0.0
-    p_y_b1 = 0.0
-    pB0 = 0.0
-    pB1 = 0.0
-
-    for ii in prange(M):
-        xI = const[ii].real
-        xQ = const[ii].imag
-
-        # Joint probability p(y, x) = p(y|x) * p(x)
-        p_y_x = (
-            1
-            / (2 * π * σ**2)
-            * np.exp(-((yI - xI) ** 2 + (yQ - xQ) ** 2) / (2 * σ**2))
-            * pX[ii]
-        )
-
-        if bitMap[ii, i] == 0:
-            p_y_b0 += p_y_x
-            pB0 += pX[ii]
-        else:
-            p_y_b1 += p_y_x
-            pB1 += pX[ii]
-
-    # Total probability p(y)
-    p_y = p_y_b0 + p_y_b1
-    log2pY = np.log2(max([p_y, 1e-50]))
-
-    entropy = 0.0
-
-    # Compute integrand for B_i = 0
-    if pB0 > 0:
-        expTermB0 = p_y_b0 / pB0  # p(Y | B_i=0)
-
-        int1_b0 = expTermB0 * np.log2(
-            max([expTermB0, 1e-50])
-        )  # p(Y|B_0)*log2(p(Y|B_0))
-        int2_b0 = expTermB0 * np.log2(pB0)  # p(Y|B_0)*log2(p(B_0))
-        int3_b0 = expTermB0 * log2pY  # p(Y|B_0)*log2(p(Y))
-
-        entropy += -(int1_b0 + int2_b0 - int3_b0) * pB0
-
-    # Compute integrand for B_i = 1
-    if pB1 > 0:
-        expTermB1 = p_y_b1 / pB1  # p(Y | B_i=1)
-
-        int1_b1 = expTermB1 * np.log2(
-            max([expTermB1, 1e-50])
-        )  # p(Y|B_1)*log2(p(Y|B_1))
-        int2_b1 = expTermB1 * np.log2(pB1)  # p(Y|B_1)*log2(p(B_1))
-        int3_b1 = expTermB1 * log2pY  # p(Y|B_1)*log2(p(Y))
-
-        entropy += -(int1_b1 + int2_b1 - int3_b1) * pB1
-
-    return entropy  # sum over bits of p(Y, B_i) * log2(p(Y|B_i)p(B_i)/p(Y))
+    return _condEntropyBit(yI, yQ, const, bitMap, pX, i, σ, 2)
 
 
 @njit(cache=True)
@@ -1659,49 +1488,7 @@ def condEntropyBit1D(y, const, bitMap, pX, i, σ):
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
-    π = np.pi
-    M = len(const)
-
-    p_y_b0 = 0.0
-    p_y_b1 = 0.0
-    pB0 = 0.0
-    pB1 = 0.0
-
-    # Normalization factor for the Gaussian PDF
-    normFactor = 1.0 / np.sqrt(2 * π * σ**2)
-
-    for ii in prange(M):
-        x = const[ii]
-
-        # joint probability p(y, x) = p(y|x) * p(x)
-        p_y_x = normFactor * np.exp(-((y - x) ** 2) / (2 * σ**2)) * pX[ii]
-
-        if bitMap[ii, i] == 0:
-            p_y_b0 += p_y_x
-            pB0 += pX[ii]
-        else:
-            p_y_b1 += p_y_x
-            pB1 += pX[ii]
-
-    p_y = p_y_b0 + p_y_b1
-    log2pY = np.log2(max(p_y, 1e-50))
-    entropy = 0.0
-
-    if pB0 > 0:
-        expTermB0 = p_y_b0 / pB0
-        int1_b0 = expTermB0 * np.log2(max(expTermB0, 1e-50))
-        int2_b0 = expTermB0 * np.log2(pB0)
-        int3_b0 = expTermB0 * log2pY
-        entropy += -(int1_b0 + int2_b0 - int3_b0) * pB0
-
-    if pB1 > 0:
-        expTermB1 = p_y_b1 / pB1
-        int1_b1 = expTermB1 * np.log2(max(expTermB1, 1e-50))
-        int2_b1 = expTermB1 * np.log2(pB1)
-        int3_b1 = expTermB1 * log2pY
-        entropy += -(int1_b1 + int2_b1 - int3_b1) * pB1
-
-    return entropy
+    return _condEntropyBit(y, 0.0, const, bitMap, pX, i, σ, 1)
 
 
 def GN_Model_NyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx_dBm, D, Bref, Fc):
@@ -2606,6 +2393,60 @@ def _tdecqTimeCenter(X, symbTx, labels):
     return np.mean(crossings) - nPhases / 2
 
 
+def _tdecqReference(sigTx, nSymb, SpS):
+    """
+    Transmitted symbols and 4-PAM levels of the reference signal.
+
+    Parameters
+    ----------
+    sigTx : np.array
+        Reference signal: waveform with `SpS` samples per symbol or sequence of symbols.
+    nSymb : int
+        Number of symbols of the received signal.
+    SpS : int
+        Samples per symbol of the received signal.
+
+    Returns
+    -------
+    symbTx : np.array
+        Transmitted symbols, with zero mean and unit power.
+    labels : np.array
+        Index (0 to 3) of the 4-PAM level of each symbol.
+    txPhase : float
+        Position of the symbols within the UI, in samples.
+
+    Notes
+    -----
+    If the reference is not valid, the error is logged and None is returned.
+    """
+    # transmitted symbols (the reference waveform is sampled at its maximum variance phase)
+    if len(sigTx) == nSymb:
+        symbTx = sigTx
+        txPhase = (SpS - 1) / 2  # center of the UI of the NRZ waveform np.repeat(symbTx, SpS)
+    elif len(sigTx) >= nSymb * SpS:
+        sigTx = sigTx[: nSymb * SpS]
+        txPhase = np.argmax(np.var(sigTx.reshape(-1, SpS), axis=0))
+        symbTx = sigTx[txPhase::SpS]
+    else:
+        logg.error(
+            "sigTx must be a waveform with the length of sigRx or a sequence of len(sigRx)//SpS symbols."
+        )
+        return None
+
+    # 4-PAM levels of the reference: thresholds placed between its extreme amplitudes
+    # (independent of the probabilities of the levels)
+    span = np.max(symbTx) - np.min(symbTx)
+    if span <= 0:
+        logg.error("sigTx must be a 4-PAM reference with four distinct levels.")
+        return None
+    labels = np.digitize(6 * (symbTx - np.min(symbTx)) / span - 3, [-2, 0, 2])
+    if np.any(np.bincount(labels, minlength=4) == 0):
+        logg.error("sigTx must be a 4-PAM reference with four distinct levels.")
+        return None
+
+    return pnorm(symbTx - np.mean(symbTx)), labels, txPhase
+
+
 def calcTDECQ(sigRx, sigTx, param=None):
     r"""
     Calculate the transmitter and dispersion eye closure quaternary (TDECQ) of a 4-PAM signal.
@@ -2752,31 +2593,11 @@ def calcTDECQ(sigRx, sigTx, param=None):
     nSymb = len(sigIn) // SpS
     sigIn = sigIn[: nSymb * SpS] - np.mean(sigIn[: nSymb * SpS])
 
-    # transmitted symbols (the reference waveform is sampled at its maximum variance phase)
-    if len(sigTx) == nSymb:
-        symbTx = sigTx
-        txPhase = (SpS - 1) / 2  # center of the UI of the NRZ waveform np.repeat(symbTx, SpS)
-    elif len(sigTx) >= nSymb * SpS:
-        sigTx = sigTx[: nSymb * SpS]
-        txPhase = np.argmax(np.var(sigTx.reshape(-1, SpS), axis=0))
-        symbTx = sigTx[txPhase::SpS]
-    else:
-        logg.error(
-            "sigTx must be a waveform with the length of sigRx or a sequence of len(sigRx)//SpS symbols."
-        )
+    # transmitted symbols and their levels
+    reference = _tdecqReference(sigTx, nSymb, SpS)
+    if reference is None:
         return None
-
-    # 4-PAM levels of the reference: thresholds placed between its extreme amplitudes
-    # (independent of the probabilities of the levels)
-    span = np.max(symbTx) - np.min(symbTx)
-    if span <= 0:
-        logg.error("sigTx must be a 4-PAM reference with four distinct levels.")
-        return None
-    labels = np.digitize(6 * (symbTx - np.min(symbTx)) / span - 3, [-2, 0, 2])
-    if np.any(np.bincount(labels, minlength=4) == 0):
-        logg.error("sigTx must be a 4-PAM reference with four distinct levels.")
-        return None
-    symbTx = pnorm(symbTx - np.mean(symbTx))
+    symbTx, labels, txPhase = reference
 
     # 4th-order Bessel-Thomson reference receiver filter (group delay compensated);
     # the capture is a cyclic pattern, so it is filtered by circular convolution

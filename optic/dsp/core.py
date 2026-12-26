@@ -40,6 +40,9 @@ Core digital signal processing utilities (:mod:`optic.dsp.core`)
    mthPower                -- Calculate the M-th power of each mode of a signal.
    spectralPeak            -- Find the index of the largest magnitude of each row of a spectrum.
    checkModulatorInputs    -- Check the inputs of the optical modulator models.
+   toColumns               -- Arrange a signal in columns, one per signal mode.
+   compensateGain          -- Compensate a constant complex gain between received and transmitted symbols.
+   alignSymbols            -- Align received and transmitted symbols and normalize both to unit power.
 """
 
 """Digital signal processing utilities."""
@@ -2168,3 +2171,78 @@ def checkModulatorInputs(Ei, u):
         assert Ei.shape == u.shape, "Ei and u need to have the same dimensions"
 
     return Ei, u
+
+
+def toColumns(x):
+    """
+    Arrange a signal in columns, one per signal mode.
+
+    Parameters
+    ----------
+    x : np.array
+        Signal with one mode (1D array), or with the modes in the rows or in the columns. The
+        largest dimension of 2D arrays is assumed to be the time.
+
+    Returns
+    -------
+    np.array
+        Signal with shape (nSymbols, nModes).
+
+    Examples
+    --------
+    >>> toColumns(np.zeros(100)).shape, toColumns(np.zeros((2, 100))).shape
+    ((100, 1), (100, 2))
+    """
+    x = np.asarray(x)
+    if x.ndim == 1:
+        return x.reshape(-1, 1)
+    return x.T if x.shape[1] > x.shape[0] else x
+
+
+def compensateGain(rx, tx):
+    r"""
+    Compensate a constant complex gain between the received and the transmitted symbols.
+
+    Parameters
+    ----------
+    rx, tx : np.array
+        Received and transmitted symbols of one signal mode.
+
+    Returns
+    -------
+    np.array
+        Received symbols multiplied by :math:`\hat{h} = \frac{1}{N}\sum_k x[k]/y[k]`, where
+        :math:`y[k]` are the received and :math:`x[k]` the transmitted symbols.
+    """
+    return np.mean(tx / rx) * rx
+
+
+def alignSymbols(rx, tx, constType):
+    """
+    Align the received with the transmitted symbols and normalize both to unit power.
+
+    Parameters
+    ----------
+    rx, tx : np.array
+        Received and transmitted symbols, which are not modified (see :func:`toColumns` for
+        the accepted shapes).
+    constType : string
+        Modulation type. A constant complex gain (scaling and phase rotation) is only
+        compensated for 'qam' and 'psk'.
+
+    Returns
+    -------
+    rx, tx : np.array
+        Aligned symbols with unit power in each mode, with shape (nSymbols, nModes).
+    """
+    rx, tx = toColumns(rx), toColumns(tx)
+
+    rxAligned, txAligned = [], []
+    for k in range(tx.shape[1]):
+        rxMode, txMode = rx[:, k], tx[:, k]
+        if constType in ["qam", "psk"]:
+            rxMode = compensateGain(rxMode, txMode)
+        rxAligned.append(pnorm(rxMode))
+        txAligned.append(pnorm(txMode))
+
+    return np.column_stack(rxAligned), np.column_stack(txAligned)

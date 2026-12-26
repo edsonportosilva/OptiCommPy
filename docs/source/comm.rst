@@ -8,7 +8,7 @@ Digital Communications Utilities
 
 .. automodule:: optic.comm.metrics
     :members:
-    :exclude-members: minR, condEntropy, condEntropyBit1D, condEntropyBit2D, GNmodel_OSNR, ASE_NyquistWDM, GN_Model_NyquistWDM, QfuncScalar, grayPAMErrProb, grayHammingProfile, pskPhaseTail, grayPSKErrProb
+    :exclude-members: condEntropy, condEntropyBit1D, condEntropyBit2D, GNmodel_OSNR, ASE_NyquistWDM, GN_Model_NyquistWDM, QfuncScalar, grayPAMErrProb, grayHammingProfile, pskPhaseTail, grayPSKErrProb
     :noindex:
 
 .. automodule:: optic.comm.sources
