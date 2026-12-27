@@ -18,7 +18,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Examples:** the notebook `test_GNmodel_vs_SSF_WDM_transmission` compares the OSNR and the SNR after the DSP, obtained with the split-step Fourier simulation of a WDM link, with the predictions of the GN and EGN models.
 - **Examples:** the notebook `test_carrierPhaseRecovery` includes the EKF, and compares the carrier recovery algorithms with the phase noise of a semiconductor laser, including the EKF with compensation of the amplitude noise and with the model of the lasers estimated from a training sequence.
 - **Examples:** the notebook `test_WDM_Raman_transmission` compares WDM transmission with EDFA, hybrid Raman + EDFA and all-Raman amplification.
-- **Plotting:** `pconst` accepts a `title`.
+- **Plotting:** `pconst` accepts a `title`, the resolution of the figure (`dpi`) and options to customize the grid of subplots (`nCols`), the texts (`modeTitles`, `xlabel`, `ylabel`, `fontsize`), the axes (`showAxes`, `grid`) and the style of each signal (`labels`, `colors`, `marker`, `markerSize`, `alpha`, `densityDpi` and a list of color maps in `cmap`). The defaults keep the previous style.
 - **Raman amplification:** `optic.models.raman` models distributed Raman amplification (pump and signal power profiles, ASE noise and pump power required for a target gain), and `manakovSSFwRaman` (GPU) simulates links with hybrid Raman + EDFA amplification.
 - **Channel models:** `manakovSSF` (CPU and GPU) accepts the EDFA gain (`edfaGain`) and an `extraLoss` per span. The defaults keep the previous behavior.
 - **Metrics:** `EGNmodelNyquistWDM` calculates the power of the nonlinear interference with the EGN model (A. Carena et al., Optics Express 22(13), 2014), which takes into account the modulation format, and `GNmodelOSNR` uses it with `model="EGN"` (default `"GN"`, unchanged). The self-, cross- and multi-channel interference are integrated numerically in the new module `optic.models.fiberGNmodels`, and `excessMoments` calculates the moments of the constellations.
@@ -51,6 +51,7 @@ All notable changes to OptiCommPy are documented in this file.
 
 ### Fixed
 - **Plotting:** the functions of `optic.plot` no longer raise the warning "FigureCanvasAgg is non-interactive" with the backends of matplotlib that only write files, and `optic.plot` does not change the warning filters of the user when it is imported.
+- **Plotting:** the constellations plotted by `pconst` for signals with several modes are no longer far from each other in wide figures or in figures with a title.
 - **Plotting:** `pconst` with `pType="fancy"` failed if there were no symbols in the visible area of the axes, e.g. after zooming in.
 - **Transmitter models:** `simpleWDMTx` raised a warning of division by zero if a channel had no power (`-np.inf` dBm).
 - **Metrics:** `theoryMI` with `symmetry=True` (default) assumed that all symbols with the same magnitude are equivalent, which is wrong for square QAM with 64 or more symbols and for probabilities that do not depend only on the magnitude. The MI of 64-QAM was overestimated by up to about 0.03 bit. The symbols are now grouped by the new function `symmetryGroups` of `optic.comm.modulation`, according to the rotations and reflections that preserve the constellation and the probabilities.

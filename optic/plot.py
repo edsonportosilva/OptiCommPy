@@ -90,17 +90,137 @@ def _maxDensity(density):
     return np.max(density, initial=0, where=~np.isnan(density)) or 1
 
 
-def _formatConstellationAxes(ax):
+def _formatConstellationAxes(ax, xlabel="In-Phase (I)", ylabel="Quadrature (Q)", fontsize=None):
     """Square axes, with the labels of the in-phase and quadrature components."""
     ax.axis("square")
-    ax.set_xlabel("In-Phase (I)")
-    ax.set_ylabel("Quadrature (Q)")
+    ax.set_xlabel(xlabel, fontsize=fontsize)
+    ax.set_ylabel(ylabel, fontsize=fontsize)
+
+    if fontsize is not None:
+        ax.tick_params(labelsize=fontsize)
+
+
+def _validOptionsPerItem(options, nItems):
+    """
+    Check the options of a plot given as lists, with one value for each plotted item.
+
+    Parameters
+    ----------
+    options : dict
+        Value of each option, identified by its name. The options that are not lists
+        (or tuples) are common to all the items, and are always valid.
+    nItems : int
+        Number of items (e.g. signals or modes).
+
+    Returns
+    -------
+    bool
+        False if there is a list whose length is not `nItems`.
+    """
+    for name, value in options.items():
+        if isinstance(value, (list, tuple)) and len(value) != nItems:
+            logg.error(f"{name} should have {nItems} values, but it has {len(value)}")
+            return False
+
+    return True
+
+
+def _itemOption(option, k):
+    """Value of an option for the item `k`: its k-th value, if it is a list, or the common one."""
+    return option[k] if isinstance(option, (list, tuple)) else option
+
+
+def _packSquareAxes(fig, title=None):
+    """
+    Place the square subplots of a figure next to each other, centered in the figure.
+
+    Parameters
+    ----------
+    fig : Figure
+        Figure with a grid of square axes.
+    title : Text, optional
+        Title of the figure, which is kept next to the subplots.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    `tight_layout` divides the whole figure into cells, one for each subplot. A square
+    axes only fills its cell if the cell is also square. Otherwise, e.g. in a wide
+    figure, or when the title reduces the height of the cells, the remaining space
+    appears between the subplots::
+
+        tight_layout:   [  ##  ][  ##  ]        packed:   [    ##  ##    ]
+
+    Here, the sides of the cells are reduced to the smallest one, keeping the gaps
+    required by the labels, and the remaining space goes to the borders of the figure.
+    """
+    axes = fig.axes
+
+    # the gaps are calculated for axes that fill their cells
+    for ax in axes:
+        ax.set_aspect("auto")
+    fig.tight_layout()
+    for ax in axes:
+        ax.set_aspect("equal", adjustable="box")
+
+    nRows, nCols = axes[0].get_subplotspec().get_geometry()[:2]
+    figWidth, figHeight = fig.get_size_inches()
+    pars = fig.subplotpars
+
+    # size of the cells and of the gaps between them, in inches
+    width = (pars.right - pars.left) * figWidth / (nCols + pars.wspace * (nCols - 1))
+    height = (pars.top - pars.bottom) * figHeight / (nRows + pars.hspace * (nRows - 1))
+    wGap, hGap = pars.wspace * width, pars.hspace * height
+    side = min(width, height)
+
+    # space left at each border of the figure, as a fraction of its size
+    dx = nCols * (width - side) / 2 / figWidth
+    dy = nRows * (height - side) / 2 / figHeight
+    left, right = pars.left + dx, pars.right - dx
+
+    fig.subplots_adjust(
+        left=left,
+        right=right,
+        bottom=pars.bottom + dy,
+        top=pars.top - dy,
+        wspace=wGap / side,
+        hspace=hGap / side,
+    )
+
+    if title is not None:
+        title.set_position(((left + right) / 2, title.get_position()[1] - dy))
 
 
 # ----------------------------------------------------------- constellations
 
 
-def pconst(x, lim=True, R=1.25, pType="fancy", cmap="turbo", whiteb=True, figsize=None, title=None):
+def pconst(
+    x,
+    lim=True,
+    R=1.25,
+    pType="fancy",
+    cmap="turbo",
+    whiteb=True,
+    figsize=None,
+    title=None,
+    dpi=None,
+    nCols=None,
+    modeTitles=None,
+    xlabel="In-Phase (I)",
+    ylabel="Quadrature (Q)",
+    fontsize=None,
+    showAxes=True,
+    grid=False,
+    labels=None,
+    colors=None,
+    marker=".",
+    markerSize=None,
+    alpha=None,
+    densityDpi=72,
+):
     """
     Plot signal constellations.
 
@@ -123,8 +243,9 @@ def pconst(x, lim=True, R=1.25, pType="fancy", cmap="turbo", whiteb=True, figsiz
         Type of plot. "fancy" for scatter_density plot, "fast" for fast plot.
         Defaults to "fancy".
 
-    cmap : str, optional
-        Color map for scatter_density plot.
+    cmap : str, Colormap or list, optional
+        Color map for scatter_density plot. If a list is given, it should have one
+        color map for each signal.
         Defaults to "turbo".
 
     whiteb : bool, optional
@@ -139,10 +260,73 @@ def pconst(x, lim=True, R=1.25, pType="fancy", cmap="turbo", whiteb=True, figsiz
         Title of the figure.
         Defaults to None.
 
+    dpi : float, optional
+        Resolution of the figure, in dots per inch. If None, the default resolution
+        of matplotlib is used.
+        Defaults to None.
+
+    nCols : int, optional
+        Number of columns of the grid of subplots. If None, it is chosen from the
+        number of modes (see Notes).
+        Defaults to None.
+
+    modeTitles : str or list of str, optional
+        Titles of the subplots, one for each mode. Use "" to omit them. If None, the
+        titles are "mode 0", "mode 1", etc., if there is more than one mode.
+        Defaults to None.
+
+    xlabel, ylabel : str, optional
+        Labels of the axes. Default to "In-Phase (I)" and "Quadrature (Q)".
+
+    fontsize : float, optional
+        Font size of the labels, ticks, titles of the subplots and legend, in points.
+        The title of the figure is 20% larger. If None, the default sizes of
+        matplotlib are used.
+        Defaults to None.
+
+    showAxes : bool, optional
+        Flag indicating whether to show the axes, with their labels and ticks.
+        Defaults to True.
+
+    grid : bool, optional
+        Flag indicating whether to show the grid lines.
+        Defaults to False.
+
+    labels : str or list of str, optional
+        Names of the signals, one for each signal, shown in a legend. Only used in the
+        "fast" plot.
+        Defaults to None.
+
+    colors : color or list of colors, optional
+        Colors of the signals, one for each signal, in the "fast" plot. If None, the
+        color cycle of matplotlib is used. Colors given as RGB tuples should be inside
+        a list.
+        Defaults to None.
+
+    marker : str, optional
+        Marker of the symbols in the "fast" plot.
+        Defaults to ".".
+
+    markerSize : float, optional
+        Size of the markers in the "fast" plot, in points. If None, the default size
+        of matplotlib is used.
+        Defaults to None.
+
+    alpha : float, optional
+        Opacity of the symbols, from 0 (transparent) to 1 (opaque). If None, the
+        symbols are opaque.
+        Defaults to None.
+
+    densityDpi : float, optional
+        Resolution of the density map of the "fancy" plot, i.e. the number of cells per
+        inch in which the symbols are counted. It does not depend on `dpi`. High values
+        show more details, but require more symbols.
+        Defaults to 72.
+
     Returns
     -------
     fig : Figure
-        Figure object.
+        Figure object. The axes of all the modes are in ``fig.axes``.
 
     ax : Axes
         Axes object of the plot (of the last mode, if there is more than one).
@@ -150,8 +334,15 @@ def pconst(x, lim=True, R=1.25, pType="fancy", cmap="turbo", whiteb=True, figsiz
     Notes
     -----
     The power of each signal is normalized to one, and the modes are plotted in a grid
-    of subplots (one row for up to 4 modes, two for up to 10 and three for more
-    modes).
+    of subplots (by default, one row for up to 4 modes, two for up to 10 and three for
+    more modes).
+
+    Examples
+    --------
+    Received and transmitted symbols, in a figure with high resolution:
+
+    >>> pconst([symbRx, symbTx], pType="fast", labels=["Rx", "Tx"], markerSize=2,
+    ...        modeTitles=["pol. X", "pol. Y"], title="After the CPR", dpi=200)
     """
     if pType not in ("fancy", "fast"):
         logg.error('pType must be either "fancy" or "fast"')
@@ -160,42 +351,72 @@ def pconst(x, lim=True, R=1.25, pType="fancy", cmap="turbo", whiteb=True, figsiz
     signals = [_columns(pnorm(s)) for s in (x if isinstance(x, list) else [x])]
     nModes = signals[0].shape[1]
     radius = R * np.sqrt(signalPower(signals[0]))
-    nRows, nCols = _gridShape(nModes)
 
-    fig = plt.figure(figsize=figsize)
+    if nCols is None:
+        nRows, nCols = _gridShape(nModes)
+    else:
+        nRows = int(np.ceil(nModes / nCols))
+
+    if modeTitles is None:
+        modeTitles = [f"mode {k}" for k in range(nModes)] if nModes > 1 else ""
+
+    signalOptions = {"cmap": cmap, "labels": labels, "colors": colors}
+    if not _validOptionsPerItem(signalOptions, len(signals)):
+        return None
+    if not _validOptionsPerItem({"modeTitles": modeTitles}, nModes):
+        return None
+
+    fig = plt.figure(figsize=figsize, dpi=dpi)
 
     for k in range(nModes):
         ax = fig.add_subplot(
             nRows, nCols, k + 1, projection="scatter_density" if pType == "fancy" else None
         )
 
-        for signal in signals:
+        for n, signal in enumerate(signals):
             if pType == "fancy":
-                constHist(signal[:, k], ax, cmap, whiteb)
+                constHist(signal[:, k], ax, _itemOption(cmap, n), whiteb, alpha, densityDpi)
             else:
-                ax.plot(signal[:, k].real, signal[:, k].imag, ".")
+                ax.plot(
+                    signal[:, k].real,
+                    signal[:, k].imag,
+                    linestyle="none",
+                    marker=marker,
+                    markersize=markerSize,
+                    color=_itemOption(colors, n),
+                    alpha=alpha,
+                    label=_itemOption(labels, n),
+                )
 
-        _formatConstellationAxes(ax)
-
-        if nModes > 1:
-            ax.set_title(f"mode {k}")
+        _formatConstellationAxes(ax, xlabel, ylabel, fontsize)
+        ax.set_title(_itemOption(modeTitles, k), fontsize=fontsize)
 
         if lim:
             ax.set_xlim(-radius, radius)
             ax.set_ylim(-radius, radius)
 
+        if grid:
+            ax.grid(True)
+
+        if not showAxes:
+            ax.set_axis_off()
+
+        if labels is not None and pType == "fast":
+            ax.legend(loc="upper right", fontsize=fontsize)
+
+    figTitle = None
     if title is not None:
-        fig.suptitle(title)
+        figTitle = fig.suptitle(title, fontsize=None if fontsize is None else 1.2 * fontsize)
 
     if nModes > 1:
-        fig.tight_layout()
+        _packSquareAxes(fig, figTitle)
 
     _showFigures()
 
     return fig, ax
 
 
-def constHist(symb, ax, cmap="turbo", whiteb=True):
+def constHist(symb, ax, cmap="turbo", whiteb=True, alpha=None, dpi=72):
     """
     Generate histogram-based constellation plot.
 
@@ -210,6 +431,11 @@ def constHist(symb, ax, cmap="turbo", whiteb=True):
     whiteb : bool, optional
         If True, set values below the minimum to transparent (white background).
         The default is True.
+    alpha : float, optional
+        Opacity of the density map, from 0 to 1. If None, it is opaque.
+        The default is None.
+    dpi : float, optional
+        Resolution of the density map, in cells per inch. The default is 72.
 
     Returns
     -------
@@ -226,7 +452,8 @@ def constHist(symb, ax, cmap="turbo", whiteb=True):
             cmap=_colormap(cmap, transparentUnder=whiteb),
             vmin=0.25,
             vmax=_maxDensity,
-            dpi=72,
+            alpha=1.0 if alpha is None else alpha,
+            dpi=dpi,
             downres_factor=2,
         )
 

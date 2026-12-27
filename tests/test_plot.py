@@ -174,6 +174,85 @@ class TestPconst:
         assert ax.images[0].get_cmap()(-1.0)[3] == 0
 
 
+    @pytest.mark.parametrize("pType", ["fast", "fancy"])
+    @pytest.mark.parametrize("title", [None, "EKF (phase+amplitude)"])
+    @pytest.mark.parametrize("nModes, figsize", [(2, (10, 3)), (2, (6.4, 4.8)), (4, (16, 3)), (6, (12, 4)), (6, (5, 9))])
+    def test_subplots_are_close_to_each_other_without_overlapping(self, pType, title, nModes, figsize):
+        fig, _ = oplot.pconst(qamSymbols(200, nModes), pType=pType, figsize=figsize, title=title)
+        fig.canvas.draw()
+
+        nRows, nCols = oplot._gridShape(nModes)
+        boxes = [ax.get_window_extent().transformed(fig.dpi_scale_trans.inverted()) for ax in fig.axes]
+        gaps = [boxes[k + 1].x0 - boxes[k].x1 for k in range(nCols - 1)]
+        if nRows > 1:
+            gaps.append(boxes[0].y0 - boxes[nCols].y1)
+        assert max(gaps) < 1.1  # inches: only the space of the labels
+
+        # neither the axes, with their labels, nor the title overlap
+        extents = [ax.get_tightbbox() for ax in fig.axes]
+        if title is not None:
+            extents.append(fig._suptitle.get_window_extent())
+            assert extents[-1].y0 - max(e.y1 for e in extents[:-1]) < 0.4 * fig.dpi  # next to the axes
+        for i, a in enumerate(extents):
+            assert fig.bbox.x0 <= a.x0 and a.x1 <= fig.bbox.x1
+            assert fig.bbox.y0 <= a.y0 and a.y1 <= fig.bbox.y1
+            assert not any(a.overlaps(b) for b in extents[i + 1 :])
+
+    def test_dpi(self):
+        fig, _ = oplot.pconst(qamSymbols(), pType="fast", dpi=210)
+        assert fig.get_dpi() == 210
+
+        fig, _ = oplot.pconst(qamSymbols(), pType="fast")
+        assert fig.get_dpi() == plt.rcParams["figure.dpi"]
+
+    @pytest.mark.parametrize("pType", ["fast", "fancy"])
+    def test_texts_and_grid_of_subplots(self, pType):
+        fig, ax = oplot.pconst(
+            qamSymbols(200, 2), pType=pType, nCols=1, modeTitles=["X", "Y"], xlabel="I", ylabel="Q", fontsize=7, title="t"
+        )
+
+        assert ax.get_subplotspec().get_geometry()[:2] == (2, 1)
+        assert [a.get_title() for a in fig.axes] == ["X", "Y"]
+        assert (ax.get_xlabel(), ax.get_ylabel()) == ("I", "Q")
+        assert ax.xaxis.label.get_size() == ax.title.get_size() == ax.get_xticklabels()[0].get_size() == 7
+        assert fig._suptitle.get_size() == pytest.approx(8.4)
+
+        fig, ax = oplot.pconst(qamSymbols(200, 2), pType=pType, modeTitles="", showAxes=False)
+        assert [a.get_title() for a in fig.axes] == ["", ""]
+        assert not ax.axison
+
+    def test_style_of_each_signal_in_the_fast_plot(self):
+        signals = [qamSymbols(200, 2, seed=0), qamSymbols(200, 2, seed=1)]
+        fig, _ = oplot.pconst(
+            signals, pType="fast", labels=["Rx", "Tx"], colors=["k", "r"], marker="x", markerSize=3, alpha=0.5, grid=True
+        )
+
+        for ax in fig.axes:
+            lines = ax.get_lines()
+            assert [line.get_color() for line in lines] == ["k", "r"]
+            assert all((line.get_marker(), line.get_markersize(), line.get_alpha()) == ("x", 3, 0.5) for line in lines)
+            assert [text.get_text() for text in ax.get_legend().get_texts()] == ["Rx", "Tx"]
+
+    def test_style_of_each_signal_in_the_density_plot(self):
+        signals = [qamSymbols(seed=0), qamSymbols(seed=1)]
+        fig, ax = oplot.pconst(signals, cmap=["viridis", "Reds"], alpha=0.5, densityDpi=30)
+        fig.canvas.draw()
+
+        assert [image.get_cmap().name for image in ax.images] == ["viridis", "Reds"]
+        assert all(image.get_alpha() == 0.5 for image in ax.images)
+        coarse = ax.images[0].get_array().shape
+
+        fig, ax = oplot.pconst(signals, densityDpi=60)
+        fig.canvas.draw()
+        assert ax.images[0].get_array().shape[0] == pytest.approx(2 * coarse[0], abs=2)
+
+    @pytest.mark.parametrize("option", ["labels", "colors", "cmap", "modeTitles"])
+    def test_lists_with_wrong_length_are_rejected_before_creating_a_figure(self, option, caplog):
+        assert oplot.pconst(qamSymbols(), pType="fast", **{option: ["a", "b", "c"]}) is None
+        assert f"{option} should have 1 values" in caplog.text
+        assert plt.get_fignums() == []
+
+
 class TestColoredConstellationsAndBoundaries:
     def test_plotColoredConst_colors_the_symbols_by_the_decided_symbol(self):
         fig, ax = oplot.plotColoredConst(CONST16.copy(), CONST16, SNR=30)
