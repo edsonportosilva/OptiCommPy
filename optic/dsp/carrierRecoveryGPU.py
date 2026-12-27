@@ -1,7 +1,7 @@
 """
-==========================================================================================
-Functions adapted to run with GPU (CuPy) processing (:mod:`optic.dsp.carrierRecoveryGPU`)
-==========================================================================================
+===========================================================================================
+DSP algorithms for CPR adapted to run with GPU (CuPy) (:mod:`optic.dsp.carrierRecoveryGPU`)
+===========================================================================================
 
 .. autosummary::
    :toctree: generated/
@@ -28,8 +28,7 @@ CHUNK = 32
 # The kernels are executed in sequence for each block of symbols of one mode:
 #     minDistances : distances of the rotated symbols to the constellation.
 #     bestPhase    : sum of the distances over the window, and choice of the test phase.
-bpsKernels = cp.RawModule(
-    code=r"""
+bpsKernels = cp.RawModule(code=r"""
 #define CHUNK %d
 #define MAX_FLOAT 3.4e38f  // about the largest number of type float
 
@@ -150,9 +149,7 @@ extern "C" __global__ void bestPhase(
     }
     for (int k = 0; k < len; k++) ind[start + k] = indBest[k];
 }
-"""
-    % CHUNK
-)
+""" % CHUNK)
 
 
 def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
