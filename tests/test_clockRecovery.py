@@ -8,11 +8,7 @@ from optic.dsp.clockRecovery import (
     calcClockDrift,
     farrowCubicInterpolator,
     gardnerClockRecovery,
-    gardnerTED,
-    gardnerTEDnyquist,
     interpSignal,
-    tedGardner,
-    tedGardnerNyquist,
 )
 from optic.dsp.core import (
     clockSamplingInterp,
@@ -61,14 +57,6 @@ def test_interpSignal_delays_the_signal():
 
     # integer signals are not truncated
     np.testing.assert_allclose(interpSignal(np.arange(10), 0.5)[1:-2], n[1:8] + 0.5)
-
-
-def test_previous_detectors_are_equivalent_to_the_current_ones():
-    early, middle, late = 0.5 - 1j, 0.2 + 0.1j, -1 + 0.7j
-    x = np.array([early, middle, late])
-
-    assert gardnerTED(x) == tedGardner(late, middle, early)
-    assert gardnerTEDnyquist(x) == tedGardnerNyquist(late, middle, early)
 
 
 @pytest.mark.parametrize("ppm", [-200, 200])

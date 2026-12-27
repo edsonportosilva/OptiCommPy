@@ -1092,9 +1092,3 @@ def edfaSM(Ei, Fs, Fc, paramEdfa):
     Eout = ifft(Eout * lenFqSg, axis=0)
 
     return Eout, PpumpF, PpumpB, np.reshape(noisef, (lenFqSg, isy), order="F")
-
-
-# previous names, kept for backward compatibility
-get_spectrum = getSpectrum
-get_mode_radius = getModeRadius
-power_meter = signalPower

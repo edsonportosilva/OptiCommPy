@@ -144,10 +144,6 @@ class parameters:
         """
         return copy.deepcopy(self)
 
-    # previous names, kept for backward compatibility
-    to_engineering_notation = toEngineeringNotation
-    latex_table = latexTable
-
 
 def setDefaults(obj, **defaults):
     """

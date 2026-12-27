@@ -14,8 +14,6 @@ DSP algorithms for clock and timing recovery (:mod:`optic.dsp.clockRecovery`)
    gardnerLoop             -- Run the timing recovery loop over the samples of one mode.
    gardnerClockRecovery    -- Perform clock recovery using Gardner's algorithm with a loop PI filter.
    calcClockDrift          -- Estimate the clock drift from the delays fed to the interpolator.
-   gardnerTED              -- Previous version of tedGardner, kept for backward compatibility.
-   gardnerTEDnyquist       -- Previous version of tedGardnerNyquist, kept for backward compatibility.
 """
 
 import logging as logg
@@ -462,16 +460,3 @@ def calcClockDrift(tNcoValues, SpS=2):
     slope, _ = np.polyfit(n[start:], delay[start:], 1)
 
     return slope / W * 1e6
-
-
-# previous functions, kept for backward compatibility
-@njit(cache=True)
-def gardnerTED(x):
-    """Calculate :func:`tedGardner` from x = [early, middle, late] (previous version)."""
-    return tedGardner(x[2], x[1], x[0])
-
-
-@njit(cache=True)
-def gardnerTEDnyquist(x):
-    """Calculate :func:`tedGardnerNyquist` from x = [early, middle, late] (previous version)."""
-    return tedGardnerNyquist(x[2], x[1], x[0])
