@@ -1,4 +1,5 @@
-"""Tests of the estimation of the model of the lasers from a training sequence."""
+"""Tests of the estimation of the model of the lasers from a training sequence, and of the
+carrier recovery with the estimated model."""
 import numpy as np
 import pytest
 from scipy.signal import csd, welch
@@ -171,3 +172,61 @@ def test_noise_of_each_mode():
     noise = np.random.default_rng(9).normal(size=(*sig.shape, 2)) @ [1, 1j] / np.sqrt(2)
     model = estimateLaserModel(sig + noise * 10 ** (-np.array([18, 24]) / 20), symbTx, 1 / Rs)
     np.testing.assert_allclose(-10 * np.log10(model.noiseVar), [18, 24], atol=0.7)
+
+
+# ------------------------------------------------------------------------ carrier recovery
+
+
+@pytest.mark.parametrize(
+    "tx, lo, limit",
+    [(laserA, None, 1.3), (None, laserA, 1.3), (laserA, laserA, 0.5), (laserA, laserB, 0.8)],
+)
+def test_ekf_with_estimated_model(tx, lo, limit):
+    sig, symbTx = transmit(tx, lo)
+    # best result with the exact parameters of the laser A
+    reference = errorRate(cpr(sig, ekfParam(compAmp=True, **laserA)), symbTx)
+    ser = errorRate(cpr(sig, ekfParam(compAmp=True, nTrain=8192), symbTx), symbTx)
+    assert ser < limit * reference
+
+
+def test_training_symbols_are_the_only_ones_used():
+    sig, symbTx = transmit(laserA, None, nSymbols=20000)
+    sig = 1j * sig
+    param = ekfParam(compAmp=True, nTrain=4096, returnPhases=True, returnAmp=True)
+    sigOut, phaseEst, ampEst = cpr(sig, param, symbTx)
+    assert sigOut.shape == phaseEst.shape == ampEst.shape == sig.shape
+
+    np.testing.assert_array_equal(cpr(sig, param, symbTx[:4096])[0], sigOut)
+    # the training sequence removes the phase ambiguity
+    assert np.mean(np.abs(sigOut - symbTx)[1000:] ** 2) < 0.01
+
+    # a model that was already estimated can be used in other signals, without training
+    param.laserModel = estimateLaserModel(sig[:4096], symbTx[:4096], 1 / Rs)
+    np.testing.assert_array_equal(cpr(sig, param, symbTx)[0], sigOut)
+    param.nTrain = 0
+    assert errorRate(cpr(sig, param)[0], symbTx) < 2e-2
+
+
+@pytest.mark.parametrize("compAmp", [False, True])
+def test_training_sequence_gives_the_initial_phase(compAmp):
+    # a phase of pi is an unstable equilibrium point of the filter
+    sig, symbTx = transmit(None, laserA, nSymbols=4096)
+    model = estimateLaserModel(sig, symbTx, 1 / Rs)
+    param = ekfParam(compAmp=compAmp, nTrain=512, laserModel=model)
+
+    expected = cpr(sig, param, symbTx)
+    assert np.mean(np.abs(expected - symbTx) ** 2) < 0.01
+    for phase in np.pi * np.arange(-3, 5) / 4:
+        # the modes can have different phases
+        rotation = np.exp(1j * np.array([phase, 1]))
+        np.testing.assert_allclose(cpr(sig * rotation, param, symbTx), expected, atol=1e-6)
+
+
+def test_invalid_training_sequences(caplog):
+    sig, symbTx = transmit(None, None, nSymbols=2000)
+    assert cpr(sig, ekfParam(nTrain=1500)) is None  # symbTx not provided
+    assert "equal to zero" in caplog.text
+    assert cpr(sig, ekfParam(nTrain=3000), symbTx) is None
+    assert "longer than" in caplog.text
+    assert cpr(sig, ekfParam(nTrain=200), symbTx) is None
+    assert "at least 1024" in caplog.text

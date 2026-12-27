@@ -29,8 +29,8 @@ from optic.dsp.core import (
     pnorm,
     spectralPeak,
 )
-from optic.dsp.estimation import detectAlphaSign, estimateNoiseVar
-from optic.models.laserDynamics import kalmanLaserModel
+from optic.dsp.estimation import detectAlphaSign, estimateLaserModel, estimateNoiseVar
+from optic.models.laserDynamics import equivalentLaserModel, kalmanLaserModel
 
 try:
     from optic.dsp.coreGPU import checkGPU
@@ -85,6 +85,9 @@ def cpr(sigIn, param=None, symbTx=None):
         - param.SNR : signal-to-noise ratio per symbol [dB]. [default: None, i.e. estimated from the received symbols]
         - param.discretization : discretization of the rate equations ['euler', as in the reference, or 'exact'], only relevant if alpha is not zero. [default: 'euler']
         - param.compAmp : whether to compensate the amplitude noise of the lasers along with the phase noise. The amplitude noise is assumed to be the one given by the rate equations. The sign of its correlation with the phase noise is detected from the received signal. [default: False]
+        - param.nTrain : number of symbols at the beginning of `symbTx` used as a training sequence to estimate the model of the lasers and the SNR (see :func:`optic.dsp.estimation.estimateLaserModel`). If larger than zero, lw, alpha, fR, K, SNR and discretization are not used. It is recommended to use compAmp, since the estimated SNR does not include the amplitude noise. [default: 0]
+        - param.maxLasers : maximum number of lasers with relaxation oscillations in the estimated model. [default: 2]
+        - param.laserModel : model previously given by :func:`optic.dsp.estimation.estimateLaserModel`, used instead of the estimation from the training sequence. [default: None]
         - param.returnAmp : whether to return the estimated amplitude along with the output signal. [default: False]
         - param.Ts : symbol period. [default: 1/32e9]
         - param.pilotInd : indexes of pilot-symbol locations.
@@ -211,15 +214,41 @@ def cpr(sigIn, param=None, symbTx=None):
     elif alg == "ekf":
         logg.info(f"Running EKF carrier phase recovery...")
         ambiguity = 2 * np.pi / constSymmetry
-        model = kalmanLaserModel(param, Ts, ambiguity)
+        SNR = getattr(param, "SNR", None)
+        nTrain = getattr(param, "nTrain", 0)
+        phaseInit = np.zeros(sigIn.shape[1])
+        maxLasers = getattr(param, "maxLasers", 2)
+        laserModel = getattr(param, "laserModel", None)
+
+        if nTrain > 0:
+            if symbTx.shape[1] != sigIn.shape[1] or nTrain > min(len(symbTx), len(sigIn)):
+                logg.error("The training sequence is longer than the signal or than symbTx.")
+                return None
+            # the training symbols are also used as pilots
+            pilotInd = np.union1d(pilotInd, np.arange(nTrain))
+            # initial phase, given by the first symbols. The EKF assumes small phase errors,
+            # and would not converge if the phase of the signal were close to pi.
+            phaseInit = np.angle(np.sum(sigIn[:9] * np.conj(symbTx[:nTrain][:9]), axis=0))
+            if laserModel is None:
+                laserModel = estimateLaserModel(
+                    sigIn[:nTrain], symbTx[:nTrain], Ts, maxLasers
+                )
+                if laserModel is None:
+                    return None
+
+        if laserModel is None:
+            model = kalmanLaserModel(param, Ts, ambiguity)
+        else:
+            SNR = -10 * np.log10(laserModel.noiseVar)
+            fCross = getattr(param, "fCross", 100e3)
+            foStd = getattr(param, "foStd", 10e6)
+            model = equivalentLaserModel(laserModel, Ts, ambiguity, fCross, foStd)
         if model is None:
             return None
 
-        sigNorm, noiseVar = estimateNoiseVar(
-            sigIn, constSymb, px, getattr(param, "SNR", None)
-        )
+        sigNorm, noiseVar = estimateNoiseVar(sigIn, constSymb, px, SNR)
 
-        if getattr(param, "alpha", 0) != 0 and (compAmp or returnAmp):
+        if laserModel is None and getattr(param, "alpha", 0) != 0 and (compAmp or returnAmp):
             # The correlation between the phase and the amplitude noise depends on the position
             # of the laser. The compensation of the phase only does not depend on it, and is
             # used to decide the first symbols, from which the sign is detected.
@@ -233,8 +262,15 @@ def cpr(sigIn, param=None, symbTx=None):
             model = kalmanLaserModel(paramSign, Ts, ambiguity)
 
         phaseEst, ampEst = ekf(
-            sigNorm, *model, noiseVar, constSymb, symbTx, pilotInd, compAmp
+            sigNorm * np.exp(-1j * phaseInit),
+            *model,
+            noiseVar,
+            constSymb,
+            symbTx,
+            pilotInd,
+            compAmp,
         )
+        phaseEst = phaseEst - phaseInit
         if compAmp:
             sigIn = sigIn / ampEst
     elif alg == "bps":
