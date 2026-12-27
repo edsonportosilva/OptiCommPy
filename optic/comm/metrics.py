@@ -147,6 +147,48 @@ def bert(Irx, bitsTx=None, seed=123):
     return BER, Q
 
 
+def _modesSNR(rx, tx):
+    r"""
+    Estimate the SNR of the received symbols of each mode, without the bias caused by their normalization.
+
+    Parameters
+    ----------
+    rx, tx : np.array
+        Received and transmitted symbols (see :func:`optic.dsp.core.toColumns` for the accepted
+        shapes).
+
+    Returns
+    -------
+    np.array
+        Signal-to-noise ratio of each mode in dB. It is infinite without noise.
+
+    Notes
+    -----
+    For the model :math:`y[k] = h\,x[k] + n[k]`, the gain is given by the least squares method, and
+    the noise is what remains of the received symbols:
+
+    .. math::
+        \hat{h} = \frac{\sum_k x^*[k]\,y[k]}{\sum_k |x[k]|^2}, \qquad
+        \widehat{\mathrm{SNR}} = \frac{\sum_k |\hat{h}\,x[k]|^2}{\sum_k |y[k] - \hat{h}\,x[k]|^2}. \tag{1}
+
+    The estimate does not depend on a constant gain or phase rotation of the received symbols. The
+    symbols should not be normalized to unit power and compared directly with the transmitted ones:
+    the power of the received symbols includes the noise, so that the normalization makes the signal
+    smaller than its reference, and part of the noise is canceled by this difference. In this case,
+    the SNR would be overestimated, e.g. by 0.3 dB for an SNR of 10 dB and by 0.7 dB for 6 dB.
+    """
+    rx, tx = toColumns(rx), toColumns(tx)
+
+    # least squares estimate of the gain of each mode, Eq. (1)
+    gain = np.sum(np.conj(tx) * rx, axis=0) / np.sum(np.abs(tx) ** 2, axis=0)
+    signalRx = gain * tx
+    signalPow = np.mean(np.abs(signalRx) ** 2, axis=0)
+    noisePow = np.mean(np.abs(rx - signalRx) ** 2, axis=0)
+
+    with np.errstate(divide="ignore"):  # infinite SNR without noise
+        return lin2dB(signalPow / noisePow)
+
+
 def fastBERcalc(rx, tx, M, constType, px=None):
     r"""
     Monte Carlo BER/SER/SNR calculation.
@@ -171,18 +213,23 @@ def fastBERcalc(rx, tx, M, constType, px=None):
     SER : np.array
         Symbol-error-rate.
     SNR : np.array
-        Estimated SNR from the received constellation.
+        Estimated SNR from the received constellation, in dB.
 
     Notes
     -----
-    Before the error counting, the received symbols :math:`y[k]` are aligned with the
-    transmitted ones :math:`x[k]`: for QAM and PSK, a constant complex gain
-    :math:`\hat{h} = \frac{1}{N}\sum_k x[k]/y[k]` compensates a residual amplitude
-    scaling and phase rotation, and both sequences are normalized to unit power. The
-    signal-to-noise ratio is then estimated as
+    The signal-to-noise ratio is estimated for the model :math:`y[k] = h\,x[k] + n[k]`, where
+    :math:`x[k]` are the transmitted and :math:`y[k]` the received symbols, and the complex gain
+    :math:`h` is estimated by the least squares method,
 
     .. math::
-        \widehat{\mathrm{SNR}} = \frac{\sum_k |x[k]|^2}{\sum_k |y[k] - x[k]|^2}. \tag{1}
+        \hat{h} = \frac{\sum_k x^*[k]\,y[k]}{\sum_k |x[k]|^2}, \qquad
+        \widehat{\mathrm{SNR}} = \frac{\sum_k |\hat{h}\,x[k]|^2}{\sum_k |y[k] - \hat{h}\,x[k]|^2}. \tag{1}
+
+    Hence, the SNR does not depend on a constant scaling or phase rotation of the received symbols.
+
+    Before the error counting, the received symbols are aligned with the transmitted ones: for QAM
+    and PSK, a constant complex gain :math:`\frac{1}{N}\sum_k x[k]/y[k]` compensates a residual
+    amplitude scaling and phase rotation, and both sequences are normalized to unit power.
 
     The received symbols are demodulated by minimum Euclidean distance hard decisions
     and Gray demapping, and the error rates are estimated by counting,
@@ -204,17 +251,14 @@ def fastBERcalc(rx, tx, M, constType, px=None):
         M = 2
 
     _, _, Es = unitPowerConst(M, constType, px)
+    SNR = _modesSNR(rx, tx)
     rx, tx = alignSymbols(rx, tx, constType)
 
     nModes = tx.shape[1]  # number of signal modes
-    SNR = np.zeros(nModes)
     BER = np.zeros(nModes)
     SER = np.zeros(nModes)
 
     for k in range(nModes):
-        # estimate SNR of the received constellation
-        SNR[k] = lin2dB(signalPower(tx[:, k]) / signalPower(rx[:, k] - tx[:, k]))
-
         # hard decisions, with the symbols in the scale of the constellation
         brx = demodulateGray(np.sqrt(Es) * rx[:, k], M, constType)
         btx = demodulateGray(np.sqrt(Es) * tx[:, k], M, constType)

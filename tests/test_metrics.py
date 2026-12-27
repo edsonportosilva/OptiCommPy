@@ -82,15 +82,24 @@ class TestFastBERcalc:
 
         assert np.all(np.diff(BER) <= 0)
 
-    @pytest.mark.parametrize("snrdB", [10, 15, 20])
-    def test_estimated_snr_matches_the_channel_snr(self, snrdB):
-        # the estimate carries a small positive bias at low SNR, since the
-        # received symbols are power-normalized and phase-corrected first
-        symbTx, symbRx = awgnSymbols(16, snrdB, nSymbols=100000, seed=7)
+    @pytest.mark.parametrize("snrdB", [0, 5, 10, 20, 30])
+    @pytest.mark.parametrize("M, constType", [(4, "qam"), (16, "qam"), (8, "psk"), (16, "apsk"), (4, "pam"), (2, "ook")])
+    def test_estimated_snr_is_unbiased(self, M, constType, snrdB):
+        symbTx, symbRx = noisyConstellation(M, constType, snrdB, seed=7)
 
-        SNR = fastBERcalc(symbRx, symbTx, 16, "qam")[2][0]
+        SNR = fastBERcalc(symbRx, symbTx, M, constType)[2][0]
 
-        assert SNR == pytest.approx(snrdB, abs=0.5)
+        assert SNR == pytest.approx(snrdB, abs=0.05)
+
+    def test_estimated_snr_does_not_depend_on_the_gain_and_is_calculated_for_each_mode(self):
+        modes = [noisyConstellation(16, "qam", snrdB, seed=snrdB) for snrdB in (8, 16)]
+        symbTx, symbRx = (np.stack(s, axis=1) for s in zip(*modes))
+
+        SNR = fastBERcalc(symbRx, symbTx, 16, "qam")[2]
+        SNRgain = fastBERcalc(symbRx * np.array([5 * np.exp(0.5j), 0.1j]), 3 * symbTx, 16, "qam")[2]
+
+        np.testing.assert_allclose(SNR, [8, 16], atol=0.05)
+        np.testing.assert_allclose(SNRgain, SNR, atol=1e-9)
 
 
 class TestTheoryBER:
