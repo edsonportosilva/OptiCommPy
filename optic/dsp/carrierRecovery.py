@@ -86,6 +86,7 @@ def cpr(sigIn, param=None, symbTx=None):
         - param.discretization : discretization of the rate equations ['euler', as in the reference, or 'exact'], only relevant if alpha is not zero. [default: 'euler']
         - param.compAmp : whether to compensate the amplitude noise of the lasers along with the phase noise. The amplitude noise is assumed to be the one given by the rate equations. The sign of its correlation with the phase noise is detected from the received signal. [default: False]
         - param.nTrain : number of symbols at the beginning of `symbTx` used as a training sequence to estimate the model of the lasers and the SNR (see :func:`optic.dsp.estimation.estimateLaserModel`). If larger than zero, lw, alpha, fR, K, SNR and discretization are not used. It is recommended to use compAmp, since the estimated SNR does not include the amplitude noise. [default: 0]
+        - param.nSemiBlind : number of symbols at the beginning of the signal, including the training sequence, used in the semi-blind estimation of the model of the lasers, e.g. 16384. If it is not larger than nTrain, only the training sequence is used. Requires nTrain or laserModel. [default: 0]
         - param.maxLasers : maximum number of lasers with relaxation oscillations in the estimated model. [default: 2]
         - param.laserModel : model previously given by :func:`optic.dsp.estimation.estimateLaserModel`, used instead of the estimation from the training sequence. [default: None]
         - param.returnAmp : whether to return the estimated amplitude along with the output signal. [default: False]
@@ -137,6 +138,22 @@ def cpr(sigIn, param=None, symbTx=None):
     where :math:`y'` is the signal after the compensation of the frequency offset. If the EKF
     is used with `compAmp`, :math:`\hat{s}[k]` is also divided by the estimated amplitude of the
     carrier, :math:`1 + \hat{\rho}[k]`.
+
+    **Semi-blind estimation of the model of the lasers**
+
+    A short training sequence gives a poor estimate of the model used by the EKF, and may not
+    be enough to detect all the lasers. If `nSemiBlind` is larger than `nTrain`, the data symbols
+    are also used:
+
+    1. The model is estimated from the `nTrain` training symbols.
+    2. The first `nSemiBlind` symbols are recovered by the EKF with this model, and decided.
+    3. The model is estimated again, as if the decided symbols were a training sequence.
+
+    Steps 2 and 3 are done twice, since a better model gives fewer decision errors. For
+    example, with 256 training symbols and `nSemiBlind = 16384`, the model is estimated with 64
+    times more symbols, without additional overhead. A cycle slip does not impair the
+    estimation, because the decided symbols are rotated along with the phase, but the symbol
+    error rate should not be too high, as the wrong decisions act as additional noise.
 
     As a constellation with rotational symmetry of order :math:`K` (see
     :func:`optic.comm.modulation.rotationalSymmetry`) is invariant to rotations of :math:`2\pi/K`, blind algorithms
@@ -217,6 +234,7 @@ def cpr(sigIn, param=None, symbTx=None):
         SNR = getattr(param, "SNR", None)
         nTrain = getattr(param, "nTrain", 0)
         phaseInit = np.zeros(sigIn.shape[1])
+        nSemiBlind = min(getattr(param, "nSemiBlind", 0), len(sigIn))
         maxLasers = getattr(param, "maxLasers", 2)
         laserModel = getattr(param, "laserModel", None)
 
@@ -232,6 +250,30 @@ def cpr(sigIn, param=None, symbTx=None):
             if laserModel is None:
                 laserModel = estimateLaserModel(
                     sigIn[:nTrain], symbTx[:nTrain], Ts, maxLasers
+                )
+                if laserModel is None:
+                    return None
+
+        if nSemiBlind > nTrain:
+            if laserModel is None:
+                logg.error("The semi-blind estimation requires nTrain or laserModel.")
+                return None
+
+            # recover the symbols with the current model, decide them, and estimate the model
+            # again with the decided symbols
+            paramData = param.copy()
+            paramData.nSemiBlind = 0
+            paramData.compAmp = True
+            paramData.runFOE = paramData.returnPhases = paramData.returnAmp = False
+
+            for _ in range(2):
+                paramData.laserModel = laserModel
+                symbRx = cpr(sigIn[:nSemiBlind], paramData, symbTx)
+                decided = constSymb[minEuclid(symbRx.ravel(), constSymb)]
+                decided = decided.reshape(symbRx.shape)
+                decided[:nTrain] = symbTx[:nTrain]
+                laserModel = estimateLaserModel(
+                    sigIn[:nSemiBlind], decided, Ts, maxLasers
                 )
                 if laserModel is None:
                     return None

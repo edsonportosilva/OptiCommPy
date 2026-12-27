@@ -918,7 +918,9 @@ def estimateLaserModel(sigIn, symbTx, Ts, maxLasers=2, fMin=2e6):
     ----------
     sigIn : complex-valued np.array
         Received symbols of the training sequence, with shape (nSymbols, nModes) or
-        (nSymbols,), with at least 1024 symbols. Several thousands are recommended. All the modes must be affected by the same lasers.
+        (nSymbols,), with at least 256 symbols. Several thousands are recommended, unless the
+        model is only the first step of a semi-blind estimation (see
+        :func:`optic.dsp.carrierRecovery.cpr`). All the modes must be affected by the same lasers.
     symbTx : complex-valued np.array
         Transmitted symbols, synchronized with `sigIn`. Zeros are not allowed.
     Ts : float
@@ -984,8 +986,8 @@ def estimateLaserModel(sigIn, symbTx, Ts, maxLasers=2, fMin=2e6):
     sigIn = sigIn.reshape(len(sigIn), -1)
     symbTx = symbTx.reshape(len(symbTx), -1)
 
-    if sigIn.shape != symbTx.shape or len(sigIn) < 1024:
-        logg.error("The training sequence must have at least 1024 symbols of each mode.")
+    if sigIn.shape != symbTx.shape or len(sigIn) < 256:
+        logg.error("The training sequence must have at least 256 symbols of each mode.")
         return None
     if np.any(symbTx == 0):
         logg.error("The training sequence must not have symbols equal to zero.")

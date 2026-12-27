@@ -207,6 +207,38 @@ def test_training_symbols_are_the_only_ones_used():
     assert errorRate(cpr(sig, param)[0], symbTx) < 2e-2
 
 
+@pytest.mark.parametrize("tx, lo, nLasers", [(None, laserA, 1), (laserB, laserA, 2)])
+def test_semi_blind_estimation(tx, lo, nLasers, monkeypatch):
+    # models estimated by cpr
+    models = []
+
+    def estimate(*args):
+        models.append(estimateLaserModel(*args))
+        return models[-1]
+
+    monkeypatch.setattr("optic.dsp.carrierRecovery.estimateLaserModel", estimate)
+
+    sig, symbTx = transmit(tx, lo)
+    options = {"compAmp": True, "nTrain": 256}
+    train = errorRate(cpr(sig, ekfParam(**options), symbTx), symbTx, discard=16384)
+    assert len(models) == 1
+
+    # only the training symbols are known
+    param = ekfParam(**options, nSemiBlind=16384)
+    semiBlind = errorRate(cpr(sig, param, symbTx[:256]), symbTx, discard=16384)
+    assert len(models) == 4
+
+    # same performance of a training sequence with all the symbols
+    model = estimateLaserModel(sig[:16384], symbTx[:16384], 1 / Rs)
+    param = ekfParam(compAmp=True, nTrain=256, laserModel=model)
+    ideal = errorRate(cpr(sig, param, symbTx), symbTx, discard=16384)
+
+    assert semiBlind < 0.8 * train
+    assert semiBlind < 1.25 * ideal
+    assert len(models[-1].lw) == len(model.lw) == nLasers
+    np.testing.assert_allclose(np.sort(models[-1].fR), np.sort(model.fR), rtol=0.05)
+
+
 @pytest.mark.parametrize("compAmp", [False, True])
 def test_training_sequence_gives_the_initial_phase(compAmp):
     # a phase of pi is an unstable equilibrium point of the filter
@@ -222,6 +254,23 @@ def test_training_sequence_gives_the_initial_phase(compAmp):
         np.testing.assert_allclose(cpr(sig * rotation, param, symbTx), expected, atol=1e-6)
 
 
+def test_semi_blind_estimation_from_a_previous_model():
+    sig, symbTx = transmit(None, laserA, nSymbols=40000)
+    # the initial model does not have relaxation oscillations, and there is no training
+    model = params(lw0=1e6, lw=[], alpha=[], fR=[], K=[], noiseVar=np.full(2, 10**-2.4))
+    param = ekfParam(compAmp=True, laserModel=model)
+    initial = errorRate(cpr(sig, param), symbTx, discard=16384)
+    param.nSemiBlind = 16384
+    assert errorRate(cpr(sig, param), symbTx, discard=16384) < 0.5 * initial
+    assert param.laserModel is model and param.nSemiBlind == 16384  # not changed
+
+
+def test_semi_blind_estimation_without_initial_model(caplog):
+    sig, _ = transmit(None, laserA, nSymbols=2000)
+    assert cpr(sig, ekfParam(nSemiBlind=2000)) is None
+    assert "requires nTrain" in caplog.text
+
+
 def test_invalid_training_sequences(caplog):
     sig, symbTx = transmit(None, None, nSymbols=2000)
     assert cpr(sig, ekfParam(nTrain=1500)) is None  # symbTx not provided
@@ -229,4 +278,4 @@ def test_invalid_training_sequences(caplog):
     assert cpr(sig, ekfParam(nTrain=3000), symbTx) is None
     assert "longer than" in caplog.text
     assert cpr(sig, ekfParam(nTrain=200), symbTx) is None
-    assert "at least 1024" in caplog.text
+    assert "at least 256" in caplog.text
