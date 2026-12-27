@@ -13,10 +13,48 @@ html[data-theme="dark"] {
   font-size: 1.25rem;
 }
 
-/* Buttons of the home page side by side */
-.bd-article p:has(> .sd-btn) {
+/* Presentation of the home page, with the logo in the place of the title */
+#opticommpy > h1 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.home-hero {
+  margin-bottom: 2rem;
+  padding: 3rem 1.5rem 1.5rem;
+  border-radius: 0.75rem;
+  background: radial-gradient(
+    ellipse at 50% 0%,
+    rgb(10 158 222 / 16%),
+    rgb(41 80 156 / 7%) 65%,
+    rgb(41 80 156 / 3%)
+  );
+  text-align: center;
+}
+
+.bd-main .bd-content .bd-article-container .home-hero img.home-logo {
+  width: min(100%, 620px);
+  height: auto;
+  margin: 0 auto 1.75rem;
+  background: none;
+}
+
+.home-hero .lead,
+.home-hero .lead p {
+  max-width: 36rem;
+  margin: 0 auto 1.5rem;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+/* Buttons side by side */
+.home-hero p:has(> .sd-btn) {
   display: inline-block;
-  margin: 0 0.5rem 1.5rem 0;
+  margin: 0 0.35rem 1rem;
 }
 
 /* Names of the modules and links in a narrow column */

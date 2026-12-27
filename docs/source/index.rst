@@ -1,9 +1,42 @@
 OptiCommPy
 ==========
 
-.. rst-class:: lead
+.. container:: home-hero
 
-   Open-source simulation of fiber optic communication systems with Python
+   .. image:: _static/logo_home_light.webp
+      :alt: OptiCommPy: simulate fiber optic communications with Python
+      :class: only-light home-logo
+
+   .. only:: not epub
+
+      .. image:: _static/logo_home_dark.webp
+         :alt: OptiCommPy: simulate fiber optic communications with Python
+         :class: only-dark home-logo
+
+   .. rst-class:: lead
+
+      Open-source simulation of optical links, from the bits at the transmitter to the
+      performance metrics at the receiver
+
+   .. button-ref:: getting_started
+      :ref-type: doc
+      :color: primary
+
+      Getting started
+
+   .. button-ref:: examples
+      :ref-type: doc
+      :color: primary
+      :outline:
+
+      All examples
+
+   .. button-ref:: guide/installation
+      :ref-type: doc
+      :color: primary
+      :outline:
+
+      Installation
 
 **OptiCommPy** is a Python framework to simulate fiber optic communication systems, from the
 bits at the transmitter to the performance metrics at the receiver. It brings together
@@ -15,26 +48,6 @@ in a few lines of code.
 It is designed for **students** learning optical communications, **researchers** prototyping
 and benchmarking new algorithms or system concepts, and **engineers** who need a transparent,
 scriptable simulation environment.
-
-.. button-ref:: getting_started
-   :ref-type: doc
-   :color: primary
-
-   Getting started
-
-.. button-ref:: examples
-   :ref-type: doc
-   :color: primary
-   :outline:
-
-   All examples
-
-.. button-ref:: guide/installation
-   :ref-type: doc
-   :color: primary
-   :outline:
-
-   Installation
 
 .. figure:: ../../figures/DSP.jpg
    :alt: 16-QAM constellations of the received signal: as detected, after dispersion compensation, after adaptive equalization, and after carrier frequency and phase recovery
