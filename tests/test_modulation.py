@@ -235,12 +235,13 @@ class TestSymmetryGroups:
 
 
 @pytest.mark.parametrize(
-    "M, constType, Φ, Ψ",
+    "M, constType, excessM4, excessM6",
     [(4, "psk", -1, 4), (4, "qam", -1, 4), (16, "qam", -17 / 25, 52 / 25), (64, "qam", -13 / 21, 1.7972)],
 )
-def test_excess_moments_match_the_reference(M, constType, Φ, Ψ):
+def test_excess_moments_match_the_reference(M, constType, excessM4, excessM6):
     # A. Carena et al., Opt. Express 22(13), 2014, Table 1
-    assert excessMoments(3 * grayMapping(M, constType)) == pytest.approx((Φ, Ψ), abs=1e-4)
+    moments = excessMoments(3 * grayMapping(M, constType))
+    assert moments == pytest.approx((excessM4, excessM6), abs=1e-4)
 
 
 def test_excess_moments_require_zero_mean():

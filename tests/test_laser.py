@@ -45,7 +45,7 @@ def test_state_space_follows_the_definitions_of_fR_and_K(gammaI):
     F, _ = laserStateSpace(**LASER, gammaI=gammaI)
     relaxation = F[2:, 2:]
 
-    # Eqs. (6) and (7): determinant and trace of the matrix of ρ and N
+    # Eqs. (6) and (7): determinant and trace of the matrix of rho and N
     assert np.linalg.det(relaxation) == pytest.approx((2 * np.pi * 1e9) ** 2)
     assert -np.trace(relaxation) == pytest.approx(0.1e-9 * 1e9**2)
 
@@ -133,7 +133,7 @@ def test_frequency_noise_has_the_shape_of_the_article():
     D = (fR**2 - f**2) ** 2 + (K / (2 * np.pi) * fR**2) ** 2 * f**2
     np.testing.assert_allclose(Sf / Sf[-1], 1 + alpha**2 * fR**4 / D, rtol=1e-5)
 
-    # plateau at Δν, reduction by 1 + α² above fR, and peak at fR (Fig. 1)
+    # plateau at the linewidth, reduction by 1 + alpha² above fR, and peak at fR (Fig. 1)
     assert Sf[0] == pytest.approx(lw / np.pi, rel=1e-4)
     assert Sf[0] / Sf[-1] == pytest.approx(1 + alpha**2, rel=1e-4)
     assert f[np.argmax(Sf)] == pytest.approx(fR, rel=0.01)

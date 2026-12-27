@@ -234,8 +234,8 @@ class TestCalcLLR:
         px = np.ones(M) / M
 
         reliability = [
-            np.mean(np.abs(calcLLR(const[:1], σ2, const, bitMap, px)))
-            for σ2 in [1.0, 0.5, 0.1, 0.01]
+            np.mean(np.abs(calcLLR(const[:1], sigma2, const, bitMap, px)))
+            for sigma2 in [1.0, 0.5, 0.1, 0.01]
         ]
 
         assert np.all(np.diff(reliability) > 0)
@@ -243,7 +243,7 @@ class TestCalcLLR:
     @pytest.mark.parametrize("maxLog", [False, True])
     def test_llrs_follow_the_definition(self, maxLog):
         rng = np.random.default_rng(6)
-        M, σ2 = 16, 2.0
+        M, sigma2 = 16, 2.0
         const = grayMapping(M, "qam").astype(complex)
         bitMap = dec2bitarray(np.arange(M), 4).reshape(-1, 4)
         px = np.exp(-0.1 * np.abs(const) ** 2)
@@ -251,7 +251,7 @@ class TestCalcLLR:
         rx = const[rng.integers(0, M, 200)] + rng.normal(size=200)
 
         # sum (or maximum) of the probabilities of the symbols with each bit equal to 0 and 1
-        prob = np.exp(-np.abs(rx[:, None] - const) ** 2 / σ2) * px
+        prob = np.exp(-np.abs(rx[:, None] - const) ** 2 / sigma2) * px
         combine = np.max if maxLog else np.sum
         expected = [
             np.log(combine(prob[:, bit == 0], axis=1) / combine(prob[:, bit == 1], axis=1))
@@ -259,7 +259,7 @@ class TestCalcLLR:
         ]
 
         np.testing.assert_allclose(
-            calcLLR(rx, σ2, const, bitMap, px, maxLog), np.array(expected).T.ravel(), atol=1e-6
+            calcLLR(rx, sigma2, const, bitMap, px, maxLog), np.array(expected).T.ravel(), atol=1e-6
         )
 
 
@@ -290,10 +290,10 @@ def tdecqParams(SpS=8, opticalInput=True):
     return param
 
 
-def eyeClosureArgs(eye, labels, σmin=1e-4, σmax=0.5, targetSER=4.8e-4):
+def eyeClosureArgs(eye, labels, sigmaMin=1e-4, sigmaMax=0.5, targetSER=4.8e-4):
     """Arguments of _tdecqEyeClosure for a unit-power 4-PAM eye (identity equalizer)."""
     Qt = np.sqrt(2) * erfcinv(2 * (2 / 3) * targetSER)
-    return (eye, labels, 6 / np.sqrt(5), 1.0, Qt, targetSER, 25, 3.2, σmin, σmax)
+    return (eye, labels, 6 / np.sqrt(5), 1.0, Qt, targetSER, 25, 3.2, sigmaMin, sigmaMax)
 
 
 def noisyEye(nSymbols=4000, nSamples=5, noise=0.05, seed=0):
@@ -465,8 +465,9 @@ class TestCalcTDECQ:
         eye, labels = noisyEye()
         ref = _tdecqEyeClosure(*eyeClosureArgs(eye, labels))
         assert np.isfinite(ref)
-        for σmin, σmax in [(0.3, 0.31), (1e-9, 1e-8), (5.0, 10.0)]:
-            assert _tdecqEyeClosure(*eyeClosureArgs(eye, labels, σmin, σmax)) == pytest.approx(ref, abs=1e-9)
+        for sigmaMin, sigmaMax in [(0.3, 0.31), (1e-9, 1e-8), (5.0, 10.0)]:
+            args = eyeClosureArgs(eye, labels, sigmaMin, sigmaMax)
+            assert _tdecqEyeClosure(*args) == pytest.approx(ref, abs=1e-9)
 
     def test_eye_closure_is_infinite_if_the_error_floor_exceeds_the_target(self):
         # 10% of the symbols of level 1 are received on level 3: SER floor = 0.1/4
@@ -565,35 +566,40 @@ class TestOSNR:
         )
         assert 10 * np.log10(Pnli / 1e-3) == pytest.approx(expected, abs=0.4)
 
-    @pytest.mark.parametrize("Nch, Δf", [(1, 50e9), (5, 37.5e9), (9, 33.6e9)])
-    def test_gn_model_matches_the_sum_over_the_channels(self, Nch, Δf):
+    @pytest.mark.parametrize("Nch, wdmGridSpacing", [(1, 50e9), (5, 37.5e9), (9, 33.6e9)])
+    def test_gn_model_matches_the_sum_over_the_channels(self, Nch, wdmGridSpacing):
         # P. Poggiolini et al., JLT 32(4), 2014, Eq. (38): single span, with the
         # contribution of each channel. The compact formula differs by about 0.1 dB
-        Bch, αdB, γ, Ls, D, Fc = 32e9, 0.2, 1.3, 100, 16.7, 193.1e12
+        Bch, alphadB, gamma, Ls, D, Fc = 32e9, 0.2, 1.3, 100, 16.7, 193.1e12
         c_kms = const.c / 1e3
-        β2 = D * (c_kms / Fc) ** 2 / (2 * np.pi * c_kms)
-        α = αdB * np.log(10) / 10
-        Leff, LeffAsymp = (1 - np.exp(-α * Ls)) / α, 1 / α
+        beta2 = D * (c_kms / Fc) ** 2 / (2 * np.pi * c_kms)
+        alpha = alphadB * np.log(10) / 10
+        Leff, LeffAsymp = (1 - np.exp(-alpha * Ls)) / alpha, 1 / alpha
         k = np.arange(1, (Nch - 1) // 2 + 1)
-        arg = np.pi**2 * β2 * LeffAsymp * Bch
+        arg = np.pi**2 * beta2 * LeffAsymp * Bch
         total = np.arcsinh(arg * Bch / 2) + 2 * np.sum(
-            np.arcsinh(arg * (k * Δf + Bch / 2)) - np.arcsinh(arg * (k * Δf - Bch / 2))
+            np.arcsinh(arg * (k * wdmGridSpacing + Bch / 2))
+            - np.arcsinh(arg * (k * wdmGridSpacing - Bch / 2))
         )
         psdTx = 1e-3 / Bch
-        psdNLI = (2 / 3) ** 3 * γ**2 * psdTx**3 * Leff**2 * total
-        psdNLI /= np.pi * β2 * LeffAsymp
-        Pnli = GNmodelNyquistWDM(Bch, Nch, Δf, αdB, γ, Ls, 1, 0, D, 12.5e9, Fc)
+        psdNLI = (2 / 3) ** 3 * gamma**2 * psdTx**3 * Leff**2 * total
+        psdNLI /= np.pi * beta2 * LeffAsymp
+        Pnli = GNmodelNyquistWDM(
+            Bch, Nch, wdmGridSpacing, alphadB, gamma, Ls, 1, 0, D, 12.5e9, Fc
+        )
         assert 10 * np.log10(Pnli / (psdNLI * 12.5e9)) == pytest.approx(0, abs=0.15)
 
     @pytest.mark.parametrize(
-        "Nch, Δf, Ls, Ns, expected",
+        "Nch, wdmGridSpacing, Ls, Ns, expected",
         [(5, 37.5e9, 80, 1, -36.04), (5, 37.5e9, 80, 20, -21.58), (9, 33.6e9, 100, 5, -27.06)],
     )
-    def test_gn_model_matches_the_numerical_integration(self, Nch, Δf, Ls, Ns, expected):
+    def test_gn_model_matches_the_numerical_integration(
+        self, Nch, wdmGridSpacing, Ls, Ns, expected
+    ):
         # expected: NLI power [dBm] in 12.5 GHz from the numerical integration of the
         # reference formula (P. Poggiolini et al., JLT 32(4), 2014, Eqs. (2), (6) and (8))
         Pnli = GNmodelNyquistWDM(
-            32e9, Nch, Δf, 0.2, 1.3, Ls, Ns, 0, 16, 12.5e9, 193.1e12
+            32e9, Nch, wdmGridSpacing, 0.2, 1.3, Ls, Ns, 0, 16, 12.5e9, 193.1e12
         )
         assert 10 * np.log10(Pnli / 1e-3) == pytest.approx(expected, abs=0.25)
 
@@ -632,10 +638,10 @@ class TestOSNR:
         # A. Carena et al., Opt. Express 22(13), 2014, Figs. 1(a), 6(a) and 8(a): normalized
         # NLI [dB(1/W²)] of QPSK, read from the figures (without SCI for Nch > 1)
         link = (33.6e9, 0.22, 1.3, 100, Ns, 30, 16.7, 32e9, 193.4e12)
-        η = EGNmodelNyquistWDM(32e9, Nch, *link, M=4)
+        eta = EGNmodelNyquistWDM(32e9, Nch, *link, M=4)
         if Nch > 1:
-            η -= EGNmodelNyquistWDM(32e9, 1, *link, M=4)
-        assert 10 * np.log10(η) == pytest.approx(expected, abs=0.4)
+            eta -= EGNmodelNyquistWDM(32e9, 1, *link, M=4)
+        assert 10 * np.log10(eta) == pytest.approx(expected, abs=0.4)
 
     def test_egn_model_with_gaussian_symbols_agrees_with_the_gn_model(self):
         # the closed form uses the maximum of the spectrum, hence it is slightly higher
@@ -645,13 +651,13 @@ class TestOSNR:
 
     def test_egn_model_without_dispersion(self):
         # all the beatings are phase matched: the NLI of a single channel is known
-        γ, Ls, Bch = 1.3, 80, 32e9
-        α = 0.2 * np.log(10) / 10
-        Leff = (1 - np.exp(-α * Ls)) / α
+        gamma, Ls, Bch = 1.3, 80, 32e9
+        alpha = 0.2 * np.log(10) / 10
+        Leff = (1 - np.exp(-alpha * Ls)) / alpha
         # ∬ over the hexagon of f1, f2 and f3 in the band, averaged over the band
-        expected = (16 / 27) * (3 * γ * Leff) ** 2 * 1e-9 * (2 / 3)
+        expected = (16 / 27) * (3 * gamma * Leff) ** 2 * 1e-9 * (2 / 3)
         Pnli = EGNmodelNyquistWDM(
-            Bch, 1, 50e9, 0.2, γ, Ls, 3, 0, 0, Bch, 193.1e12, constType="gaussian"
+            Bch, 1, 50e9, 0.2, gamma, Ls, 3, 0, 0, Bch, 193.1e12, constType="gaussian"
         )
         assert Pnli == pytest.approx(expected, rel=1e-3)
 

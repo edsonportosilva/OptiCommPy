@@ -62,7 +62,7 @@ except ImportError:
     from optic.dsp.core import firFilter
 
 
-def pm(Ei, u, Vπ):
+def pm(Ei, u, Vpi):
     r"""
     Optical Phase Modulator (PM).
 
@@ -72,8 +72,8 @@ def pm(Ei, u, Vπ):
         Optical field at the input of the PM.
     u : np.array
         Electrical driving signal.
-    Vπ : scalar
-        PM's Vπ voltage.
+    Vpi : scalar
+        PM's Vpi voltage.
     Returns
     -------
     Ao : np.array
@@ -100,7 +100,7 @@ def pm(Ei, u, Vπ):
     """
     Ei, u = checkModulatorInputs(Ei, u)
 
-    return calcPM(Ei, Vπ, u)
+    return calcPM(Ei, Vpi, u)
 
 
 def mzm(Ei, u, param=None):
@@ -266,7 +266,7 @@ def iqm(Ei, u, param=None):
     return Eo
 
 
-def pbs(E, θ=0):
+def pbs(E, theta=0):
     r"""
     Polarization beam splitter (PBS).
 
@@ -274,7 +274,7 @@ def pbs(E, θ=0):
     ----------
     E : (N,2) np.array
         Input pol. multiplexed optical field.
-    θ : scalar, optional
+    theta : scalar, optional
         Rotation angle of input field in radians. The default is 0.
 
     Returns
@@ -315,7 +315,7 @@ def pbs(E, θ=0):
         E = np.repeat(E, 2).reshape(-1, 2)
         E[:, 1] = 0
 
-    rot = np.array([[np.cos(θ), -np.sin(θ)], [np.sin(θ), np.cos(θ)]]) + 1j * 0
+    rot = np.array([[np.cos(theta), -np.sin(theta)], [np.sin(theta), np.cos(theta)]]) + 1j * 0
 
     E = E @ rot
 
@@ -373,7 +373,7 @@ def photodiode(E, param=None):
         - param.R : photodiode responsivity [A/W][default: 1 A/W]
         - param.Tc : temperature [°C][default: 25°C]
         - param.Id : dark current [A][default: 5e-9 A]
-        - param.RL : impedance load [Ω] [default: 50Ω]
+        - param.RL : impedance load [Ohm] [default: 50 Ohm]
         - param.B : photodiode bandwidth [Hz][default: 30e9 Hz]
         - param.IpdSat : saturation value of the photocurrent [A][default: 5e-3 A]
         - param.N : number of the frequency resp. filter taps. [default: 255]
@@ -486,15 +486,15 @@ def photodiode(E, param=None):
 
         if shotNoise:
             # shot noise
-            σ2_s = 2 * q * (ipd + Id) * B  # shot noise variance
-            Is = np.sqrt(Fs * (σ2_s / (2 * B))) * np.random.normal(0, 1, ipd.shape)
+            sigma2Shot = 2 * q * (ipd + Id) * B  # shot noise variance
+            Is = np.sqrt(Fs * (sigma2Shot / (2 * B))) * np.random.normal(0, 1, ipd.shape)
             # add shot noise to photocurrent
             ipd += Is
         if thermalNoise:
             # thermal noise
             T = Tc + 273.15  # temperature in Kelvin
-            σ2_T = 4 * kB * T * B / RL  # thermal noise variance
-            It = np.sqrt(Fs * (σ2_T / (2 * B))) * np.random.normal(0, 1, ipd.shape)
+            sigma2Thermal = 4 * kB * T * B / RL  # thermal noise variance
+            It = np.sqrt(Fs * (sigma2Thermal / (2 * B))) * np.random.normal(0, 1, ipd.shape)
             # add thermal noise to photocurrent
             ipd += It
         if bandwidthLimitation:
@@ -521,7 +521,7 @@ def balancedPD(E1, E2, param=None):
         - param.R : photodiode responsivity [A/W][default: 1 A/W].
         - param.Tc : temperature [°C][default: 25°C].
         - param.Id : dark current [A][default: 5e-9 A].
-        - param.RL : impedance load [Ω] [default: 50Ω].
+        - param.RL : impedance load [Ohm] [default: 50 Ohm].
         - param.B : photodiode bandwidth [Hz][default: 30e9 Hz].
         - param.Fs : sampling frequency [Hz] [default: 60e9 Hz].
         - param.fType : frequency response type [default: 'rect'].
@@ -838,8 +838,8 @@ def pdmCoherentReceiver(Es, Elo, paramFE, paramPD=None):
     pdl = getattr(paramFE, "pdl", 0)
     polDelay = getattr(paramFE, "polDelay", 0)
 
-    Elox, Eloy = pbs(Elo, θ=np.pi / 4)  # split LO into two orth. polarizations
-    Esx, Esy = pbs(Es, θ=polRotation)  # split signal into two orth. polarizations
+    Elox, Eloy = pbs(Elo, theta=np.pi / 4)  # split LO into two orth. polarizations
+    Esx, Esy = pbs(Es, theta=polRotation)  # split signal into two orth. polarizations
 
     if polDelay != 0:
         Esx = delaySignal(Esx, -polDelay / 2, Fs)  # apply delay to polarization X
@@ -1118,14 +1118,14 @@ def semiconductorLaser(param=None):
     seed = getattr(param, "seed", None)  # Seed for the random number generator
     freqShift = getattr(param, "freqShift", 0)  # Frequency shift in Hz
 
-    # State-space model of the laser, with the state [Ω, ϕ, ρ, N]
+    # State-space model of the laser, with the state [Omega, phi, rho, N]
     F, S = laserStateSpace(lw, alpha, fR, K, fCross, gammaI)
     if F is None:
         return None
     A, Q = discretizeStateSpace(F, S, 1 / Fs)
 
-    # Steady-state covariance of the relaxation oscillations [ρ, N], which is the solution
-    # of F*C + C*F^T + S = 0. It does not exist for Ω and ϕ, which are random walks.
+    # Steady-state covariance of the relaxation oscillations [rho, N], which is the solution
+    # of F*C + C*F^T + S = 0. It does not exist for Omega and phi, which are random walks.
     covSteady = np.zeros((4, 4))
     covSteady[2:, 2:] = solve_continuous_lyapunov(F[2:, 2:], -S[2:, 2:])
     varAmp = covSteady[2, 2]

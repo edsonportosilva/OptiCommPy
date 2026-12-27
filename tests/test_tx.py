@@ -190,7 +190,7 @@ class TestSimpleWDMTx:
         correlation = np.corrcoef(steps)
 
         assert np.all(np.abs(correlation[~np.eye(3, dtype=bool)]) < 0.05)
-        # variance of the increments of the phase, 2π*linewidth*Ts
+        # variance of the increments of the phase, 2*pi*linewidth*Ts
         np.testing.assert_allclose(
             np.var(steps, axis=1), 2 * np.pi * 1e6 / (8 * 32e9), rtol=0.1
         )

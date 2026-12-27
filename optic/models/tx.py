@@ -208,7 +208,7 @@ def simpleWDMTx(param):
         # phase noise of the laser: the generator is seeded only in the first channel, and
         # continues the random sequence in the next ones, whose lasers are independent
         seedLaser = param.seed if indCh == 0 else None
-        ϕ_pn = phaseNoise(param.laserLinewidth, nSamples, 1 / Fs, seed=seedLaser)
+        phiPN = phaseNoise(param.laserLinewidth, nSamples, 1 / Fs, seed=seedLaser)
 
         PchMode = Pch[indCh] / param.nPolModes  # optical signal power per mode
 
@@ -235,7 +235,7 @@ def simpleWDMTx(param):
         sigTxCh = iqm(1, sigTx)
 
         # include the carrier, set the optical power and add the channel to the WDM signal
-        addWDMChannel(sigTxWDM, sigTxCh, ϕ_pn, freqGrid[indCh], Fs, PchMode)
+        addWDMChannel(sigTxWDM, sigTxCh, phiPN, freqGrid[indCh], Fs, PchMode)
 
         Pmode = Pch[indCh]
         Psig += Pmode

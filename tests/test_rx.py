@@ -33,8 +33,8 @@ def _transmit(M=16, constType="qam", SNR=20, **kwargs):
 
     # noise with the given SNR within the bandwidth of the matched filter
     Ppol = 1e-3 * 10 ** (paramTx.powerPerChannel / 10) / 2
-    σ2 = Ppol * paramTx.SpS * 10 ** (-SNR / 10)
-    sigRx = sigRx + gaussianComplexNoise(sigRx.shape, σ2, 5)
+    sigma2 = Ppol * paramTx.SpS * 10 ** (-SNR / 10)
+    sigRx = sigRx + gaussianComplexNoise(sigRx.shape, sigma2, 5)
 
     return sigRx, symbTx, paramTx, paramCh
 

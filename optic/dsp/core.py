@@ -335,17 +335,17 @@ def rcFilterTaps(t, alpha, Ts):
     [1] Proakis, J. G., & Salehi, M. (2008). Digital Communications (5th Edition). McGraw-Hill Education.
     """
     coeffs = np.zeros(len(t), dtype=np.float64)
-    π = np.pi
+    pi = np.pi
 
     for i, t_i in enumerate(t):
         t_abs = abs(t_i)
         if t_abs == Ts / (2 * alpha):
-            coeffs[i] = π / (4 * Ts) * np.sinc(1 / (2 * alpha))
+            coeffs[i] = pi / (4 * Ts) * np.sinc(1 / (2 * alpha))
         else:
             coeffs[i] = (
                 (1 / Ts)
                 * np.sinc(t_i / Ts)
-                * np.cos(π * alpha * t_i / Ts)
+                * np.cos(pi * alpha * t_i / Ts)
                 / (1 - 4 * alpha**2 * t_i**2 / Ts**2)
             )
 
@@ -529,9 +529,9 @@ def quantizer(x, nBits=16, maxV=1, minV=-1):
     noise with power :math:`\Delta^2/12`. Inputs outside the range are mapped to the
     closest end level.
     """
-    Δ = (maxV - minV) / (2**nBits - 1)
+    delta = (maxV - minV) / (2**nBits - 1)
 
-    d = np.arange(minV, maxV + Δ, Δ)
+    d = np.arange(minV, maxV + delta, delta)
     lastLevel = len(d) - 1
 
     y = np.zeros(x.shape, dtype=np.float64)
@@ -542,7 +542,7 @@ def quantizer(x, nBits=16, maxV=1, minV=-1):
 
             # the closest level is at most one position away from the rounded
             # (and clipped) level index, so only these candidates are checked
-            k = int(np.round(min(max((xk - minV) / Δ, 0), lastLevel)))
+            k = int(np.round(min(max((xk - minV) / delta, 0), lastLevel)))
 
             closest = max(k - 1, 0)
             for level in range(closest + 1, min(k + 1, lastLevel) + 1):
@@ -637,11 +637,11 @@ def lowPassFIR(fc, fs, N, typeF="rect", order=4):
     elif typeF == "bessel":
         # analog Bessel prototype with 3 dB cutoff at fc
         b, a = signal.bessel(order, 2 * np.pi * fc, btype="low", analog=True, norm="mag")
-        τg = a[-2] / a[-1]  # group delay at DC
+        groupDelay = a[-2] / a[-1]  # group delay at DC
         # frequency sampling: group delay compensated and response centered at n = d
         f = np.fft.fftfreq(N, d=1 / fs)
         _, H = signal.freqs(b, a, worN=2 * np.pi * f)
-        H = H * np.exp(1j * 2 * np.pi * f * (τg - d / fs))
+        H = H * np.exp(1j * 2 * np.pi * f * (groupDelay - d / fs))
         if N % 2 == 0:
             # the Nyquist bin has no conjugate partner and must be real for a real
             # filter: keep its magnitude (the closest real value, up to the sign)
@@ -1273,7 +1273,7 @@ def anorm(x):
 
 
 @njit(cache=True)
-def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
+def gaussianComplexNoise(shapeOut, sigma2=1.0, seed=None):
     r"""
     Generate complex circular Gaussian noise.
 
@@ -1281,7 +1281,7 @@ def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
     ----------
     shapeOut : tuple of int
         Shape of np.array to be generated.
-    σ2 : float, optional
+    sigma2 : float, optional
         Variance of the noise (default is 1).
     seed : int, optional
         Seed for the random number generator.
@@ -1309,13 +1309,13 @@ def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
     if seed is not None:
         np.random.seed(seed)
 
-    return np.random.normal(0, np.sqrt(σ2 / 2), shapeOut) + 1j * np.random.normal(
-        0, np.sqrt(σ2 / 2), shapeOut
+    return np.random.normal(0, np.sqrt(sigma2 / 2), shapeOut) + 1j * np.random.normal(
+        0, np.sqrt(sigma2 / 2), shapeOut
     )
 
 
 @njit(cache=True)
-def gaussianNoise(shapeOut, σ2=1.0, seed=None):
+def gaussianNoise(shapeOut, sigma2=1.0, seed=None):
     r"""
     Generate Gaussian noise.
 
@@ -1323,7 +1323,7 @@ def gaussianNoise(shapeOut, σ2=1.0, seed=None):
     ----------
     shapeOut : tuple of int
         Shape of np.array to be generated.
-    σ2 : float, optional
+    sigma2 : float, optional
         Variance of the noise (default is 1).
     seed : int, optional
         Seed for the random number generator.
@@ -1344,7 +1344,7 @@ def gaussianNoise(shapeOut, σ2=1.0, seed=None):
     if seed is not None:
         np.random.seed(seed)
 
-    return np.random.normal(0, np.sqrt(σ2), shapeOut)
+    return np.random.normal(0, np.sqrt(sigma2), shapeOut)
 
 
 @njit(cache=True)
@@ -1392,11 +1392,11 @@ def phaseNoise(lw, Nsamples, Ts, seed=None):
     if seed is not None:
         np.random.seed(seed)
 
-    σ2 = 2 * np.pi * lw * Ts
+    sigma2 = 2 * np.pi * lw * Ts
     phi = np.zeros(Nsamples)
 
     for ind in range(Nsamples - 1):
-        phi[ind + 1] = phi[ind] + np.random.normal(0, np.sqrt(σ2))
+        phi[ind + 1] = phi[ind] + np.random.normal(0, np.sqrt(sigma2))
 
     return phi
 
@@ -1952,13 +1952,14 @@ def calcMZM(sigIn, Vpi, u, Vb, ER):
     erLin = 10 ** (ER / 10)
     gamma = 2 * np.sqrt(erLin) / (erLin + 1)
 
-    # The two arms apply opposite phase shifts ±θ, with amplitudes sqrt(1 ± gamma):
-    # [sqrt(1 + gamma) * exp(jθ) + sqrt(1 - gamma) * exp(-jθ)] / 2 = cI * cos(θ) + j * cQ * sin(θ)
+    # The two arms apply opposite phase shifts +-theta, with amplitudes sqrt(1 ± gamma):
+    # [sqrt(1 + gamma) * exp(j*theta) + sqrt(1 - gamma) * exp(-j*theta)] / 2
+    # = cI * cos(theta) + j * cQ * sin(theta)
     cI = (np.sqrt(1 + gamma) + np.sqrt(1 - gamma)) / 2
     cQ = (np.sqrt(1 + gamma) - np.sqrt(1 - gamma)) / 2
-    θ = (u + Vb) / (2 * Vpi) * np.pi
+    theta = (u + Vb) / (2 * Vpi) * np.pi
 
-    return sigIn * (cI * np.cos(θ) + 1j * cQ * np.sin(θ))
+    return sigIn * (cI * np.cos(theta) + 1j * cQ * np.sin(theta))
 
 
 @njit(cache=True)
@@ -1995,9 +1996,9 @@ def calcPM(sigIn, Vpi, u):
     [1] Seimetz, M., High-Order Modulation for Optical Fiber Transmission. Springer Series in Optical Sciences. Springer Berlin Heidelberg, 2009.
 
     """
-    φ = (u / Vpi) * np.pi
+    phi = (u / Vpi) * np.pi
 
-    return sigIn * (np.cos(φ) + 1j * np.sin(φ))  # sigIn * exp(jφ)
+    return sigIn * (np.cos(phi) + 1j * np.sin(phi))  # sigIn * exp(j*phi)
 
 
 @njit(fastmath=True, cache=True)

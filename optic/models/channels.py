@@ -112,14 +112,14 @@ def linearFiberChannel(Ei, param):
 
     # c  = 299792458   # speed of light [m/s](vacuum)
     c_kms = const.c / 1e3
-    λ = c_kms / Fc
-    α = alpha / (10 * np.log10(np.exp(1)))
-    β2 = -(D * λ**2) / (2 * np.pi * c_kms)
+    wavelength = c_kms / Fc
+    alphaLin = alpha / (10 * np.log10(np.exp(1)))
+    beta2 = -(D * wavelength**2) / (2 * np.pi * c_kms)
 
     Nfft = len(Ei)
 
-    ω = 2 * np.pi * Fs * fftfreq(Nfft)
-    ω = ω.reshape(ω.size, 1)
+    omega = 2 * np.pi * Fs * fftfreq(Nfft)
+    omega = omega.reshape(omega.size, 1)
 
     try:
         Nmodes = Ei.shape[1]
@@ -129,8 +129,9 @@ def linearFiberChannel(Ei, param):
         Ei = Ei.reshape(Ei.size, Nmodes)
         input1D = True
 
-    ω = np.tile(ω, (1, Nmodes))
-    Eo = ifft(fft(Ei, axis=0) * np.exp(-α / 2 * L + 1j * (β2 / 2) * (ω**2) * L), axis=0)
+    omega = np.tile(omega, (1, Nmodes))
+    H = np.exp(-alphaLin / 2 * L + 1j * (beta2 / 2) * (omega**2) * L)
+    Eo = ifft(fft(Ei, axis=0) * H, axis=0)
 
     if Nmodes == 1:
         Eo = Eo.reshape(
@@ -251,10 +252,9 @@ def ssfm(Ei, param=None):
 
     # channel parameters
     c_kms = const.c / 1e3  # speed of light (vacuum) in km/s
-    λ = c_kms / Fc
-    α = alpha / (10 * np.log10(np.exp(1)))
-    β2 = -(D * λ**2) / (2 * np.pi * c_kms)
-    γ = gamma
+    wavelength = c_kms / Fc
+    alphaLin = alpha / (10 * np.log10(np.exp(1)))
+    beta2 = -(D * wavelength**2) / (2 * np.pi * c_kms)
 
     # edfa parameters
     paramAmp = parameters()
@@ -265,7 +265,7 @@ def ssfm(Ei, param=None):
 
     # generate frequency axis
     Nfft = len(Ei)
-    ω = 2 * np.pi * Fs * fftfreq(Nfft)
+    omega = 2 * np.pi * Fs * fftfreq(Nfft)
 
     Nspans = int(np.floor(Ltotal / Lspan))
 
@@ -280,7 +280,7 @@ def ssfm(Ei, param=None):
     )
 
     # define linear operator
-    linOperator = np.exp(-(α / 2) * (hz / 2) + 1j * (β2 / 2) * (ω**2) * (hz / 2))
+    linOperator = np.exp(-(alphaLin / 2) * (hz / 2) + 1j * (beta2 / 2) * (omega**2) * (hz / 2))
 
     for spanN in tqdm(range(1, Nspans + 1), disable=not (prgsBar)):
         Ech = fft(Ech)  # single-polarization field
@@ -292,7 +292,7 @@ def ssfm(Ei, param=None):
 
             # Nonlinear step (time domain)
             Ech = ifft(Ech)
-            Ech = Ech * np.exp(1j * γ * (Ech * np.conj(Ech)) * hz)
+            Ech = Ech * np.exp(1j * gamma * (Ech * np.conj(Ech)) * hz)
 
             # Second linear step (frequency domain)
             Ech = fft(Ech)
@@ -305,7 +305,7 @@ def ssfm(Ei, param=None):
                 paramAmp.seed = seeds[spanN - 1]
             Ech = edfa(Ech, paramAmp)
         elif amp == "ideal":
-            Ech = Ech * np.exp(α / 2 * Nsteps * hz)
+            Ech = Ech * np.exp(alphaLin / 2 * Nsteps * hz)
         elif amp is None:
             Ech = Ech * np.exp(0)
 
@@ -402,7 +402,7 @@ def manakovSSF(Ei, param):
     """
     setDefaultParameters(param)
 
-    α = param.alpha / (10 * np.log10(np.exp(1)))  # [1/km]
+    alpha = param.alpha / (10 * np.log10(np.exp(1)))  # [1/km]
 
     # gain required to compensate the losses of the span
     netLoss = param.alpha * param.Lspan + param.extraLoss
@@ -420,7 +420,7 @@ def manakovSSF(Ei, param):
     Ech = propagateManakov(
         Ei,
         param,
-        stepAttenuation=partial(constantAttenuation, α=α),
+        stepAttenuation=partial(constantAttenuation, alpha=alpha),
         endSpan=partial(lumpedAmplification, param=param, amplifier=amplifier),
     )
 
@@ -505,11 +505,11 @@ def awgn(sig, param):
 
     snrLin = 10 ** (snr / 10)
     noiseVar = sigPow(sig) / snrLin
-    σ2 = (Fs / B) * noiseVar
+    sigma2 = (Fs / B) * noiseVar
 
     if complexNoise:
-        noise = gaussianComplexNoise(sig.shape, σ2, seed)
+        noise = gaussianComplexNoise(sig.shape, sigma2, seed)
     else:
-        noise = gaussianNoise(sig.shape, σ2, seed)
+        noise = gaussianNoise(sig.shape, sigma2, seed)
 
     return sig + noise

@@ -59,7 +59,7 @@ from optic.dsp.core import (
     signalPower,
     toColumns,
 )
-from optic.models.egnModel import nliSpectrumEGN
+from optic.models.egnModel import EGNmodelSpectrum
 from optic.utils import dB2lin, dBm2W, lin2dB, llr2bitProb, parameters
 
 
@@ -232,7 +232,7 @@ def fastBERcalc(rx, tx, M, constType, px=None):
 
 
 @njit(parallel=True, cache=True)
-def calcLLR(rxSymb, σ2, constSymb, bitMap, px, maxLog=False):
+def calcLLR(rxSymb, sigma2, constSymb, bitMap, px, maxLog=False):
     r"""
     Calculate the bit log-likelihood ratios (LLRs) assuming a circular AWGN channel model.
 
@@ -240,7 +240,7 @@ def calcLLR(rxSymb, σ2, constSymb, bitMap, px, maxLog=False):
     ----------
     rxSymb : np.array
         Received symbol sequence.
-    σ2 : scalar
+    sigma2 : scalar
         Noise variance.
     constSymb : (M, 1) np.array
         Constellation symbols.
@@ -306,7 +306,7 @@ def calcLLR(rxSymb, σ2, constSymb, bitMap, px, maxLog=False):
 
             for m in range(M):
                 # metric = -|y - s|^2 / sigma^2 + ln(P(x))
-                metric = -squaredDistance(rxSymb[i], constSymb[m]) / σ2 + logPx[m]
+                metric = -squaredDistance(rxSymb[i], constSymb[m]) / sigma2 + logPx[m]
 
                 for indBit in range(b):
                     if bitMap[m, indBit] == 0:
@@ -324,7 +324,7 @@ def calcLLR(rxSymb, σ2, constSymb, bitMap, px, maxLog=False):
 
             for m in range(M):
                 # Calculate the probability of the symbol
-                prob = np.exp(-squaredDistance(rxSymb[i], constSymb[m]) / σ2) * px[m]
+                prob = np.exp(-squaredDistance(rxSymb[i], constSymb[m]) / sigma2) * px[m]
 
                 for indBit in range(b):
                     if bitMap[m, indBit] == 0:
@@ -616,7 +616,7 @@ def monteCarloMI(rx, tx, M, constType, px=None):
 
 
 @njit(cache=True)
-def calcMI(rx, tx, σ2, constSymb, pX):
+def calcMI(rx, tx, sigma2, constSymb, pX):
     r"""
     Mutual information (MI) calculation for AWGN channels.
 
@@ -626,7 +626,7 @@ def calcMI(rx, tx, σ2, constSymb, pX):
         Received symbol sequence.
     tx : np.array
         Transmitted symbol sequence.
-    σ2 : scalar
+    sigma2 : scalar
         Noise variance.
     constSymb : (M,) np.array
         Constellation symbols.
@@ -670,7 +670,7 @@ def calcMI(rx, tx, σ2, constSymb, pX):
 
     # Dimensionality Toggle: Adjust variance scale based on data type
     isReal = not (np.iscomplexobj(rx) or np.iscomplexobj(constSymb))
-    varScale = 2.0 * σ2 if isReal else σ2
+    varScale = 2.0 * sigma2 if isReal else sigma2
 
     for k in range(N):
         # Index of the actually transmitted symbol
@@ -1008,13 +1008,13 @@ def grayHammingProfile(M):
 
 
 @njit(cache=True)
-def pskPhaseTail(ψ, EsN0, nodes, weights):
+def pskPhaseTail(psi, EsN0, nodes, weights):
     r"""
     Calculate the probability that the M-PSK phase error falls in :math:`(\psi, \pi)`.
 
     Parameters
     ----------
-    ψ : float
+    psi : float
         Phase threshold in :math:`[0, \pi]`.
     EsN0 : float
         Signal-to-noise ratio per symbol (linear).
@@ -1030,15 +1030,15 @@ def pskPhaseTail(ψ, EsN0, nodes, weights):
     ----------
     [1] Pawula, R. F., Rice, S. O., & Roberts, J. H. Distribution of the phase angle between two vectors perturbed by Gaussian noise. IEEE Transactions on Communications, 30(8), 1828-1841, 1982.
     """
-    b = np.pi - ψ
+    b = np.pi - psi
     if b <= 0:
         return 0.0
 
-    a = EsN0 * math.sin(ψ) ** 2
+    a = EsN0 * math.sin(psi) ** 2
     acc = 0.0
     for n in range(nodes.size):
-        θ = 0.5 * b * (nodes[n] + 1)
-        acc += weights[n] * math.exp(-a / math.sin(θ) ** 2)
+        theta = 0.5 * b * (nodes[n] + 1)
+        acc += weights[n] * math.exp(-a / math.sin(theta) ** 2)
 
     return 0.5 * b * acc / (2 * np.pi)
 
@@ -1070,13 +1070,13 @@ def grayPSKErrProb(M, EsN0, dH, nodes, weights):
     -----
     This function implements Eqs. (2b) and (2c) of :func:`theoryBER`.
     """
-    Δ = np.pi / M
+    delta = np.pi / M
     half = max(M // 2, 1)
 
-    # F((2j+1)π/M) at the decision boundaries, j = 0, ..., M/2 - 1
+    # F((2j+1)*pi/M) at the decision boundaries, j = 0, ..., M/2 - 1
     tail = np.zeros(half)
     for j in range(half):
-        tail[j] = pskPhaseTail((2 * j + 1) * Δ, EsN0, nodes, weights)
+        tail[j] = pskPhaseTail((2 * j + 1) * delta, EsN0, nodes, weights)
 
     Ps = 2 * tail[0]
 
@@ -1093,7 +1093,7 @@ def grayPSKErrProb(M, EsN0, dH, nodes, weights):
 
 
 @njit(cache=True)
-def _gaussianPDF(dist2, σ, nDims):
+def _gaussianPDF(dist2, sigma, nDims):
     r"""
     Probability density of circular Gaussian noise.
 
@@ -1101,7 +1101,7 @@ def _gaussianPDF(dist2, σ, nDims):
     ----------
     dist2 : float
         Squared distance to the mean, :math:`|y - x|^2`.
-    σ : float
+    sigma : float
         Standard deviation of the noise per real dimension.
     nDims : int
         Number of real dimensions (1 for real and 2 for complex signals).
@@ -1112,11 +1112,11 @@ def _gaussianPDF(dist2, σ, nDims):
         :math:`(2\pi\sigma^2)^{-n/2}\exp\left[-|y - x|^2/(2\sigma^2)\right]`, where :math:`n`
         is the number of dimensions.
     """
-    return np.exp(-dist2 / (2 * σ**2)) / (2 * np.pi * σ**2) ** (nDims / 2)
+    return np.exp(-dist2 / (2 * sigma**2)) / (2 * np.pi * sigma**2) ** (nDims / 2)
 
 
 @njit(cache=True, fastmath=True)
-def condEntropy(yI, yQ, const, pX, ind, σ):
+def condEntropy(yI, yQ, const, pX, ind, sigma):
     r"""
     Calculate the integrand of the conditional entropy :math:`H(X|Y)` for the DCMC AWGN channel.
 
@@ -1130,7 +1130,7 @@ def condEntropy(yI, yQ, const, pX, ind, σ):
         Probability of each transmitted symbol.
     ind : int
         Index of the transmitted symbol.
-    σ : float
+    sigma : float
         Standard deviation of the Gaussian noise.
 
     Returns
@@ -1161,11 +1161,11 @@ def condEntropy(yI, yQ, const, pX, ind, σ):
     pY = 0.0  # p(Y)
     for ii in range(len(const)):
         dist2 = (yI - const[ii].real) ** 2 + (yQ - const[ii].imag) ** 2
-        pY += _gaussianPDF(dist2, σ, 2) * pX[ii]
+        pY += _gaussianPDF(dist2, sigma, 2) * pX[ii]
 
     # p(Y|X) of the transmitted symbol
     dist2 = (yI - const[ind].real) ** 2 + (yQ - const[ind].imag) ** 2
-    pYgX = _gaussianPDF(dist2, σ, 2)
+    pYgX = _gaussianPDF(dist2, sigma, 2)
 
     # -p(Y,X)*log2(p(Y|X)p(X)/p(Y)), where 1e-50 prevents log2(0)
     return (
@@ -1252,7 +1252,7 @@ def theoryMI(M, constType, SNR, pX=None, symmetry=True, lim=np.inf, tol=1e-3):
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
     constSymb, pX, _ = unitPowerConst(M, constType, pX)
-    σ = _noiseStd(SNR, constType)
+    sigma = _noiseStd(SNR, constType)
 
     # groups of symbols for which the integral is calculated only once
     if symmetry:
@@ -1269,7 +1269,7 @@ def theoryMI(M, constType, SNR, pX=None, symmetry=True, lim=np.inf, tol=1e-3):
             lim,
             -lim,
             lim,
-            args=(constSymb, pX, group[0], σ),
+            args=(constSymb, pX, group[0], sigma),
             epsabs=tol,
         )[0]
         MI -= len(group) * integral
@@ -1330,7 +1330,7 @@ def theoryGMI(M, constType, SNR, bitMap=None, pX=None, lim=None, tol=1e-3):
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
     constSymb, pX, _ = unitPowerConst(M, constType, pX)
-    σ = _noiseStd(SNR, constType)
+    sigma = _noiseStd(SNR, constType)
     is1D = constType in ["pam", "ook"]
 
     # if bitMap is not provided, consider Gray mapping
@@ -1338,7 +1338,7 @@ def theoryGMI(M, constType, SNR, bitMap=None, pX=None, lim=None, tol=1e-3):
         bitMap = grayBitMap(M)
 
     if lim is None:
-        lim = np.max(np.abs(constSymb)) + 6 * σ
+        lim = np.max(np.abs(constSymb)) + 6 * sigma
 
     GMI = 0.0
 
@@ -1353,10 +1353,10 @@ def theoryGMI(M, constType, SNR, bitMap=None, pX=None, lim=None, tol=1e-3):
 
         # Conditional entropy H(B_i | Y) via numerical integration
         if is1D:
-            args = (constSymb.real, bitMap, pX, i, σ)
+            args = (constSymb.real, bitMap, pX, i, sigma)
             HbgY = quad(condEntropyBit1D, -lim, lim, args=args, epsabs=tol)[0]
         else:
-            args = (constSymb, bitMap, pX, i, σ)
+            args = (constSymb, bitMap, pX, i, sigma)
             HbgY = dblquad(
                 condEntropyBit2D, -lim, lim, -lim, lim, args=args, epsabs=tol
             )[0]
@@ -1368,7 +1368,7 @@ def theoryGMI(M, constType, SNR, bitMap=None, pX=None, lim=None, tol=1e-3):
 
 
 @njit(cache=True)
-def _condEntropyBit(yI, yQ, const, bitMap, pX, i, σ, nDims):
+def _condEntropyBit(yI, yQ, const, bitMap, pX, i, sigma, nDims):
     """
     Calculate the integrand of the conditional bit entropy for real or complex signals.
 
@@ -1376,7 +1376,7 @@ def _condEntropyBit(yI, yQ, const, bitMap, pX, i, σ, nDims):
     ----------
     yI, yQ : float
         Real and imaginary parts of the received signal Y.
-    const, bitMap, pX, i, σ
+    const, bitMap, pX, i, sigma
         See :func:`condEntropyBit2D`.
     nDims : int
         Number of real dimensions of the noise (1 for real and 2 for complex signals).
@@ -1393,7 +1393,7 @@ def _condEntropyBit(yI, yQ, const, bitMap, pX, i, σ, nDims):
         dist2 = (yI - const[ii].real) ** 2 + (yQ - const[ii].imag) ** 2
         bit = int(bitMap[ii, i])
         pB[bit] += pX[ii]
-        pYB[bit] += _gaussianPDF(dist2, σ, nDims) * pX[ii]
+        pYB[bit] += _gaussianPDF(dist2, sigma, nDims) * pX[ii]
 
     log2pY = np.log2(max(pYB[0] + pYB[1], 1e-50))  # 1e-50 prevents log2(0)
 
@@ -1409,7 +1409,7 @@ def _condEntropyBit(yI, yQ, const, bitMap, pX, i, σ, nDims):
 
 
 @njit(cache=True)
-def condEntropyBit2D(yI, yQ, const, bitMap, pX, i, σ):
+def condEntropyBit2D(yI, yQ, const, bitMap, pX, i, sigma):
     r"""
     Calculate the integrand of the conditional bit entropy :math:`H(B_i|Y)` for the DCMC AWGN channel (2D case).
 
@@ -1425,7 +1425,7 @@ def condEntropyBit2D(yI, yQ, const, bitMap, pX, i, σ):
         Probability of each transmitted symbol.
     i : int
         Index of the bit channel being evaluated.
-    σ : float
+    sigma : float
         Standard deviation of the Gaussian noise.
 
     Returns
@@ -1456,11 +1456,11 @@ def condEntropyBit2D(yI, yQ, const, bitMap, pX, i, σ):
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
-    return _condEntropyBit(yI, yQ, const, bitMap, pX, i, σ, 2)
+    return _condEntropyBit(yI, yQ, const, bitMap, pX, i, sigma, 2)
 
 
 @njit(cache=True)
-def condEntropyBit1D(y, const, bitMap, pX, i, σ):
+def condEntropyBit1D(y, const, bitMap, pX, i, sigma):
     r"""
     Calculate the integrand of the conditional bit entropy :math:`H(B_i|Y)` for the DCMC AWGN channel (1D case).
 
@@ -1476,7 +1476,7 @@ def condEntropyBit1D(y, const, bitMap, pX, i, σ):
         Probability of each transmitted symbol.
     i : int
         Index of the bit channel being evaluated.
-    σ : float
+    sigma : float
         Standard deviation of the Gaussian noise.
 
     Returns
@@ -1507,10 +1507,10 @@ def condEntropyBit1D(y, const, bitMap, pX, i, σ):
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
-    return _condEntropyBit(y, 0.0, const, bitMap, pX, i, σ, 1)
+    return _condEntropyBit(y, 0.0, const, bitMap, pX, i, sigma, 1)
 
 
-def GNmodelNyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc):
+def GNmodelNyquistWDM(Bch, Nch, wdmGridSpacing, alpha, gamma, Ls, Ns, Ptx, D, Bref, Fc):
     r"""
     Calculate the nonlinear interference power of a Nyquist WDM link with the GN model.
 
@@ -1520,11 +1520,11 @@ def GNmodelNyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc):
         Bandwidth of each channel [Hz] (equal to the symbol rate for Nyquist pulses).
     Nch : int
         Number of WDM channels.
-    Δf : scalar
+    wdmGridSpacing : scalar
         Channel spacing [Hz].
-    α : scalar
+    alpha : scalar
         Fiber attenuation coefficient [dB/km].
-    γ : scalar
+    gamma : scalar
         Fiber nonlinear coefficient [1/W/km].
     Ls : scalar
         Span length [km].
@@ -1603,41 +1603,58 @@ def GNmodelNyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc):
 
     [2] P. Poggiolini, “The GN Model of Non-Linear Propagation in Uncompensated Coherent Optical Systems”, Journal of Lightwave Technology, vol. 30, nº 24, p. 3857–3879, dez. 2012, doi: 10.1109/JLT.2012.2217729.
     """
-    # The lengths are in km and the frequencies in Hz. With λ in km and c in km/s, the
-    # value of D in ps/nm/km is the same in s/km², so that β2 is given in s²/km.
+    # The lengths are in km and the frequencies in Hz. With the wavelength in km and c in
+    # km/s, the value of D in ps/nm/km is the same in s/km², so that beta2 is given in s²/km.
     c_kms = const.c / 1e3  # speed of light (vacuum) in km/s
-    λ = c_kms / Fc  # wavelength in km
-    β2 = -(D * λ**2) / (2 * np.pi * c_kms)
-    α = α / (10 * np.log10(np.e))  # power attenuation coefficient in 1/km
-    # ([1] uses the field attenuation coefficient, i.e. α/2)
+    wavelength = c_kms / Fc  # in km
+    beta2 = -(D * wavelength**2) / (2 * np.pi * c_kms)
+    alpha = alpha / (10 * np.log10(np.e))  # power attenuation coefficient in 1/km
+    # ([1] uses the field attenuation coefficient, i.e. alpha/2)
 
-    Leff = (1 - np.exp(-α * Ls)) / α  # effective length of the span
-    LeffAsymp = 1 / α  # asymptotic effective length (infinitely long span)
+    Leff = (1 - np.exp(-alpha * Ls)) / alpha  # effective length of the span
+    LeffAsymp = 1 / alpha  # asymptotic effective length (infinitely long span)
 
     # factor in common between Eqs. (1) and (3)
     asinhTerm = np.arcsinh(
-        (np.pi**2 / 2) * np.abs(β2) * LeffAsymp * Bch**2 * Nch ** (2 * Bch / Δf)
+        (np.pi**2 / 2)
+        * np.abs(beta2)
+        * LeffAsymp
+        * Bch**2
+        * Nch ** (2 * Bch / wdmGridSpacing)
     )
 
     # power spectral density of the NLI generated in one span, Eq. (1)
     psdTx = dBm2W(Ptx) / Bch  # power spectral density of the channels [W/Hz]
     psdNLI = (
         (8 / 27)
-        * γ**2
+        * gamma**2
         * Leff**2
         * psdTx**3
         * asinhTerm
-        / (np.pi * np.abs(β2) * LeffAsymp)
+        / (np.pi * np.abs(beta2) * LeffAsymp)
     )
 
     # coherent accumulation of the NLI along the link, Eq. (3)
-    ϵ = (3 / 10) * np.log(1 + (6 / Ls) * LeffAsymp / asinhTerm)
+    epsilon = (3 / 10) * np.log(1 + (6 / Ls) * LeffAsymp / asinhTerm)
 
-    return Ns ** (1 + ϵ) * psdNLI * Bref
+    return Ns ** (1 + epsilon) * psdNLI * Bref
 
 
 def EGNmodelNyquistWDM(
-    Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc, M=None, constType="qam", px=None
+    Bch,
+    Nch,
+    wdmGridSpacing,
+    alpha,
+    gamma,
+    Ls,
+    Ns,
+    Ptx,
+    D,
+    Bref,
+    Fc,
+    M=None,
+    constType="qam",
+    px=None,
 ):
     r"""
     Calculate the nonlinear interference power of a Nyquist WDM link with the EGN model.
@@ -1648,11 +1665,11 @@ def EGNmodelNyquistWDM(
         Bandwidth of each channel [Hz] (equal to the symbol rate for Nyquist pulses).
     Nch : int
         Number of WDM channels.
-    Δf : scalar
+    wdmGridSpacing : scalar
         Channel spacing [Hz], not lower than Bch.
-    α : scalar
+    alpha : scalar
         Fiber attenuation coefficient [dB/km].
-    γ : scalar
+    gamma : scalar
         Fiber nonlinear coefficient [1/W/km].
     Ls : scalar
         Span length [km].
@@ -1693,7 +1710,7 @@ def EGNmodelNyquistWDM(
 
     where :math:`\Phi` and :math:`\Psi` are given by :func:`optic.comm.modulation.excessMoments`, and
     the functions :math:`\kappa(f)`, which include the self-, cross- and multi-channel interference,
-    are integrated numerically by :func:`optic.models.egnModel.nliSpectrumEGN`.
+    are integrated numerically by :func:`optic.models.egnModel.EGNmodelSpectrum`.
 
     Differently from :func:`GNmodelNyquistWDM`, which uses closed-form expressions and the power spectral
     density at the center of the channel, the NLI is averaged over the bandwidth of the channel, as it is
@@ -1721,43 +1738,44 @@ def EGNmodelNyquistWDM(
     ----------
     [1] A. Carena, G. Bosco, V. Curri, Y. Jiang, P. Poggiolini, e F. Forghieri, “EGN model of non-linear fiber propagation”, Optics Express, vol. 22, nº 13, p. 16335–16362, jun. 2014, doi: 10.1364/OE.22.016335.
     """
-    if Δf < Bch:
+    if wdmGridSpacing < Bch:
         raise ValueError("The channel spacing should not be lower than the channel bandwidth.")
 
     if constType.lower() == "gaussian":
-        Φ, Ψ = 0, 0
+        excessM4, excessM6 = 0, 0
     elif M is None:
         raise ValueError("The EGN model requires the order M of the modulation format.")
     else:
-        Φ, Ψ = excessMoments(grayMapping(M, constType), px)
+        excessM4, excessM6 = excessMoments(grayMapping(M, constType), px)
 
-    # with λ in km and c in km/s, β2 is given in s²/km
+    # with the wavelength in km and c in km/s, beta2 is given in s²/km
     c_kms = const.c / 1e3  # speed of light (vacuum) in km/s
-    λ = c_kms / Fc  # wavelength in km
-    β2 = -(D * λ**2) / (2 * np.pi * c_kms)
-    α = α / (10 * np.log10(np.e))  # power attenuation coefficient in 1/km
+    wavelength = c_kms / Fc  # in km
+    beta2 = -(D * wavelength**2) / (2 * np.pi * c_kms)
+    alpha = alpha / (10 * np.log10(np.e))  # power attenuation coefficient in 1/km
 
     # average over the bandwidth of the channel, with Gauss-Legendre quadrature
     nodes, weights = np.polynomial.legendre.leggauss(12)
 
     # power spectral density of the NLI for a launch power of 1 W
     psdNLI = np.zeros(np.shape(Ns))
-    for ind, nSpans in np.ndenumerate(Ns):
-        kGN, kΦ, kΨ = nliSpectrumEGN(
-            nodes * Bch / 2, Bch, Nch, Δf, α, β2, γ, Ls, int(nSpans)
+    for indSpan, nSpans in np.ndenumerate(Ns):
+        coeffGN, coeffM4, coeffM6 = EGNmodelSpectrum(
+            nodes * Bch / 2, Bch, Nch, wdmGridSpacing, alpha, beta2, gamma, Ls, int(nSpans)
         )
-        psdNLI[ind] = np.sum(weights * (kGN + Φ * kΦ + Ψ * kΨ)) / 2
+        coeffEGN = coeffGN + excessM4 * coeffM4 + excessM6 * coeffM6
+        psdNLI[indSpan] = np.sum(weights * coeffEGN) / 2
 
     return psdNLI[()] * dBm2W(Ptx) ** 3 * Bref
 
 
-def aseNyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
+def aseNyquistWDM(alpha, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
     r"""
     Calculate the accumulated ASE noise power in a multi-span EDFA link.
 
     Parameters
     ----------
-    α : scalar
+    alpha : scalar
         Fiber attenuation coefficient [dB/km].
     Ls : scalar
         Span length [km].
@@ -1798,7 +1816,7 @@ def aseNyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
     ----------
     [1] R.-J. Essiambre, G. Kramer, P. J. Winzer, G. J. Foschini, e B. Goebel, “Capacity Limits of Optical Fiber Networks”, Journal of Lightwave Technology, vol. 28, nº 4, p. 662–701, fev. 2010, doi: 10.1109/JLT.2009.2039464.
     """
-    G = dB2lin(α * Ls + lossIn + lossOut)  # gain of the amplifiers (linear)
+    G = dB2lin(alpha * Ls + lossIn + lossOut)  # gain of the amplifiers (linear)
     nsp = (G * dB2lin(NF) - 1) / (2 * (G - 1))  # spontaneous emission factor
 
     # ASE power spectral density of one amplifier, per polarization, [1], Eq. (54)
@@ -1810,7 +1828,7 @@ def aseNyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
 def GNmodelOSNR(
     Bch,
     Nch,
-    Δf,
+    wdmGridSpacing,
     Ptx,
     paramCh=None,
     Bref=12.5e9,
@@ -1831,7 +1849,7 @@ def GNmodelOSNR(
         Bandwidth of each channel [Hz] (equal to the symbol rate for Nyquist pulses).
     Nch : int
         Number of WDM channels.
-    Δf : scalar
+    wdmGridSpacing : scalar
         Channel spacing [Hz].
     Ptx : scalar or np.array
         Launch powers per channel [dBm].
@@ -1901,9 +1919,9 @@ def GNmodelOSNR(
 
     >>> paramCh = parameters()
     >>> paramCh.Ltotal, paramCh.Lspan = 800, 80
-    >>> OSNR_GN, _, _ = GNmodelOSNR(32e9, 11, 37.5e9, 0, paramCh)
-    >>> OSNR_EGN, _, _ = GNmodelOSNR(32e9, 11, 37.5e9, 0, paramCh, model="EGN", M=16)
-    >>> np.round(10 * np.log10(np.array([OSNR_GN, OSNR_EGN]) * 12.5e9 / 32e9), 1)
+    >>> OSNRgn, _, _ = GNmodelOSNR(32e9, 11, 37.5e9, 0, paramCh)
+    >>> OSNRegn, _, _ = GNmodelOSNR(32e9, 11, 37.5e9, 0, paramCh, model="EGN", M=16)
+    >>> np.round(10 * np.log10(np.array([OSNRgn, OSNRegn]) * 12.5e9 / 32e9), 1)
     array([18.2, 19.4])
 
     References
@@ -1918,9 +1936,9 @@ def GNmodelOSNR(
     # check input parameters
     Ltotal = getattr(paramCh, "Ltotal", 800)
     Ls = getattr(paramCh, "Lspan", 50)
-    α = getattr(paramCh, "alpha", 0.2)
+    alpha = getattr(paramCh, "alpha", 0.2)
     D = getattr(paramCh, "D", 16)
-    γ = getattr(paramCh, "gamma", 1.3)
+    gamma = getattr(paramCh, "gamma", 1.3)
     Fc = getattr(paramCh, "Fc", 193.1e12)
     NF = getattr(paramCh, "NF", 4.5)
 
@@ -1930,17 +1948,16 @@ def GNmodelOSNR(
     # powers at the input of the fiber: signal, noise at the input of the link and NLI
     Psig = dBm2W(Ptx)
     PnoiseIn = Psig / dB2lin(OSNRstart)
+    link = (Bch, Nch, wdmGridSpacing, alpha, gamma, Ls, Ns, Ptx, D, Bref, Fc)
     if model.upper() == "GN":
-        Pnli = GNmodelNyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc)
+        Pnli = GNmodelNyquistWDM(*link)
     elif model.upper() == "EGN":
-        Pnli = EGNmodelNyquistWDM(
-            Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc, M, constType, px
-        )
+        Pnli = EGNmodelNyquistWDM(*link, M, constType, px)
     else:
         raise ValueError("The model should be 'GN' or 'EGN'.")
 
     # power at the output of the EDFA (it does not depend on the launch power)
-    Pase = aseNyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn, lossOut) * np.ones_like(Ptx)
+    Pase = aseNyquistWDM(alpha, Ls, Ns, NF, Bref, Fc, lossIn, lossOut) * np.ones_like(Ptx)
 
     # OSNR at the output of the last EDFA, Eq. (1): the launch power is measured after
     # the output loss, hence the powers at the output of the EDFA are Aout times higher
@@ -1953,7 +1970,7 @@ def GNmodelOSNR(
 def calcLinOSNR(
     Ns,
     Pin,
-    α,
+    alpha,
     Ls,
     OSNRin,
     NF=4.5,
@@ -1971,7 +1988,7 @@ def calcLinOSNR(
         Number of spans of fiber + EDFA.
     Pin : scalar
         Fiber launch power [dBm].
-    α : scalar
+    alpha : scalar
         Fiber attenuation coefficient in dB/km.
     Ls : scalar
         Length of fiber spans in km.
@@ -2044,7 +2061,7 @@ def calcLinOSNR(
 
     # ASE noise accumulated after each span, referred to the input of the fiber
     spans = np.arange(1, Ns + 1)
-    Pase = aseNyquistWDM(α, Ls, spans, NF, Bref, Fc, lossIn, lossOut) / dB2lin(lossOut)
+    Pase = aseNyquistWDM(alpha, Ls, spans, NF, Bref, Fc, lossIn, lossOut) / dB2lin(lossOut)
 
     OSNR = np.zeros(Ns + 1)
     OSNR[0] = OSNRin
@@ -2107,7 +2124,7 @@ def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM=None, noiseBand=None):
     return lin2dB((P - N0 * Bsig) / (N0 * Bref))
 
 
-def _tdecqMMSEtaps(symbRx, symbTx, nTaps, σ):
+def _tdecqMMSEtaps(symbRx, symbTx, nTaps, sigma):
     r"""
     Symbol-spaced MMSE equalizer used by the TDECQ reference receiver.
 
@@ -2119,7 +2136,7 @@ def _tdecqMMSEtaps(symbRx, symbTx, nTaps, σ):
         Transmitted symbols aligned with `symbRx`, unit power and zero mean.
     nTaps : int
         Number of equalizer taps.
-    σ : float
+    sigma : float
         Standard deviation of the noise assumed at the equalizer input. It regularizes
         the solution, :math:`\mathbf{R} + \sigma^2\mathbf{I}`.
 
@@ -2132,7 +2149,7 @@ def _tdecqMMSEtaps(symbRx, symbTx, nTaps, σ):
 
     # unbiased autocorrelation of the input
     r = np.array([np.dot(symbRx[: N - k], symbRx[k:]) / (N - k) for k in range(nTaps)])
-    R = toeplitz(r) + σ**2 * np.eye(nTaps)
+    R = toeplitz(r) + sigma**2 * np.eye(nTaps)
 
     # cross-correlation with the (delayed) reference: the main tap stays in the middle
     d = np.roll(symbTx, nTaps // 2)
@@ -2201,7 +2218,7 @@ def _tdecqNoiseEnhancement(heq, Rs, hRx=None, Fs=None, nPoints=4096):
 
 
 @njit(cache=True)
-def _tdecqSER(yi, prob, lvl, L, σ):
+def _tdecqSER(yi, prob, lvl, L, sigma):
     r"""
     Average SER of a 4-PAM eye from the histograms of its levels plus Gaussian noise.
 
@@ -2215,7 +2232,7 @@ def _tdecqSER(yi, prob, lvl, L, σ):
         Level (0 to 3) of each bin.
     L : np.array
         Decision thresholds [L0, L1, L2].
-    σ : float
+    sigma : float
         Standard deviation of the Gaussian noise.
 
     Returns
@@ -2228,21 +2245,21 @@ def _tdecqSER(yi, prob, lvl, L, σ):
         y, k = yi[b], lvl[b]
         e = 0.0
         if k > 0:  # error towards the level below
-            e += QfuncScalar((y - L[k - 1]) / σ)
+            e += QfuncScalar((y - L[k - 1]) / sigma)
         if k < 3:  # error towards the level above
-            e += QfuncScalar((L[k] - y) / σ)
+            e += QfuncScalar((L[k] - y) / sigma)
         ser += prob[b] * e
     return ser / 4
 
 
 @njit(cache=True)
-def _tdecqLogSER(logσ, yi, prob, lvl, L, Ceq):
+def _tdecqLogSER(logSigma, yi, prob, lvl, L, Ceq):
     """
     Logarithm of the average SER as a function of the logarithm of the added noise.
 
     Parameters
     ----------
-    logσ : float
+    logSigma : float
         Natural logarithm of the standard deviation of the noise at the equalizer input.
     yi, prob, lvl, L : np.array
         Histograms of the eye and decision thresholds (see :func:`_tdecqSER`).
@@ -2254,11 +2271,13 @@ def _tdecqLogSER(logσ, yi, prob, lvl, L, Ceq):
     float
         Natural logarithm of the average SER.
     """
-    return np.log(_tdecqSER(yi, prob, lvl, L, Ceq * np.exp(logσ)) + 1e-300)
+    return np.log(_tdecqSER(yi, prob, lvl, L, Ceq * np.exp(logSigma)) + 1e-300)
 
 
 @njit(cache=True)
-def _tdecqEyeClosure(eye, labels, OMA, Ceq, Qt, targetSER, bins, histRange, σmin, σmax):
+def _tdecqEyeClosure(
+    eye, labels, OMA, Ceq, Qt, targetSER, bins, histRange, sigmaMin, sigmaMax
+):
     r"""
     TDECQ of a 4-PAM eye from the vertical histograms of one sampling window.
 
@@ -2282,7 +2301,7 @@ def _tdecqEyeClosure(eye, labels, OMA, Ceq, Qt, targetSER, bins, histRange, σmi
     histRange : float
         Each histogram window covers :math:`m_k \pm \mathrm{OMA}/\mathrm{histRange}`; bins of
         the same width are added outside it to hold all the samples.
-    σmin, σmax : float
+    sigmaMin, sigmaMax : float
         Initial search interval of :math:`\sigma_G`, expanded if it does not contain
         the solution.
 
@@ -2313,15 +2332,15 @@ def _tdecqEyeClosure(eye, labels, OMA, Ceq, Qt, targetSER, bins, histRange, σmi
     # beyond the window, so that their probability mass (and the errors they cause) is
     # kept in the SER. Only the non-empty bins are stored (sorted bin indexes of each
     # level), so the memory does not depend on how far the outliers are.
-    Δ = OMA / histRange
-    width = 2 * Δ / bins
+    delta = OMA / histRange
+    width = 2 * delta / bins
     maxIdx = 2.0**52  # bins farther than this are equivalent for the SER
     nTot = nSymb * nSamp
     keys = np.empty(nTot, dtype=np.int64)
     lvlOf = np.empty(nTot, dtype=np.int64)
     for k in range(nSymb):
         for n in range(nSamp):
-            p = (eye[k, n] - m[labels[k]] + Δ) / width
+            p = (eye[k, n] - m[labels[k]] + delta) / width
             p = min(max(p, -maxIdx), maxIdx)
             keys[k * nSamp + n] = bins - 1 if p == bins else int(np.floor(p))
             lvlOf[k * nSamp + n] = labels[k]
@@ -2336,22 +2355,22 @@ def _tdecqEyeClosure(eye, labels, OMA, Ceq, Qt, targetSER, bins, histRange, σmi
             j1 = j
             while j1 < idx.size and idx[j1] == idx[j]:
                 j1 += 1
-            yi[nb] = m[k] - Δ + (idx[j] + 0.5) * width
+            yi[nb] = m[k] - delta + (idx[j] + 0.5) * width
             prob[nb] = (j1 - j) / idx.size
             lvl[nb] = k
             nb += 1
             j = j1
     yi, prob, lvl = yi[:nb], prob[:nb], lvl[:nb]
 
-    # σG such that the noise Ceq*σG at the decision gives the target SER: bisection on
-    # log(σ) (the SER increases monotonically with σ, from the error floor of the eye
-    # at σ -> 0 to 3/4 at σ -> ∞). The search interval is expanded until it brackets
+    # sigmaG such that the noise Ceq*sigmaG at the decision gives the target SER: bisection on
+    # log(sigma) (the SER increases monotonically with sigma, from the error floor of the eye
+    # at sigma -> 0 to 3/4 at sigma -> ∞). The search interval is expanded until it brackets
     # the solution; if the error floor already exceeds the target, the target cannot
     # be attained and the TDECQ is infinite.
     logTarget = np.log(targetSER)
-    lo, hi = np.log(σmin), np.log(σmax)
+    lo, hi = np.log(sigmaMin), np.log(sigmaMax)
     attainable = False
-    for _ in range(200):  # lower bound (down to σ ~ 1e-87 σmin)
+    for _ in range(200):  # lower bound (down to sigma ~ 1e-87 sigmaMin)
         if _tdecqLogSER(lo, yi, prob, lvl, L, Ceq) < logTarget:
             attainable = True
             break
@@ -2368,9 +2387,9 @@ def _tdecqEyeClosure(eye, labels, OMA, Ceq, Qt, targetSER, bins, histRange, σmi
             lo = mid
         else:
             hi = mid
-    σG = np.exp((lo + hi) / 2)
+    sigmaG = np.exp((lo + hi) / 2)
 
-    return 10 * np.log10(OMA / (6 * Qt * σG))
+    return 10 * np.log10(OMA / (6 * Qt * sigmaG))
 
 
 @njit(cache=True, parallel=True)
@@ -2743,8 +2762,8 @@ def calcTDECQ(sigRx, sigTx, param=None):
     histWindow = getattr(param, "histWindow", 0.04)
     bins = int(getattr(param, "bins", 25))
     histRange = getattr(param, "histRange", 3.2)
-    σmin = getattr(param, "minSigmaG", 1e-4)
-    σmax = getattr(param, "maxSigmaG", 0.5)
+    sigmaMin = getattr(param, "minSigmaG", 1e-4)
+    sigmaMax = getattr(param, "maxSigmaG", 0.5)
     maxIter = int(getattr(param, "maxIter", 20))
     sigmaStep = getattr(param, "sigmaStep", 0.05)
     discard = int(getattr(param, "discard", 1000))
@@ -2842,7 +2861,16 @@ def calcTDECQ(sigRx, sigTx, param=None):
             for indSide, side in enumerate([-halfSpacing, halfSpacing]):
                 eye = _tdecqEyeSamples(Y, center + shift + side + window)[valid]
                 TDECQ[indShift, indSide] = _tdecqEyeClosure(
-                    eye, labels[valid], OMAouter / scale, Ceq, Qt, targetSER, bins, histRange, σmin, σmax
+                    eye,
+                    labels[valid],
+                    OMAouter / scale,
+                    Ceq,
+                    Qt,
+                    targetSER,
+                    bins,
+                    histRange,
+                    sigmaMin,
+                    sigmaMax,
                 )
         TDECQtrial = np.min(np.max(TDECQ, axis=1))
 

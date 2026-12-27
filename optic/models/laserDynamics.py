@@ -138,7 +138,7 @@ def laserStateSpace(lw, alpha, fR, K, fCross=0, gammaI=0):
 
     G = (omegaR**2 - gammaI * gammaN) / omegaR
 
-    #             Ω, ϕ, ρ,       N
+    # state: Omega, phi, rho, N
     F = np.array(
         [
             [0.0, 0.0, 0.0, 0.0],

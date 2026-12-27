@@ -45,7 +45,7 @@ from optic.models.raman import (
 from optic.utils import parameters
 
 
-def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
+def gaussianComplexNoise(shapeOut, sigma2=1.0, seed=None):
     r"""
     Generate complex circular Gaussian noise.
 
@@ -53,7 +53,7 @@ def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
     ----------
     shapeOut : tuple of int
         Shape of np.array to be generated.
-    σ2 : float, optional
+    sigma2 : float, optional
         Variance of the noise (default is 1).
     seed : int, optional
         Seed for the random number generator (default is None).
@@ -71,8 +71,8 @@ def gaussianComplexNoise(shapeOut, σ2=1.0, seed=None):
     if seed is not None:
         cp.random.seed(seed)
 
-    return normal(0, np.sqrt(σ2 / 2), shapeOut) + 1j * normal(
-        0, np.sqrt(σ2 / 2), shapeOut
+    return normal(0, np.sqrt(sigma2 / 2), shapeOut) + 1j * normal(
+        0, np.sqrt(sigma2 / 2), shapeOut
     )
 
 
@@ -241,10 +241,9 @@ def ssfm(Ei, param):
 
     # channel parameters
     c_kms = const.c / 1e3  # speed of light (vacuum) in km/s
-    λ = c_kms / Fc
-    α = alpha / (10 * np.log10(np.exp(1)))
-    β2 = -(D * λ**2) / (2 * np.pi * c_kms)
-    γ = gamma
+    wavelength = c_kms / Fc
+    alphaLin = alpha / (10 * np.log10(np.exp(1)))
+    beta2 = -(D * wavelength**2) / (2 * np.pi * c_kms)
 
     # edfa parameters
     paramAmp = parameters()
@@ -256,16 +255,16 @@ def ssfm(Ei, param):
     paramAmp.seed = seed
 
     c_kms = cp.asarray(c_kms, dtype=prec)  # speed of light (vacuum) in km/s
-    λ = cp.asarray(λ, dtype=prec)
-    α = cp.asarray(α, dtype=prec)
-    β2 = cp.asarray(β2, dtype=prec)
-    γ = cp.asarray(γ, dtype=prec)
+    wavelength = cp.asarray(wavelength, dtype=prec)
+    alphaLin = cp.asarray(alphaLin, dtype=prec)
+    beta2 = cp.asarray(beta2, dtype=prec)
+    gamma = cp.asarray(gamma, dtype=prec)
     hz = cp.asarray(hz, dtype=prec)
     Ltotal = cp.asarray(Ltotal, dtype=prec)
 
     # generate frequency axis
     Nfft = len(Ei)
-    ω = 2 * np.pi * Fs * fftfreq(Nfft).astype(prec)
+    omega = 2 * np.pi * Fs * fftfreq(Nfft).astype(prec)
 
     Ei_ = cp.asarray(Ei).astype(prec)
 
@@ -274,7 +273,7 @@ def ssfm(Ei, param):
     )
     # define linear operator
     linOperator = cp.array(
-        cp.exp(-(α / 2) * (hz / 2) + 1j * (β2 / 2) * (ω**2) * (hz / 2))
+        cp.exp(-(alphaLin / 2) * (hz / 2) + 1j * (beta2 / 2) * (omega**2) * (hz / 2))
     ).astype(prec)
 
     Ech_spans = cp.zeros((Ech.shape[0], len(saveSpanN))).astype(prec)
@@ -291,7 +290,7 @@ def ssfm(Ei, param):
 
             # Nonlinear step (time domain)
             Ech = ifft(Ech)
-            Ech = Ech * cp.exp(1j * γ * (Ech * cp.conj(Ech)) * hz)
+            Ech = Ech * cp.exp(1j * gamma * (Ech * cp.conj(Ech)) * hz)
 
             # Second linear step (frequency domain)
             Ech = fft(Ech)
@@ -304,7 +303,7 @@ def ssfm(Ei, param):
                 paramAmp.seed = seed + spanN
             Ech = edfa(Ech, paramAmp)
         elif amp == "ideal":
-            Ech = Ech * cp.exp(α / 2 * Nsteps * hz)
+            Ech = Ech * cp.exp(alphaLin / 2 * Nsteps * hz)
         elif amp is None:
             Ech = Ech * cp.exp(0)
 
@@ -387,7 +386,7 @@ def manakovSSF(Ei, param):
     """
     setDefaultParameters(param)
 
-    α = param.alpha / (10 * np.log10(np.exp(1)))  # [1/km]
+    alpha = param.alpha / (10 * np.log10(np.exp(1)))  # [1/km]
 
     # gain required to compensate the losses of the span
     netLoss = param.alpha * param.Lspan + param.extraLoss
@@ -404,7 +403,7 @@ def manakovSSF(Ei, param):
     Ech = propagateManakov(
         Ei,
         param,
-        stepAttenuation=partial(constantAttenuation, α=α),
+        stepAttenuation=partial(constantAttenuation, alpha=alpha),
         endSpan=partial(lumpedAmplification, param=param, amplifier=amplifier),
         xp=cp,
     )
@@ -653,7 +652,7 @@ def manakovSSFwRaman(Ei, param):
     return (Ech, param) if param.returnParameters else Ech
 
 
-def _addStepRamanNoise(Ex, Ey, zCurrent, zNext, α, zValues, Nase, param):
+def _addStepRamanNoise(Ex, Ey, zCurrent, zNext, alpha, zValues, Nase, param):
     """
     Add the Raman ASE noise generated in a step of the split-step Fourier method.
 
@@ -667,7 +666,7 @@ def _addStepRamanNoise(Ex, Ey, zCurrent, zNext, α, zValues, Nase, param):
         Position of the beginning of the step [km].
     zNext : float
         Position of the end of the step [km].
-    α : float
+    alpha : float
         Net attenuation coefficient of the step [1/km].
     zValues : np.array
         Positions where the noise profile is known [km].
@@ -682,7 +681,7 @@ def _addStepRamanNoise(Ex, Ey, zCurrent, zNext, α, zValues, Nase, param):
         Fields of x and y-polarizations with the noise of the step, given by
         :func:`optic.models.raman.calcStepNoise`.
     """
-    stepNoise = calcStepNoise(zNext, zCurrent, zValues, Nase, α)
+    stepNoise = calcStepNoise(zNext, zCurrent, zValues, Nase, alpha)
     Ex = ramanASEnoise(Ex, stepNoise, param.Fs, prec=param.prec)
     Ey = ramanASEnoise(Ey, stepNoise, param.Fs, prec=param.prec)
 

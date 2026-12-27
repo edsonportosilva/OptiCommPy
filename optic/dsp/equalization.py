@@ -122,8 +122,8 @@ def edc(sigIn, param):
 
     # c  = 299792458   # speed of light [m/s](vacuum)
     c_kms = const.c / 1e3
-    λ = c_kms / Fc
-    β2 = -(D * λ**2) / (2 * np.pi * c_kms)
+    wavelength = c_kms / Fc
+    beta2 = -(D * wavelength**2) / (2 * np.pi * c_kms)
 
     # If number of filter coefficients is not provided, calculate it
     # based on the dispersion parameter, the fiber length and the symbol rate
@@ -132,15 +132,15 @@ def edc(sigIn, param):
             logg.warning(
                 "EDC: symbol rate (Rs) not provided, the filter length is calculated for 32 GBd."
             )
-        NfilterCoeffs = int(2 * np.ceil(6.67 * np.abs(β2) * L * Rs**2 * (Fs / Rs)))
+        NfilterCoeffs = int(2 * np.ceil(6.67 * np.abs(beta2) * L * Rs**2 * (Fs / Rs)))
 
     # If FFT size is not provided, calculate it based on the number of filter coefficients
     if Nfft is None:
         Nfft = 2 ** int(np.ceil(np.log2(NfilterCoeffs)))
 
-    ω = 2 * np.pi * Fs * fftfreq(NfilterCoeffs)  # angular frequency vector
+    omega = 2 * np.pi * Fs * fftfreq(NfilterCoeffs)  # angular frequency vector
 
-    H = np.exp(-1j * (β2 / 2) * (ω**2) * L)  # frequency response of the CD filter
+    H = np.exp(-1j * (beta2 / 2) * (omega**2) * L)  # frequency response of the CD filter
 
     logg.info(f"Running CD compensation...")
     logg.info(f"CD filter length: {NfilterCoeffs} taps, FFT size: {Nfft}")
@@ -274,9 +274,9 @@ def iqOrthogonalization(sigIn, param=None):
 
         # second-order statistics of the I and Q components
         center, R = _iqEllipseFit(x) if alg == "ellipse" else _iqCovariance(x)
-        σI, σQ = np.sqrt(np.diag(R))
-        ρ = R[0, 1] / (σI * σQ) if σI * σQ > 0 else 1
-        if 1 - ρ**2 < 1e-9:
+        sigmaI, sigmaQ = np.sqrt(np.diag(R))
+        rho = R[0, 1] / (sigmaI * sigmaQ) if sigmaI * sigmaQ > 0 else 1
+        if 1 - rho**2 < 1e-9:
             logg.error(
                 f"{alg} - mode {indMode} was not compensated: its I and Q components are "
                 "linearly dependent or do not describe an ellipse."
@@ -286,15 +286,15 @@ def iqOrthogonalization(sigIn, param=None):
             continue
 
         # parameters of the IQ imbalance
-        ampImb[indMode], phaseImb[indMode] = _zToIQParams(σQ / σI, -np.arcsin(ρ))
+        ampImb[indMode], phaseImb[indMode] = _zToIQParams(sigmaQ / sigmaI, -np.arcsin(rho))
 
         # orthogonalization matrix
         if alg == "lowdin":
-            λ, V = np.linalg.eigh(R)
-            W = (V / np.sqrt(λ)) @ V.T
+            eigVal, V = np.linalg.eigh(R)
+            W = (V / np.sqrt(eigVal)) @ V.T
         else:
-            c = np.sqrt(1 - ρ**2)
-            W = np.array([[1 / σI, 0], [-ρ / (c * σI), 1 / (c * σQ)]])
+            c = np.sqrt(1 - rho**2)
+            W = np.array([[1 / sigmaI, 0], [-rho / (c * sigmaI), 1 / (c * sigmaQ)]])
 
         if not removeDC:
             center = np.zeros(2)

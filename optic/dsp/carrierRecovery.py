@@ -576,7 +576,7 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd):
     nSymbols, nModes = sigIn.shape
     phaseEst = np.zeros((nSymbols, nModes), dtype=np.float64)
 
-    indPhase = 1  # position of the phase in the state [Ω, ϕ, ρ, N]
+    indPhase = 1  # position of the phase in the state [Omega, phi, rho, N]
 
     # Boolean mask of pilot-symbol locations (O(1) lookup inside the loop)
     isPilot = np.zeros(nSymbols, dtype=np.bool_)
@@ -618,7 +618,7 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd):
             x = x + gain * error
             P = P - energy * np.outer(gain, pPhi)
 
-            phaseEst[k, indMode] = -x[indPhase]  # phase-shift that compensates ϕ
+            phaseEst[k, indMode] = -x[indPhase]  # phase-shift that compensates phi
 
     return phaseEst
 

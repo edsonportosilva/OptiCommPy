@@ -108,7 +108,7 @@ def amplifierParameters(param, netLoss):
     return paramAmp
 
 
-def constantAttenuation(zCurrent, zNext, α):
+def constantAttenuation(zCurrent, zNext, alpha):
     """
     Get the attenuation coefficient of a step in a fiber with uniform loss.
 
@@ -118,12 +118,12 @@ def constantAttenuation(zCurrent, zNext, α):
         Position of the beginning of the step [km], not used.
     zNext : scalar
         Position of the end of the step [km], not used.
-    α : scalar
+    alpha : scalar
         Power attenuation coefficient of the fiber [1/km].
 
     Returns
     -------
-    α : scalar
+    alpha : scalar
         Power attenuation coefficient of the step [1/km].
 
     Notes
@@ -132,7 +132,7 @@ def constantAttenuation(zCurrent, zNext, α):
     requires a function of the positions of the step because the net attenuation varies along
     the fiber if there is distributed amplification.
     """
-    return α
+    return alpha
 
 
 def lumpedAmplification(Ex, Ey, param, amplifier):
@@ -207,8 +207,8 @@ def undoAmplification(Ex, Ey, param):
         :math:`e^{-\alpha L_{span}/2}` if ``param.amp`` is 'edfa' or 'ideal', and
         unchanged if there is no amplifier.
     """
-    α = param.alpha / (10 * np.log10(np.exp(1)))  # [1/km]
-    gain = np.exp(-α / 2 * param.Lspan) if param.amp in {"edfa", "ideal"} else 1
+    alpha = param.alpha / (10 * np.log10(np.exp(1)))  # [1/km]
+    gain = np.exp(-alpha / 2 * param.Lspan) if param.amp in {"edfa", "ideal"} else 1
 
     return Ex * gain, Ey * gain
 
@@ -243,7 +243,7 @@ def propagateManakov(
     startSpan : callable, optional
         Function (Ex, Ey) -> (Ex, Ey) applied at the beginning of each span.
     endStep : callable, optional
-        Function (Ex, Ey, zCurrent, zNext, α) -> (Ex, Ey) applied after each step.
+        Function (Ex, Ey, zCurrent, zNext, alpha) -> (Ex, Ey) applied after each step.
     endSpan : callable, optional
         Function (Ex, Ey) -> (Ex, Ey) applied at the end of each span.
     direction : int, optional
@@ -321,14 +321,14 @@ def propagateManakov(
 
     # channel parameters
     c_kms = const.c / 1e3  # speed of light (vacuum) in km/s
-    λ = c_kms / param.Fc
-    β2 = -(param.D * λ**2) / (2 * np.pi * c_kms)
+    wavelength = c_kms / param.Fc
+    beta2 = -(param.D * wavelength**2) / (2 * np.pi * c_kms)
 
-    β2 = xp.asarray(β2, dtype=prec)
-    γ = xp.asarray(param.gamma, dtype=prec)
+    beta2 = xp.asarray(beta2, dtype=prec)
+    gamma = xp.asarray(param.gamma, dtype=prec)
 
     # generate frequency axis
-    ω = 2 * np.pi * Fs * xp.fft.fftfreq(len(Ei)).astype(prec)
+    omega = 2 * np.pi * Fs * xp.fft.fftfreq(len(Ei)).astype(prec)
 
     Ei_ = xp.asarray(Ei).astype(prec)
 
@@ -336,7 +336,7 @@ def propagateManakov(
     Ech_y = Ei_[:, 1::2].T
 
     # define static part of the linear operator
-    argDispersion = (1j * (β2 / 2) * (ω**2)).astype(prec).reshape(1, -1)
+    argDispersion = (1j * (beta2 / 2) * (omega**2)).astype(prec).reshape(1, -1)
 
     nModes = Ei_.shape[1]
 
@@ -356,7 +356,7 @@ def propagateManakov(
         while zStart < Lspan:
             Pch = Ech_x * xp.conj(Ech_x) + Ech_y * xp.conj(Ech_y)
 
-            phiRot = phaseRotation(Ex_conv, Ey_conv, Pch, γ)
+            phiRot = phaseRotation(Ex_conv, Ey_conv, Pch, gamma)
 
             if param.nlprMethod:
                 # without nonlinear phase rotation, the step-size is not limited
@@ -370,8 +370,8 @@ def propagateManakov(
             zEnd = zStart + hz_
 
             # define the linear operator
-            α = stepAttenuation(zStart, zEnd)
-            linOperator = xp.exp(direction * (-α / 2 + argDispersion) * (hz_ / 2))
+            alpha = stepAttenuation(zStart, zEnd)
+            linOperator = xp.exp(direction * (-alpha / 2 + argDispersion) * (hz_ / 2))
 
             # First linear step (frequency domain)
             Ex_hd = ifft(fft(Ech_x) * linOperator)
@@ -403,12 +403,12 @@ def propagateManakov(
                         f"Warning: target SSFM error tolerance was not achieved in {param.maxIter} iterations"
                     )
 
-                phiRot = phaseRotation(Ex_conv, Ey_conv, Pch, γ)
+                phiRot = phaseRotation(Ex_conv, Ey_conv, Pch, gamma)
 
             Ech_x, Ech_y = Ech_x_fd, Ech_y_fd
 
             if endStep is not None:
-                Ech_x, Ech_y = endStep(Ech_x, Ech_y, zStart, zEnd, α)
+                Ech_x, Ech_y = endStep(Ech_x, Ech_y, zStart, zEnd, alpha)
 
             zStart = zEnd  # update propagated distance
 
@@ -432,7 +432,7 @@ def propagateManakov(
     return Ech
 
 
-def nlinPhaseRot(Ex, Ey, Pch, γ):
+def nlinPhaseRot(Ex, Ey, Pch, gamma):
     r"""
     Calculate the nonlinear phase-shift per unit length for the Manakov SSFM.
 
@@ -444,7 +444,7 @@ def nlinPhaseRot(Ex, Ey, Pch, γ):
         Optical field of y-polarization at the end of the step.
     Pch : np.array
         Total optical power (both polarizations) at the beginning of the step.
-    γ : real scalar
+    gamma : real scalar
         Fiber nonlinear parameter [1/W/km].
 
     Returns
@@ -468,7 +468,7 @@ def nlinPhaseRot(Ex, Ey, Pch, γ):
     ----------
     [1] D. Marcuse, C. R. Menyuk, e P. K. A. Wai, “Application of the Manakov-PMD equation to studies of signal propagation in optical fibers with randomly varying birefringence”, Journal of Lightwave Technology, vol. 15, nº 9, p. 1735–1745, 1997, doi: 10.1109/50.622902.
     """
-    return ((8 / 9) * γ * (Pch + Ex * Ex.conj() + Ey * Ey.conj()) / 2).real
+    return ((8 / 9) * gamma * (Pch + Ex * Ex.conj() + Ey * Ey.conj()) / 2).real
 
 
 # compiled version for NumPy arrays
@@ -556,12 +556,12 @@ def backpropagateManakov(Ei, param, xp=np):
     """
     setDefaultParameters(param)
 
-    α = param.alpha / (10 * np.log10(np.exp(1)))  # [1/km]
+    alpha = param.alpha / (10 * np.log10(np.exp(1)))  # [1/km]
 
     return propagateManakov(
         Ei,
         param,
-        stepAttenuation=partial(constantAttenuation, α=α),
+        stepAttenuation=partial(constantAttenuation, alpha=alpha),
         startSpan=partial(undoAmplification, param=param),
         direction=-1,
         xp=xp,

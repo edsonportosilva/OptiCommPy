@@ -75,9 +75,9 @@ class TestRamanPowerProfile:
         N = 0
         z = np.append(np.arange(0, 80, hz), 80.0)
         for zCurrent, zNext in zip(z[:-1], z[1:]):
-            α = calcStepAttenuation(zNext, zCurrent, zValues, Pz) / 4.342944819
-            N = N * np.exp(-α * (zNext - zCurrent))
-            N += calcStepNoise(zNext, zCurrent, zValues, Nase, α)
+            alpha = calcStepAttenuation(zNext, zCurrent, zValues, Pz) / 4.342944819
+            N = N * np.exp(-alpha * (zNext - zCurrent))
+            N += calcStepNoise(zNext, zCurrent, zValues, Nase, alpha)
 
         assert N == pytest.approx(Nase[-1], rel=0.01)
 

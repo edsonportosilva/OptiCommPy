@@ -24,7 +24,7 @@ from scipy.signal import correlate
 from optic.dsp.core import compensateIQSkew
 
 
-def _zToIQParams(g, φ):
+def _zToIQParams(g, phi):
     r"""
     Convert the parameters of the widely-linear model to the convention of iqMixing.
 
@@ -32,7 +32,7 @@ def _zToIQParams(g, φ):
     ----------
     g : float
         Gain imbalance, :math:`g = (1 + \epsilon)/(1 - \epsilon)`.
-    φ : float
+    phi : float
         Phase imbalance [rad].
 
     Returns
@@ -42,8 +42,8 @@ def _zToIQParams(g, φ):
     phaseImb : float
         Phase imbalance wrapped to :math:`(-\pi, \pi]` [rad].
     """
-    ε = (g - 1) / (g + 1)
-    return 20 * np.log10(1 + ε), np.angle(np.exp(1j * φ))
+    epsilon = (g - 1) / (g + 1)
+    return 20 * np.log10(1 + epsilon), np.angle(np.exp(1j * phi))
 
 
 def _printIQParams(title, ampImb, phaseImb, timeSkew, Rs):
@@ -278,7 +278,7 @@ def estimateIQImbalanceWL(H, H_, param=None):
 
     # Frequency response of each filter. The equalizer output is
     # y[k] = sum_t h[t] x[k*SpS + t] (time-forward, centered at t = nTaps//2),
-    # hence Y(f) = sum_t h[t] exp(+j2πf(t - c)/Fs) X(f).
+    # hence Y(f) = sum_t h[t] exp(+j*2*pi*f*(t - c)/Fs) X(f).
     tc = np.arange(nTaps) - nTaps // 2
     E = np.exp(1j * 2 * np.pi * np.outer(tc, f) / Fs)  # (nTaps, Nfft)
     W1 = (H @ E).reshape(nModes, nModes, Nfft)  # W1[N, m, :]: input N -> output m
@@ -287,10 +287,10 @@ def estimateIQImbalanceWL(H, H_, param=None):
     # static filter (EDC) applied between the front-end and the equalizer
     if L > 0:
         c_kms = const.c / 1e3
-        λ = c_kms / Fc
-        β2 = -(D * λ**2) / (2 * np.pi * c_kms)
-        ω = 2 * np.pi * f
-        Hedc = np.exp(-1j * (β2 / 2) * (ω**2) * L)
+        wavelength = c_kms / Fc
+        beta2 = -(D * wavelength**2) / (2 * np.pi * c_kms)
+        omega = 2 * np.pi * f
+        Hedc = np.exp(-1j * (beta2 / 2) * (omega**2) * L)
     else:
         Hedc = np.ones(Nfft)
 
@@ -304,16 +304,16 @@ def estimateIQImbalanceWL(H, H_, param=None):
     for N in range(nModes):
         # least-squares combination of all output rows of column N
         pw = np.sum(np.abs(W1[N]) ** 2, axis=0)
-        ρ = np.sum(W2[N] * np.conj(W1[N]), axis=0) / (pw + np.finfo(float).tiny)
-        ρ = ρ / Hedc**2
+        rho = np.sum(W2[N] * np.conj(W1[N]), axis=0) / (pw + np.finfo(float).tiny)
+        rho = rho / Hedc**2
 
-        z = (1 + ρ[band]) / (1 - ρ[band])
+        z = (1 + rho[band]) / (1 - rho[band])
         w = pw[band] / np.sum(pw[band])
 
-        # amplitude imbalance: g = (1+ε)/(1-ε)
+        # amplitude imbalance: g = (1+epsilon)/(1-epsilon)
         g = np.exp(np.sum(w * np.log(np.abs(z))))
 
-        # phase: arg z(f) = φ - 2πfτ (unwrapped from the band center)
+        # phase: arg z(f) = phi - 2*pi*f*tau (unwrapped from the band center)
         i0 = np.argmin(np.abs(fb))
         phase = np.angle(z)
         phase = np.concatenate(
@@ -321,10 +321,10 @@ def estimateIQImbalanceWL(H, H_, param=None):
         )
         A = np.vstack((np.ones_like(fb), -2 * np.pi * fb)).T
         sw = np.sqrt(w)
-        φ, τ = np.linalg.lstsq(A * sw[:, None], phase * sw, rcond=None)[0]
+        phi, tau = np.linalg.lstsq(A * sw[:, None], phase * sw, rcond=None)[0]
 
-        ampImb[N], phaseImb[N] = _zToIQParams(g, φ)
-        timeSkew[N] = τ
+        ampImb[N], phaseImb[N] = _zToIQParams(g, phi)
+        timeSkew[N] = tau
 
     if printResults:
         _printIQParams(
@@ -459,19 +459,19 @@ def estimateIQImbalanceBlind(sigIn, param=None):
         sw = np.sqrt(w / np.max(w))
 
         best = None
-        for τ0 in (-0.25, 0.0, 0.25):  # a few starting points for the skew
+        for tau0 in (-0.25, 0.0, 0.25):  # a few starting points for the skew
             sol = least_squares(
                 _improprietyResiduals,
-                x0=[0.0, 0.0, τ0],
+                x0=[0.0, 0.0, tau0],
                 method="lm",
                 args=(fu, Sp, Sn, Pp, sw, Rs),
             )
             if best is None or sol.cost < best.cost:
                 best = sol
 
-        lg, φ, τn = best.x
-        ampImb[N], phaseImb[N] = _zToIQParams(np.exp(lg), φ)
-        timeSkew[N] = τn / Rs
+        lg, phi, tauN = best.x
+        ampImb[N], phaseImb[N] = _zToIQParams(np.exp(lg), phi)
+        timeSkew[N] = tauN / Rs
 
     if printResults:
         _printIQParams(
@@ -485,13 +485,13 @@ def estimateIQImbalanceBlind(sigIn, param=None):
     return ampImb, phaseImb, timeSkew
 
 
-def _improprietyResiduals(θ, f, Sp, Sn, Pp, weights, Rs):
+def _improprietyResiduals(theta, f, Sp, Sn, Pp, weights, Rs):
     """
     Calculate the residual impropriety of a signal after the correction of the IQ impairments.
 
     Parameters
     ----------
-    θ : array_like
+    theta : array_like
         Parameters of the impairments: logarithm of the gain, phase [rad] and IQ skew in
         symbol periods.
     f : np.array
@@ -511,20 +511,20 @@ def _improprietyResiduals(θ, f, Sp, Sn, Pp, weights, Rs):
         Real and imaginary parts of the weighted complementary coherence of the corrected
         signal, which is zero if the signal is proper (see :func:`estimateIQImbalanceBlind`).
     """
-    lg, φ, τn = θ
-    τ = τn / Rs
-    zp = np.exp(lg + 1j * φ - 1j * 2 * np.pi * f * τ)
-    zn = np.exp(lg + 1j * φ + 1j * 2 * np.pi * f * τ)
-    ρp = (zp - 1) / (zp + 1)
-    ρn = (zn - 1) / (zn + 1)
+    lg, phi, tauN = theta
+    tau = tauN / Rs
+    zp = np.exp(lg + 1j * phi - 1j * 2 * np.pi * f * tau)
+    zn = np.exp(lg + 1j * phi + 1j * 2 * np.pi * f * tau)
+    rhoP = (zp - 1) / (zp + 1)
+    rhoN = (zn - 1) / (zn + 1)
 
     # complementary and power spectral densities of the corrected signal
-    Pc = Pp + ρn * Sp + ρp * Sn + ρp * ρn * np.conj(Pp)
-    Scp = Sp + np.abs(ρp) ** 2 * Sn + 2 * np.real(np.conj(ρp) * Pp)
-    Scn = Sn + np.abs(ρn) ** 2 * Sp + 2 * np.real(np.conj(ρn) * Pp)
-    γ = weights * Pc / np.sqrt(Scp * Scn)
+    Pc = Pp + rhoN * Sp + rhoP * Sn + rhoP * rhoN * np.conj(Pp)
+    Scp = Sp + np.abs(rhoP) ** 2 * Sn + 2 * np.real(np.conj(rhoP) * Pp)
+    Scn = Sn + np.abs(rhoN) ** 2 * Sp + 2 * np.real(np.conj(rhoN) * Pp)
+    gamma = weights * Pc / np.sqrt(Scp * Scn)
 
-    return np.concatenate((γ.real, γ.imag))
+    return np.concatenate((gamma.real, gamma.imag))
 
 
 def wlIdentifiabilityIndex(sigIn, param=None):
@@ -598,8 +598,8 @@ def wlIdentifiabilityIndex(sigIn, param=None):
     for b in range(nBlocks):
         xb = x[b * blockLen : (b + 1) * blockLen]
         v = np.concatenate((xb, np.conj(xb)), axis=1)
-        λ = np.linalg.eigvalsh(v.conj().T @ v / blockLen)
-        ratios[b] = λ[0] / λ[-1]
+        eigVal = np.linalg.eigvalsh(v.conj().T @ v / blockLen)
+        ratios[b] = eigVal[0] / eigVal[-1]
 
     index = float(np.median(ratios))
 
@@ -679,11 +679,11 @@ def _residualSkew(a, b, e, fMax, Nfft):
         CQ += np.fft.fft(win * b[sl]) * E
     f = np.fft.fftfreq(Nfft)  # cycles/sample
     band = (np.abs(f) > 0) & (np.abs(f) <= fMax)
-    ψ = np.angle(CQ[band] * np.conj(CI[band]))
+    psi = np.angle(CQ[band] * np.conj(CI[band]))
     w = np.abs(CQ[band]) * np.abs(CI[band])
     fb = f[band]
-    # ψ(f) = -2π f τ  (Q delayed by τ samples with respect to I)
-    return -np.sum(w * fb * ψ) / (2 * np.pi * np.sum(w * fb**2))
+    # psi(f) = -2*pi*f*tau  (Q delayed by tau samples with respect to I)
+    return -np.sum(w * fb * psi) / (2 * np.pi * np.sum(w * fb**2))
 
 
 def estimateIQSkewRef(rx, tx, param=None):
@@ -827,13 +827,13 @@ def estimateIQSkewRef(rx, tx, param=None):
         eAl = eExt[oI : oI + N, m]
 
         # 2) fractional part
-        τ = float(k)
+        tau = float(k)
         if fMax > 0:
             for _ in range(nIter):
-                xQ = compensateIQSkew(1j * rx[:, n].imag, τ)
+                xQ = compensateIQSkew(1j * rx[:, n].imag, tau)
                 bAl = _centeredSq(xQ.imag)
-                τ += _residualSkew(a, bAl, eAl, fMax, Nfft)
-        skew[n] = τ
+                tau += _residualSkew(a, bAl, eAl, fMax, Nfft)
+        skew[n] = tau
 
     if printResults:
         print("Estimated IQ skew (Q with respect to I):")

@@ -549,7 +549,7 @@ def demodulateGray(symb, M, constType):
 
 
 @njit(parallel=True, cache=True)
-def detector(r, σ2, constSymb, px=None, rule="MAP"):
+def detector(r, sigma2, constSymb, px=None, rule="MAP"):
     r"""
     Perform symbol detection using either the MAP (Maximum A Posteriori) or ML (Maximum Likelihood) rule.
 
@@ -557,7 +557,7 @@ def detector(r, σ2, constSymb, px=None, rule="MAP"):
     ----------
     r : np.array
         The received signal.
-    σ2 : float
+    sigma2 : float
         The noise variance.
     constSymb : np.array
         The constellation symbols.
@@ -617,7 +617,7 @@ def detector(r, σ2, constSymb, px=None, rule="MAP"):
             # log(P(sm|r)) = log(p(r|sm)*P(sm)) + constant, for m = 1,2,...,M
             maxMetric = -np.inf
             for m in range(constSymb.size):
-                metric = -squaredDistance(r[ii], constSymb[m]) / σ2 + logPx[m]
+                metric = -squaredDistance(r[ii], constSymb[m]) / sigma2 + logPx[m]
                 if metric > maxMetric:
                     maxMetric = metric
                     indDec[ii] = m  # stored as in minEuclid
@@ -1065,10 +1065,10 @@ def excessMoments(constSymb, px=None):
 
     Returns
     -------
-    Φ : float
-        Excess of the fourth-order moment.
-    Ψ : float
-        Excess of the sixth-order moment.
+    excessM4 : float
+        Excess of the fourth-order moment, :math:`\Phi`.
+    excessM6 : float
+        Excess of the sixth-order moment, :math:`\Psi`.
 
     Notes
     -----

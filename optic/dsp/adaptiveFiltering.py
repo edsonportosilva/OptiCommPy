@@ -662,7 +662,7 @@ def dardeUpBlock(sigInBlock, refBlock, outEqBlock, mu, H, H_, nModes, runWL, pre
 
 
 @njit(fastmath=True, cache=True)
-def rlsUpBlock(sigInBlock, symbRefBlock, outEqBlock, λ, H, Sd, nModes, prec):
+def rlsUpBlock(sigInBlock, symbRefBlock, outEqBlock, lambdaRLS, H, Sd, nModes, prec):
     r"""
     Update the coefficients with the recursive least squares (RLS) algorithm.
 
@@ -674,7 +674,7 @@ def rlsUpBlock(sigInBlock, symbRefBlock, outEqBlock, λ, H, Sd, nModes, prec):
         Reference symbol block.
     outEqBlock : np.array
         Equalized output block.
-    λ : float
+    lambdaRLS : float
         Forgetting factor for the RLS algorithm.
     H : np.array
         Coefficient matrix.
@@ -745,7 +745,7 @@ def rlsUpBlock(sigInBlock, symbRefBlock, outEqBlock, λ, H, Sd, nModes, prec):
             C = (inAdapt.conjugate().astype(prec).T @ A).astype(prec)
             num = (A @ B).astype(prec)
 
-            Sd_ = ((1 / λ) * (Sd_ - num / (λ + C))).astype(prec)
+            Sd_ = ((1 / lambdaRLS) * (Sd_ - num / (lambdaRLS + C))).astype(prec)
 
             Y = (Sd_ @ inAdaptPar.T).astype(prec).T  # (nModes, nTaps)
             errDiag_n = np.diag(err[n, :]).astype(prec)
@@ -758,7 +758,7 @@ def rlsUpBlock(sigInBlock, symbRefBlock, outEqBlock, λ, H, Sd, nModes, prec):
 
 
 @njit(fastmath=True, cache=True)
-def ddrlsUpBlock(sigInBlock, constSymb, outEqBlock, λ, H, Sd, nModes, prec):
+def ddrlsUpBlock(sigInBlock, constSymb, outEqBlock, lambdaRLS, H, Sd, nModes, prec):
     r"""
     Update the coefficients with the decision-directed recursive least squares (DD-RLS) algorithm.
 
@@ -770,7 +770,7 @@ def ddrlsUpBlock(sigInBlock, constSymb, outEqBlock, λ, H, Sd, nModes, prec):
         Array of constellation symbols.
     outEqBlock : np.array
         Equalized output block.
-    λ : float
+    lambdaRLS : float
         Forgetting factor for the RLS algorithm.
     H : np.array
         Coefficient matrix.
@@ -844,7 +844,7 @@ def ddrlsUpBlock(sigInBlock, constSymb, outEqBlock, λ, H, Sd, nModes, prec):
             C = (inAdapt.conjugate().astype(prec).T @ A).astype(prec)
             num = (A @ B).astype(prec)
 
-            Sd_ = ((1 / λ) * (Sd_ - num / (λ + C))).astype(prec)
+            Sd_ = ((1 / lambdaRLS) * (Sd_ - num / (lambdaRLS + C))).astype(prec)
 
             Y = (Sd_ @ inAdaptPar.T).astype(prec).T
             errDiag_n = np.diag(err[n, :]).astype(prec)

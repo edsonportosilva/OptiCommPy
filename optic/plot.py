@@ -267,9 +267,9 @@ def plotColoredConst(
     The detected symbols are determined using a detector based on the provided input symbols, noise
     variance, detection rule, and prior probabilities (if available).
     """
-    σ2 = 1 / dB2lin(SNR)
+    sigma2 = 1 / dB2lin(SNR)
 
-    _, pos = detector(symb, σ2, constSymb, rule=rule, px=px)  # detector
+    _, pos = detector(symb, sigma2, constSymb, rule=rule, px=px)  # detector
 
     # plot received symbols with colors that depend
     # on the respective decided constellation symbol
@@ -349,8 +349,8 @@ def plotDecisionBoundaries(
     )
 
     # decision regions of the detector for a Gaussian channel
-    σ2 = 1 / dB2lin(SNR)
-    _, pos = detector(gI.ravel() + 1j * gQ.ravel(), σ2, constSymb, rule=rule, px=px)
+    sigma2 = 1 / dB2lin(SNR)
+    _, pos = detector(gI.ravel() + 1j * gQ.ravel(), sigma2, constSymb, rule=rule, px=px)
 
     fig, ax = _figureAndAxes(fig, ax)
 
