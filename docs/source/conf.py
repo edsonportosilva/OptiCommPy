@@ -9,6 +9,8 @@ import sys
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as packageVersion
 
+from docutils import nodes
+
 # make the package importable when building the docs from a source checkout
 # without installing it (on Read the Docs, OptiCommPy is installed with pip)
 sys.path.insert(0, os.path.abspath("../.."))
@@ -43,9 +45,11 @@ extensions = [
     "sphinx.ext.autosummary",
     "sphinx.ext.intersphinx",
     "sphinx.ext.napoleon",
-    "sphinx_rtd_theme",
     "nbsphinx",
     "nbsphinx_link",
+    "myst_parser",
+    "sphinx_copybutton",
+    "sphinx_design",
 ]
 
 templates_path = ["_templates"]
@@ -89,6 +93,20 @@ intersphinx_mapping = {
 # GPU, so they are rendered as they are and never executed during the build.
 nbsphinx_execute = "never"
 
+# Links to the notebook, shown at the top of its page
+nbsphinx_prolog = r"""
+{% set notebook = env.docname.split("/")[-1] + ".ipynb" %}
+
+.. note::
+
+   This page is a static view of the notebook ``{{ notebook }}``.
+   `Run it in Google Colab <https://colab.research.google.com/github/edsonportosilva/OptiCommPy/blob/main/examples/{{ notebook }}>`__
+   or `see it on GitHub <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/{{ notebook }}>`__.
+"""
+
+# Anchors for the links to the sections of the Markdown pages
+myst_heading_anchors = 3
+
 # The ePub format cannot package the notebook (.ipynb) copies that nbsphinx
 # provides for download in the HTML output: they are skipped silently.
 suppress_warnings = ["epub.unknown_project_files"]
@@ -96,8 +114,70 @@ suppress_warnings = ["epub.unknown_project_files"]
 # -- Options for HTML output -------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
 
-html_theme = "sphinx_rtd_theme"
+html_theme = "pydata_sphinx_theme"
 html_static_path = ["_static"]
+html_css_files = ["custom.css"]
+html_title = f"OptiCommPy {version}"
+html_favicon = "_static/favicon.ico"
+html_theme_options = {
+    "logo": {
+        "image_light": "_static/logo_light.webp",
+        "image_dark": "_static/logo_dark.webp",
+        "alt_text": "OptiCommPy",
+    },
+    "icon_links": [
+        {
+            "name": "GitHub",
+            "url": "https://github.com/edsonportosilva/OptiCommPy",
+            "icon": "fa-brands fa-github",
+        },
+        {
+            "name": "PyPI",
+            "url": "https://pypi.org/project/OptiCommPy/",
+            "icon": "fa-brands fa-python",
+        },
+    ],
+    "show_toc_level": 2,
+    "navigation_with_keys": False,
+}
+html_sidebars = {"index": [], "about": [], "examples": []}
 
 # Canonical URL of the docs (set by Read the Docs for the version being built)
 html_baseurl = os.environ.get("READTHEDOCS_CANONICAL_URL", "")
+
+# -- Equations ---------------------------------------------------------------
+
+
+def unwrapTaggedEquations(app, doctree, docname):
+    r"""
+    Keep the equations with tags out of the split environment.
+
+    Sphinx writes the equations that contain a line break (``\\``), such as the ones
+    with matrices or cases, inside a ``split`` environment, where MathJax does not
+    accept ``\tag``. These equations already have their own environment (``aligned``,
+    ``cases``, ``bmatrix``, ...), so they are written as they are.
+
+    Parameters
+    ----------
+    app : sphinx.application.Sphinx
+        Sphinx application.
+    doctree : docutils.nodes.document
+        Content of the page, modified in place.
+    docname : str
+        Name of the page.
+    """
+    if app.builder.format != "html":
+        return
+
+    for node in doctree.findall(nodes.math_block):
+        equation = node.astext()
+        noWrap = node.get("no-wrap", node.get("nowrap", False))
+
+        if r"\tag" in equation and r"\\" in equation and not noWrap:
+            node.children = [nodes.Text(rf"\[{equation}\]")]
+            node["no-wrap"] = node["nowrap"] = True
+
+
+def setup(app):
+    """Register the functions of this file in Sphinx."""
+    app.connect("doctree-resolved", unwrapTaggedEquations)

@@ -1,0 +1,51 @@
+/* Colors of the OptiCommPy logo */
+html[data-theme="light"] {
+  --pst-color-primary: #1c5fa8;
+  --pst-color-secondary: #0b7fc0;
+}
+
+html[data-theme="dark"] {
+  --pst-color-primary: #6db8f2;
+  --pst-color-secondary: #4cc3f7;
+}
+
+.lead {
+  font-size: 1.25rem;
+}
+
+/* Buttons of the home page side by side */
+.bd-article p:has(> .sd-btn) {
+  display: inline-block;
+  margin: 0 0.5rem 1.5rem 0;
+}
+
+/* Names of the modules and links in a narrow column */
+.link-stages td {
+  vertical-align: top;
+}
+
+/* Gallery of the example notebooks */
+.nbsphinx-gallery {
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 1rem;
+}
+
+.nbsphinx-gallery > a {
+  border: 1px solid var(--pst-color-border) !important;
+  border-radius: 0.25rem;
+  background: var(--pst-color-surface) !important;
+  text-decoration: none;
+}
+
+.nbsphinx-gallery > a img {
+  width: 100%;
+  height: 130px;
+  object-fit: contain;
+  background: #ffffff;
+}
+
+/* Long equations scroll instead of leaving the page */
+mjx-container[display="true"] {
+  overflow-x: auto;
+  overflow-y: hidden;
+}

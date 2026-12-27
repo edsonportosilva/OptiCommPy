@@ -42,7 +42,10 @@ setup(
     extras_require={
         "docs": [
             "sphinx>=7.0",
-            "sphinx-rtd-theme>=3.0",
+            "pydata-sphinx-theme>=0.16",
+            "sphinx-design>=0.6",
+            "sphinx-copybutton>=0.5.2",
+            "myst-parser>=4.0",
             "nbsphinx>=0.9.3",
             "nbsphinx-link>=1.3.0",
             "ipython",  # syntax highlighting of the notebook code cells

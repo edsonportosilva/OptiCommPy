@@ -1,41 +1,52 @@
+Digital signal processing
+=========================
 
-Digital Signal Processing (DSP)
-===============================
+From the samples of the ADC to the recovered symbols.
 
-.. automodule:: optic.dsp.core
-    :members:
-    :noindex:
+.. list-table::
+   :header-rows: 1
+   :widths: 28 27 45
 
-.. automodule:: optic.dsp.adaptiveFiltering
-    :members:
-    :exclude-members: nlmsUpBlock, rlsUpBlock, cmaUpBlock, rdeUpBlock, ddlmsUpBlock, ddrlsUpBlock, dardeUpBlock
-    :noindex:
+   * - Module
+     - Topic
+     - Content
+   * - :mod:`optic.dsp.core`
+     - Core functions
+     - Filtering, pulse shaping, resampling, normalization, noise and signal conditioning.
+   * - :mod:`optic.dsp.synchronization`
+     - Synchronization
+     - Alignment of the received signal with a reference sequence.
+   * - :mod:`optic.dsp.clockRecovery`
+     - Clock recovery
+     - Gardner timing recovery and interpolation.
+   * - :mod:`optic.dsp.equalization`
+     - Equalization
+     - Dispersion compensation, digital backpropagation, MIMO, FFE, DFE, Volterra and MLSE.
+   * - :mod:`optic.dsp.adaptiveFiltering`
+     - Adaptive filtering
+     - Update rules of the adaptive equalizers: CMA, RDE, LMS and RLS.
+   * - :mod:`optic.dsp.carrierRecovery`
+     - Carrier recovery
+     - Frequency offset and phase recovery: BPS, DD-PLL, EKF and Viterbi & Viterbi.
+   * - :mod:`optic.dsp.estimation`
+     - Parameter estimation
+     - Estimators of noise, laser and receiver parameters.
+   * - :mod:`optic.dsp.coreGPU`
+     - Core functions (GPU)
+     - Filtering and convolution on NVIDIA GPUs.
+   * - :mod:`optic.dsp.carrierRecoveryGPU`
+     - Carrier recovery (GPU)
+     - Blind phase search on NVIDIA GPUs.
 
-.. automodule:: optic.dsp.equalization
-    :members:
-    :exclude-members: 
-    :noindex:
+.. toctree::
+   :hidden:
 
-.. automodule:: optic.dsp.estimation
-    :members:
-    :noindex:
-
-.. automodule:: optic.dsp.coreGPU
-    :members:
-    :noindex:
-
-.. automodule:: optic.dsp.carrierRecovery
-    :members:
-    :noindex:
-
-.. automodule:: optic.dsp.carrierRecoveryGPU
-    :members:
-    :noindex:
-
-.. automodule:: optic.dsp.clockRecovery
-    :members:
-    :noindex:
-
-.. automodule:: optic.dsp.synchronization
-    :members:
-    :noindex:
+   Core functions <optic.dsp.core>
+   Synchronization <optic.dsp.synchronization>
+   Clock recovery <optic.dsp.clockRecovery>
+   Equalization <optic.dsp.equalization>
+   Adaptive filtering <optic.dsp.adaptiveFiltering>
+   Carrier recovery <optic.dsp.carrierRecovery>
+   Parameter estimation <optic.dsp.estimation>
+   Core functions (GPU) <optic.dsp.coreGPU>
+   Carrier recovery (GPU) <optic.dsp.carrierRecoveryGPU>
