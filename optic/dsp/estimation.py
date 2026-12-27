@@ -11,6 +11,10 @@ DSP algorithms for parameter estimation (:mod:`optic.dsp.estimation`)
    wlIdentifiabilityIndex   -- Check whether the received signal allows receiver IQ impairments to be separated from the transmitted signal.
    estimateIQSkewRef        -- Estimate the time skew between the Q and I components of each received mode using a reference signal.
    estimateNoiseVar         -- Estimate the variance of the additive noise from the moments of the received symbols.
+   estimateLaserModel       -- Estimate an equivalent model of the phase and amplitude noise of the lasers from a training sequence.
+   carrierPeriodograms      -- Periodograms of the phase and amplitude noise of the carrier.
+   vectorToLaserModel       -- Convert the vector of parameters used in the optimization to a model of the lasers.
+   whittleCost              -- Cost function used to fit the model of the lasers to the periodograms.
 """
 
 """Estimators of physical/device parameters from simulated or experimental data."""
@@ -18,10 +22,12 @@ import logging as logg
 
 import numpy as np
 import scipy.constants as const
-from scipy.optimize import least_squares
+from scipy.optimize import least_squares, minimize
 from scipy.signal import correlate
 
-from optic.dsp.core import compensateIQSkew
+from optic.dsp.core import compensateIQSkew, movingAverage
+from optic.models.laserDynamics import carrierNoiseSpectra
+from optic.utils import parameters
 
 
 def _zToIQParams(g, phi):
@@ -901,3 +907,337 @@ def estimateNoiseVar(sigIn, constSymb, px, SNR=None):
     sigOut = sigIn * np.sqrt((1 + noiseVar) / power)
 
     return sigOut, noiseVar
+
+
+def estimateLaserModel(sigIn, symbTx, Ts, maxLasers=2, fMin=2e6):
+    r"""
+    Estimate an equivalent model of the phase and amplitude noise of the lasers.
+
+    Parameters
+    ----------
+    sigIn : complex-valued np.array
+        Received symbols of the training sequence, with shape (nSymbols, nModes) or
+        (nSymbols,), with at least 1024 symbols. Several thousands are recommended. All the modes must be affected by the same lasers.
+    symbTx : complex-valued np.array
+        Transmitted symbols, synchronized with `sigIn`. Zeros are not allowed.
+    Ts : float
+        Symbol period [s].
+    maxLasers : int, optional
+        Maximum number of lasers with relaxation oscillations. [default: 2]
+    fMin : float, optional
+        Lowest frequency used [Hz]. The noise below it is attributed to the drift of the
+        frequency offset. [default: 2 MHz]
+
+    Returns
+    -------
+    model : optic.utils.parameters object
+        Estimated model, or None if the inputs are invalid.
+
+        - model.lw0 : linewidth of the phase noise that is a random walk [Hz].
+        - model.lw, model.alpha, model.fR, model.K : lists with the parameters of each laser with relaxation oscillations (see :func:`optic.models.devices.semiconductorLaser`), empty if they were not detected. The sign of alpha is positive for lasers of the transmitter and negative for local oscillators.
+        - model.noiseVar : variance of the additive noise of each mode, for a signal with unit power.
+
+    Notes
+    -----
+    Without the modulation, which is known, the phase :math:`\phi_n` and the amplitude
+    :math:`1 + \rho_n` of the carrier can be measured symbol by symbol (see
+    :func:`carrierPeriodograms`), with an additive noise. The algorithm finds the parameters of
+    the lasers whose theoretical spectra (see :func:`optic.models.laserDynamics.carrierNoiseSpectra`)
+    are the most likely, given the measured ones. Each parameter has a visible effect on the
+    spectra:
+
+    - :math:`f_R` is the position of the peak due to the relaxation oscillations, and :math:`K`
+      gives its width;
+    - the height of the peak in the spectrum of the amplitude gives the power of the
+      spontaneous emission, and the ratio between the peaks of the phase and of the amplitude
+      gives :math:`|\alpha|`;
+    - the sign of the cross-spectrum gives the sign of :math:`\alpha`, i.e., it tells whether
+      the laser is in the transmitter or in the receiver;
+    - the spectrum of the amplitude at high frequencies gives the variance of the noise.
+
+    Models with 0, 1, ..., `maxLasers` lasers with relaxation oscillations are fitted, with the
+    minimization of :func:`whittleCost`, :math:`J`. More parameters always reduce :math:`J`, even
+    if they only describe the randomness of the measurement. Therefore, the model with the
+    smallest Bayesian information criterion is selected,
+
+    .. math::
+        BIC = 2J + n_{par}\ln n_{freq}. \tag{1}
+
+    As :math:`J` has several local minima, the minimization starts from the best points of a grid.
+
+    It is an equivalent model: it reproduces the statistics of the carrier, but its parameters
+    are not necessarily the ones of each laser. For example, if two lasers have the same
+    :math:`f_R`, different divisions of the noise between them give almost the same spectra. The
+    duration of the training sequence limits the resolution in frequency,
+    :math:`1/(n_{symb}T_s)`, which should be smaller than the width of the peak,
+    :math:`Kf_R^2/(2\pi)`.
+
+    References
+    ----------
+    [1] P. Whittle, "Estimation and information in stationary time series," Arkiv för Matematik, vol. 2, no. 5, pp. 423-434, 1953, doi: 10.1007/BF02590998.
+
+    [2] G. Schwarz, "Estimating the dimension of a model," The Annals of Statistics, vol. 6, no. 2, pp. 461-464, 1978, doi: 10.1214/aos/1176344136.
+
+    [3] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
+    """
+    sigIn = sigIn.reshape(len(sigIn), -1)
+    symbTx = symbTx.reshape(len(symbTx), -1)
+
+    if sigIn.shape != symbTx.shape or len(sigIn) < 1024:
+        logg.error("The training sequence must have at least 1024 symbols of each mode.")
+        return None
+    if np.any(symbTx == 0):
+        logg.error("The training sequence must not have symbols equal to zero.")
+        return None
+
+    symbTx = symbTx / np.sqrt(np.mean(np.abs(symbTx) ** 2, axis=0))
+    f, count, Iphi, Irho, Icross, floor = carrierPeriodograms(sigIn, symbTx, Ts, fMin)
+    data = (f, count, Iphi, Irho, Icross, Ts)
+
+    # initial values and bounds of the logarithms of lw0 and of the noise floor
+    noise = np.mean(floor)
+    theta = np.log([100e3, noise])
+    bounds = [(0, np.log(1e9)), (np.log(noise / 30), np.log(3 * noise))]
+
+    # the same for log(lwST), alpha, log(fR) and log(K) of each laser
+    boundsLaser = [
+        (np.log(10), np.log(1e8)),
+        (-20, 20),
+        (np.log(50e6), np.log(1 / (4 * Ts))),
+        (np.log(1e-12), np.log(1e-7)),
+    ]
+    grid = [
+        [np.log(lwST), alpha, np.log(fR), np.log(K)]
+        for lwST in (10e3, 50e3)
+        for alpha in (-3, 3)
+        for fR in np.geomspace(200e6, 1 / (4 * Ts), 40)
+        for K in (0.1e-9, 0.5e-9)
+    ]
+
+    bestBIC = np.inf
+    for nLasers in range(maxLasers + 1):
+        if nLasers == 0:
+            starts = [theta]
+        else:
+            # add a laser to the previous model
+            starts = [np.concatenate((theta, laser)) for laser in grid]
+            if nLasers > 1:
+                # two lasers can have the same resonance frequency: divide the noise of the
+                # last one between the transmitter and the receiver
+                halved = theta - np.log(2) * (np.arange(len(theta)) == len(theta) - 4)
+                starts.append(np.concatenate((halved, halved[-4:] * [1, -1, 1, 1])))
+            bounds = bounds + boundsLaser
+
+            costs = [whittleCost(start, *data) for start in starts]
+            best = list(np.argsort(costs)[:3])
+            if nLasers > 1:
+                best.append(len(starts) - 1)
+            starts = [starts[i] for i in best]
+
+        fits = [
+            minimize(whittleCost, start, args=data, method="L-BFGS-B", bounds=bounds)
+            for start in starts
+        ]
+        fit = min(fits, key=lambda result: result.fun)
+        theta = fit.x
+
+        BIC = 2 * fit.fun + len(theta) * np.log(np.sum(count))
+        if BIC < bestBIC:
+            bestBIC = BIC
+            model, noise = vectorToLaserModel(theta)
+
+    # noise of each mode: the floor also has a small contribution of the lasers, common to
+    # all the modes. The division by |s|^2 increased the noise by E[1/|s|^2]/2.
+    noise = np.maximum(noise + floor - np.mean(floor), noise / 10)
+    model.noiseVar = 2 * noise / np.mean(1 / np.abs(symbTx) ** 2, axis=0)
+
+    logg.info(f"Estimated SNR (dB): {np.round(-10*np.log10(model.noiseVar), 2)}")
+    logg.info(f"Linewidth of the Lorentzian phase noise: {model.lw0/1e3:.1f} kHz")
+    for lw, alpha, fR, K in zip(model.lw, model.alpha, model.fR, model.K):
+        logg.info(
+            f"Laser with relaxation oscillations: lw = {lw/1e3:.1f} kHz, "
+            f"alpha = {alpha:.2f}, fR = {fR/1e9:.3f} GHz, K = {K*1e9:.3f} ns"
+        )
+
+    return model
+
+
+def vectorToLaserModel(theta):
+    """
+    Convert the vector of parameters used in the optimization to a model of the lasers.
+
+    Parameters
+    ----------
+    theta : np.array
+        Logarithms of lw0 and of the noise floor, followed by the logarithm of the
+        Schawlow-Townes linewidth, alpha, log(fR) and log(K) of each laser. The logarithms
+        keep the parameters positive and with similar magnitudes.
+
+    Returns
+    -------
+    model : optic.utils.parameters object
+        Model of the lasers (see :func:`estimateLaserModel`), without the variance of the noise.
+    noise : float
+        Noise floor of the measured amplitude.
+    """
+    lasers = theta[2:].reshape(-1, 4)
+    alpha = lasers[:, 1]
+
+    model = parameters()
+    model.lw0 = np.exp(theta[0])
+    model.lw = list(np.exp(lasers[:, 0]) * (1 + alpha**2))
+    model.alpha = list(alpha)
+    model.fR = list(np.exp(lasers[:, 2]))
+    model.K = list(np.exp(lasers[:, 3]))
+
+    return model, np.exp(theta[1])
+
+
+def carrierPeriodograms(sigIn, symbTx, Ts, fMin=2e6, nAvg=9, resolution=0.004):
+    r"""
+    Periodograms of the phase and amplitude noise of the carrier, for known symbols.
+
+    Parameters
+    ----------
+    sigIn : complex-valued np.array
+        Received symbols, with shape (nSymbols, nModes).
+    symbTx : complex-valued np.array
+        Transmitted symbols, with unit average power and the same shape.
+    Ts : float
+        Symbol period [s].
+    fMin : float, optional
+        Lowest frequency used [Hz]. [default: 2 MHz]
+    nAvg : int, optional
+        Length of the moving average that gives the reference phase. [default: 9]
+    resolution : float, optional
+        Relative width of the groups of frequencies that are averaged. [default: 0.004]
+
+    Returns
+    -------
+    f : np.array
+        Average frequency of each group [Hz].
+    count : np.array
+        Number of frequencies of each group.
+    Iphi, Irho, Icross : np.array
+        Periodograms of the phase increments and of the amplitude noise, and
+        cross-periodogram, averaged over the modes.
+    floor : np.array
+        Average periodogram of the amplitude above a quarter of the symbol rate, for each mode.
+
+    Notes
+    -----
+    The product :math:`u_n = y_ns_n^*` of the received symbol and the conjugate of the
+    transmitted one has the phase of the carrier. As the phase of a single symbol can be very
+    noisy, its unwrapping would fail. A reference :math:`\phi^{ref}_n`, given by the unwrapped
+    phase of a short moving average of :math:`u_n`, is removed before the calculation:
+
+    .. math::
+        v_n = u_ne^{-j\phi^{ref}_n}, \qquad \phi_n = \phi^{ref}_n + \arg\{v_n\}, \qquad
+        1 + \rho_n = \frac{\mathrm{Re}\{v_n\}}{g|s_n|^2}, \tag{1}
+
+    where :math:`g` normalizes the average amplitude. The phase is not stationary, but its
+    increments are. The average increment, due to the frequency offset, is removed. From the
+    DFTs :math:`X_\phi` and :math:`X_\rho` of the increments and of :math:`\rho_n`, with a Hann
+    window,
+
+    .. math::
+        I_\phi = |X_\phi|^2, \qquad I_\rho = |X_\rho|^2, \qquad I_{\phi\rho} = X_\phi X_\rho^*.
+        \tag{2}
+
+    Neighbor frequencies are averaged to reduce the number of points. The width of the groups
+    is proportional to the frequency, e.g. 4 MHz at 1 GHz.
+    """
+    u = sigIn * np.conj(symbTx)
+    phaseRef = np.unwrap(np.angle(movingAverage(u, nAvg)), axis=0)
+    v = u * np.exp(-1j * phaseRef)
+    energy = np.abs(symbTx) ** 2
+
+    increments = np.diff(phaseRef + np.angle(v), axis=0)
+    rho = v.real / energy * np.mean(energy, axis=0) / np.mean(v.real, axis=0)
+    rho = rho[:-1]
+
+    N = len(increments)
+    window = np.hanning(N)[:, None]
+    window = window / np.sqrt(np.sum(window**2))
+    ind = np.arange(1, N // 2)
+    Xphi = np.fft.fft(window * (increments - np.mean(increments, axis=0)), axis=0)[ind]
+    Xrho = np.fft.fft(window * (rho - np.mean(rho, axis=0)), axis=0)[ind]
+    f = ind / (N * Ts)
+
+    floor = np.mean(np.abs(Xrho[f > 1 / (4 * Ts)]) ** 2, axis=0)
+
+    # average the modes and the frequencies of each group
+    used = f >= fMin
+    f = f[used]
+    group = np.floor(np.log(f / f[0]) / resolution).astype(int)
+    _, group, count = np.unique(group, return_inverse=True, return_counts=True)
+
+    spectra = [
+        np.mean(np.abs(Xphi) ** 2, axis=1)[used],
+        np.mean(np.abs(Xrho) ** 2, axis=1)[used],
+        np.mean(Xphi * np.conj(Xrho), axis=1)[used],
+    ]
+    Iphi, Irho = [np.bincount(group, I) / count for I in spectra[:2]]
+    Icross = (
+        np.bincount(group, spectra[2].real) + 1j * np.bincount(group, spectra[2].imag)
+    ) / count
+
+    return np.bincount(group, f) / count, count, Iphi, Irho, Icross, floor
+
+
+def whittleCost(theta, f, count, Iphi, Irho, Icross, Ts):
+    r"""
+    Negative log-likelihood of the periodograms of the carrier, given a model of the lasers.
+
+    Parameters
+    ----------
+    theta : np.array
+        Parameters of the model (see :func:`vectorToLaserModel`).
+    f, count, Iphi, Irho, Icross : np.array
+        Periodograms (see :func:`carrierPeriodograms`).
+    Ts : float
+        Symbol period [s].
+
+    Returns
+    -------
+    float
+        Cost, which is minimal for the most likely model.
+
+    Notes
+    -----
+    For a long sequence, the DFTs of the increments of the phase and of the amplitude at each
+    frequency are approximately Gaussian and independent of the ones at the other frequencies,
+    with covariance
+
+    .. math::
+        :nowrap:
+
+        \begin{equation}
+            \mathbf{S} = \begin{bmatrix} S_\phi + r|e^{j\omega T_s} - 1|^2 & S_{\phi\rho} \\
+            S_{\phi\rho}^* & S_\rho + r \end{bmatrix}, \tag{1}
+        \end{equation}
+
+    where :math:`r` is the variance of the additive noise in each quadrature. The noise of the
+    phase is filtered by the difference between consecutive symbols. The negative
+    log-likelihood is, except for a constant [1],
+
+    .. math::
+        J = \sum_f \ln\det\mathbf{S} + \mathrm{tr}\{\mathbf{S}^{-1}\mathbf{I}\}, \tag{2}
+
+    where :math:`\mathbf{I}` is the matrix with the measured periodograms. In the scalar case,
+    each term, :math:`\ln S + I/S`, is minimal for :math:`S = I`. The logarithm penalizes models
+    with more noise than the measured one, and the ratio the ones with less noise.
+
+    References
+    ----------
+    [1] P. Whittle, "Estimation and information in stationary time series," Arkiv för Matematik, vol. 2, no. 5, pp. 423-434, 1953, doi: 10.1007/BF02590998.
+    """
+    model, noise = vectorToLaserModel(theta)
+    Sphi, Srho, Scross = carrierNoiseSpectra(f, model, Ts)
+    Sphi = Sphi + noise * np.abs(np.exp(2j * np.pi * f * Ts) - 1) ** 2
+    Srho = Srho + noise
+
+    det = Sphi * Srho - np.abs(Scross) ** 2
+    trace = (Srho * Iphi + Sphi * Irho - 2 * np.real(np.conj(Scross) * Icross)) / det
+
+    return np.sum(count * (np.log(det) + trace))

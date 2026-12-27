@@ -11,6 +11,8 @@ State-space model of semiconductor lasers (:mod:`optic.models.laserDynamics`)
    minStableDamping     -- Smallest K factor that gives a stable Euler-Maruyama discretization.
    laserNoiseSpectra    -- Theoretical spectra of the frequency and intensity noise.
    kalmanLaserModel     -- Matrices of the model of the laser used by the EKF.
+   carrierNoiseSpectra  -- Spectra of the phase and amplitude noise of a carrier affected by several lasers.
+   equivalentLaserModel -- Matrices of the model of a carrier affected by several lasers, used by the EKF.
    covarianceSqrt       -- Square root of a covariance matrix, which can be singular.
    runStateSpace        -- Calculate the states of a discrete-time linear system.
 """
@@ -357,6 +359,166 @@ def laserNoiseSpectra(f, lw, alpha, fR, K, fCross=0, gammaI=0):
     return Sf, RIN
 
 
+def carrierNoiseSpectra(f, model, Ts):
+    r"""
+    Spectra of the phase and amplitude noise of a carrier affected by several lasers.
+
+    Parameters
+    ----------
+    f : np.array
+        Frequencies [Hz], larger than zero.
+    model : optic.utils.parameters object
+        Equivalent model of the lasers.
+
+        - model.lw0 : linewidth of the phase noise that is a random walk [Hz].
+        - model.lw, model.alpha, model.fR, model.K : lists with the parameters of each laser with relaxation oscillations (see :func:`laserStateSpace`). The sign of alpha is negative for the local oscillator.
+    Ts : float
+        Symbol period [s].
+
+    Returns
+    -------
+    Sphi : np.array
+        Two-sided spectrum of the phase increments, :math:`\phi_{n+1} - \phi_n` [rad²].
+    Srho : np.array
+        Two-sided spectrum of the relative amplitude noise :math:`\rho_n`.
+    Scross : np.array
+        Cross-spectrum of the phase increments and of the amplitude noise.
+
+    Notes
+    -----
+    The lasers are independent, so their spectra are added. With :math:`\Gamma_i = K_if_{R,i}^2`,
+    the solution of the rate equations of the laser :math:`i` in the frequency domain is (see
+    :func:`laserStateSpace`)
+
+    .. math::
+        \dot{\phi}_i = F_{\phi,i} + H_{\phi,i}F_{\rho,i}, \qquad \rho_i = H_{\rho,i}F_{\rho,i}, \tag{1}
+
+    .. math::
+        H_{\phi,i} = \frac{-\alpha_i\omega_{R,i}^2}{\omega_{R,i}^2 - \omega^2 + j\omega\Gamma_i},
+        \qquad
+        H_{\rho,i} = \frac{j\omega + \Gamma_i}{\omega_{R,i}^2 - \omega^2 + j\omega\Gamma_i}. \tag{2}
+
+    The noise :math:`F_{\rho,i}` appears in both, which makes the phase and the amplitude
+    correlated. The increment of the phase is the integral of :math:`\dot{\phi}` during a symbol
+    period, i.e., a filter :math:`B(\omega) = (e^{j\omega T_s} - 1)/(j\omega)`. With
+    :math:`D_i = 2\pi\Delta\nu_i/(1 + \alpha_i^2)`, the sampled spectra are
+
+    .. math::
+        S_\phi = \frac{|B|^2}{T_s}\left[2\pi\Delta\nu_0 + \sum_i D_i(1 + |H_{\phi,i}|^2)\right],
+        \tag{3}
+
+    .. math::
+        S_\rho = \frac{1}{T_s}\sum_i D_i|H_{\rho,i}|^2, \qquad
+        S_{\phi\rho} = \frac{B}{T_s}\sum_i D_iH_{\phi,i}H_{\rho,i}^*. \tag{4}
+
+    :math:`S_\phi` and :math:`S_\rho` do not depend on the sign of :math:`\alpha_i`, but
+    :math:`S_{\phi\rho}` does. For example, for two identical lasers, one in the transmitter and
+    the other in the receiver, :math:`S_{\phi\rho} = 0`. The aliasing of the frequencies above
+    half of the symbol rate is neglected.
+
+    References
+    ----------
+    [1] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
+    """
+    omega = 2 * np.pi * f
+    increment = np.exp(1j * omega * Ts) - 1
+    B = increment / (1j * omega)
+
+    Sphi = np.full(f.shape, 2 * np.pi * model.lw0)
+    Srho = np.zeros(f.shape)
+    Scross = np.zeros(f.shape, dtype=complex)
+
+    for lw, alpha, fR, K in zip(model.lw, model.alpha, model.fR, model.K):
+        D = 2 * np.pi * lw / (1 + alpha**2)
+        omegaR, gamma = 2 * np.pi * fR, K * fR**2
+        den = omegaR**2 - omega**2 + 1j * omega * gamma
+        Hphi = -alpha * omegaR**2 / den
+        Hrho = (1j * omega + gamma) / den
+
+        Sphi += D * (1 + np.abs(Hphi) ** 2)
+        Srho += D * np.abs(Hrho) ** 2
+        Scross += D * Hphi * np.conj(Hrho)
+
+    return np.abs(B) ** 2 * Sphi / Ts, Srho / Ts, B * Scross / Ts
+
+
+def equivalentLaserModel(model, Ts, ambiguity, fCross=100e3, foStd=10e6):
+    r"""
+    Calculate the matrices of the model of a carrier affected by several lasers.
+
+    Parameters
+    ----------
+    model : optic.utils.parameters object
+        Equivalent model of the lasers (see :func:`carrierNoiseSpectra`).
+    Ts : float
+        Symbol period [s].
+    ambiguity : float
+        Phase ambiguity of the constellation [rad].
+    fCross : float, optional
+        Crossing frequency of the low-frequency noise [Hz]. [default: 100 kHz]
+    foStd : float, optional
+        Standard deviation of the initial frequency offset [Hz]. [default: 10 MHz]
+
+    Returns
+    -------
+    A, Q, P0 : np.array
+        State transition matrix, covariance of the process noise and covariance of the
+        initial state, or a single None if a parameter is invalid.
+
+    Notes
+    -----
+    The frequency offset and the phase are common to all lasers, and each laser with
+    relaxation oscillations has its own amplitude and carrier concentration. For two lasers,
+    the state is
+
+    .. math::
+        \mathbf{x} = [\Omega, \phi, \rho_1, N_1, \rho_2, N_2]^T, \tag{1}
+
+    and the amplitude of the carrier is :math:`1 + \rho_1 + \rho_2`. The equations of each laser
+    are the ones of :func:`laserStateSpace`, and the phase receives the contributions of all of
+    them,
+
+    .. math::
+        \dot{\phi} = \Omega + \sum_i\left(\alpha_i\omega_{R,i}N_i + F_{\phi,i}\right) + F_{\phi,0},
+        \tag{2}
+
+    where :math:`F_{\phi,0}` is the noise of the lasers with Lorentzian lineshape. The exact
+    discretization is always used. The initial state is defined as in :func:`kalmanLaserModel`.
+
+    References
+    ----------
+    [1] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
+    """
+    nStates = 2 + 2 * len(model.lw)
+    lwTotal = model.lw0 + np.sum(model.lw)
+
+    F = np.zeros((nStates, nStates))
+    S = np.zeros((nStates, nStates))
+    F[1, 0] = 1  # the phase is the integral of the frequency offset
+    S[0, 0] = (2 * np.pi) ** 3 * lwTotal * fCross**2
+    S[1, 1] = 2 * np.pi * model.lw0
+
+    for i, laser in enumerate(zip(model.lw, model.alpha, model.fR, model.K)):
+        Fi, Si = laserStateSpace(*laser)
+        if Fi is None:
+            return None
+        ind = slice(2 + 2 * i, 4 + 2 * i)  # positions of rho_i and N_i
+        F[1, ind] = Fi[1, 2:]
+        F[ind, ind] = Fi[2:, 2:]
+        S[ind, ind] = Si[2:, 2:]
+        S[1, 1] += Si[1, 1]
+
+    A, Q = discretizeStateSpace(F, S, Ts, "exact")
+
+    P0 = np.zeros((nStates, nStates))
+    P0[0, 0] = (2 * np.pi * foStd) ** 2
+    P0[1, 1] = ambiguity**2 / 12
+    if nStates > 2:
+        P0[2:, 2:] = solve_discrete_lyapunov(A[2:, 2:], Q[2:, 2:])
+
+    return np.ascontiguousarray(A), np.ascontiguousarray(Q), P0
+
+
 def covarianceSqrt(C):
     r"""
     Calculate a square root of a covariance matrix, which can be singular.
@@ -445,6 +607,11 @@ def kalmanLaserModel(param, Ts, ambiguity):
     By default, :math:`\alpha = 0`, i.e. the laser has a Lorentzian lineshape. In this case, the
     relaxation oscillations do not affect the phase, and the exact discretization is always
     used, so that the filter is stable for any symbol rate.
+
+    The received signal depends on the conjugate of the field of the local oscillator.
+    Therefore, for a noisy local oscillator, the phase of the signal is :math:`-\phi`, while its
+    amplitude is still :math:`1 + \rho`. This is equivalent to a laser in the transmitter with
+    the opposite sign of :math:`\alpha`, i.e. a negative value.
 
     The initial phase is uniformly distributed within the ambiguity :math:`\theta` of the
     constellation, which gives the variance :math:`\theta^2/12`. The relaxation oscillations

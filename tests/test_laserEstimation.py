@@ -1,0 +1,139 @@
+"""Tests of the estimation of the model of the lasers from a training sequence."""
+import numpy as np
+import pytest
+from scipy.signal import csd, welch
+
+from optic.comm.modulation import grayMapping
+from optic.dsp.core import pnorm
+from optic.dsp.estimation import estimateLaserModel
+from optic.models.devices import basicLaserModel, semiconductorLaser
+from optic.models.laserDynamics import (
+    carrierNoiseSpectra,
+    equivalentLaserModel,
+    kalmanLaserModel,
+    laserNoiseSpectra,
+)
+from optic.utils import parameters
+
+Rs = 28e9
+laserA = {"lw": 500e3, "alpha": 3, "fR": 1e9, "K": 0.1e-9}
+laserB = {"lw": 300e3, "alpha": 4, "fR": 2.2e9, "K": 0.3e-9}
+
+
+def params(**kwargs):
+    param = parameters()
+    for name, value in kwargs.items():
+        setattr(param, name, value)
+    return param
+
+
+def field(laser, nSymbols, seed):
+    """Normalized field of a laser, which is ideal if laser is None."""
+    if laser is None:
+        return np.ones(nSymbols)
+    model = semiconductorLaser if "fR" in laser else basicLaserModel
+    return model(params(Fs=Rs, Ns=nSymbols, P=30, seed=seed, **laser))
+
+
+def transmit(tx, lo, SNR=24, nSymbols=60000, M=64):
+    """Received and transmitted symbols of two polarizations, for given lasers."""
+    rng = np.random.default_rng(3)
+    symbTx = pnorm(grayMapping(M, "qam"))[rng.integers(0, M, (nSymbols, 2))]
+    noise = rng.normal(size=(nSymbols, 2)) + 1j * rng.normal(size=(nSymbols, 2))
+    carrier = field(tx, nSymbols, 1) * np.conj(field(lo, nSymbols, 2))
+    return symbTx * carrier[:, None] + 10 ** (-SNR / 20) / np.sqrt(2) * noise, symbTx
+
+
+def lasersModel(lw0, *lasers):
+    model = params(lw0=lw0)
+    for name in ("lw", "alpha", "fR", "K"):
+        setattr(model, name, [laser[name] for laser in lasers])
+    return model
+
+
+# ------------------------------------------------------------------------ equivalent model
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_equivalent_model_of_one_laser_is_the_one_of_the_rate_equations(sign):
+    expected = kalmanLaserModel(
+        params(**{**laserA, "alpha": sign * 3, "discretization": "exact"}), 1 / Rs, np.pi / 2
+    )
+    model = lasersModel(0, {**laserA, "alpha": sign * 3})
+    for matrix, ref in zip(equivalentLaserModel(model, 1 / Rs, np.pi / 2), expected):
+        np.testing.assert_allclose(matrix, ref, rtol=1e-9, atol=1e-14)
+
+
+def test_theoretical_spectra():
+    f = np.linspace(50e6, 3e9, 200)
+    model = lasersModel(0, laserA)
+    Sphi, Srho, _ = carrierNoiseSpectra(f, model, 1 / Rs)
+
+    # one-sided spectra of the frequency [Hz^2/Hz] and of the intensity (4 times the amplitude)
+    Sf, RIN = laserNoiseSpectra(f, **laserA)
+    np.testing.assert_allclose(2 * Sphi * Rs / (2 * np.pi) ** 2 / np.sinc(f / Rs) ** 2, Sf)
+    np.testing.assert_allclose(8 * Srho / Rs, RIN)
+
+
+def test_cross_spectrum_of_the_simulated_laser():
+    E = field(laserA, 2**19, 1)
+    increments, rho = np.diff(np.unwrap(np.angle(E))), np.abs(E)[:-1]
+    f, Scross = csd(rho, increments, 1, nperseg=2**13, return_onesided=False)
+    _, Srho = welch(rho, 1, nperseg=2**13, return_onesided=False)
+    band = (f * Rs > 0.9e9) & (f * Rs < 1.1e9)
+    _, SrhoTh, ScrossTh = carrierNoiseSpectra(f[band] * Rs, lasersModel(0, laserA), 1 / Rs)
+
+    assert np.sum(Srho[band]) == pytest.approx(np.sum(SrhoTh), rel=0.2)
+    error = np.sum(Scross[band]) - np.sum(ScrossTh)
+    assert np.abs(error) < 0.2 * np.sum(np.abs(ScrossTh))
+
+
+# ------------------------------------------------------------------------ estimation
+
+
+@pytest.mark.parametrize("position", ["tx", "lo"])
+@pytest.mark.parametrize("M, SNR", [(4, 12), (16, 18), (64, 24)])
+def test_parameters_of_one_laser(position, M, SNR):
+    lasers = (laserA, None) if position == "tx" else (None, laserA)
+    sig, symbTx = transmit(*lasers, SNR=SNR, M=M, nSymbols=16384)
+    model = estimateLaserModel(sig, symbTx, 1 / Rs)
+
+    assert len(model.lw) == 1
+    assert model.alpha[0] == pytest.approx(3 if position == "tx" else -3, rel=0.25)
+    assert model.fR[0] == pytest.approx(1e9, rel=0.02)
+    assert model.lw[0] == pytest.approx(500e3, rel=0.3)
+    np.testing.assert_allclose(-10 * np.log10(model.noiseVar), SNR, atol=0.5)
+
+
+def test_two_lasers_are_identified():
+    sig, symbTx = transmit(laserA, laserB, nSymbols=16384)
+    model = estimateLaserModel(sig, symbTx, 1 / Rs)
+
+    assert len(model.lw) == 2
+    order = np.argsort(model.fR)
+    np.testing.assert_allclose(np.array(model.fR)[order], [1e9, 2.2e9], rtol=0.05)
+    assert np.all(np.sign(np.array(model.alpha)[order]) == [1, -1])
+
+
+def test_lorentzian_lasers():
+    sig, symbTx = transmit({"lw": 100e3}, {"lw": 100e3}, nSymbols=16384)
+    model = estimateLaserModel(sig, symbTx, 1 / Rs)
+    assert model.lw == []
+    assert model.lw0 == pytest.approx(200e3, rel=0.3)
+
+
+def test_estimate_does_not_depend_on_scale_phase_and_frequency_offset():
+    sig, symbTx = transmit(laserA, None, nSymbols=8192)
+    ref = estimateLaserModel(sig, symbTx, 1 / Rs)
+    sigOffset = sig * np.exp(2j * np.pi * 200e6 / Rs * np.arange(8192))[:, None]
+    model = estimateLaserModel(0.01j * sigOffset, 5 * symbTx, 1 / Rs)
+
+    for name in ("alpha", "fR", "noiseVar"):
+        np.testing.assert_allclose(getattr(model, name), getattr(ref, name), rtol=0.02)
+
+
+def test_noise_of_each_mode():
+    sig, symbTx = transmit(laserA, None, SNR=60, nSymbols=16384)
+    noise = np.random.default_rng(9).normal(size=(*sig.shape, 2)) @ [1, 1j] / np.sqrt(2)
+    model = estimateLaserModel(sig + noise * 10 ** (-np.array([18, 24]) / 20), symbTx, 1 / Rs)
+    np.testing.assert_allclose(-10 * np.log10(model.noiseVar), [18, 24], atol=0.7)
