@@ -35,8 +35,8 @@ from optic.comm.modulation import detector
 from optic.dsp.core import pnorm, signalPower
 from optic.utils import dB2lin
 
-# raised when scatter_density draws an empty density map (vmax=np.nanmax)
-warnings.filterwarnings("ignore", r"All-NaN (slice|axis) encountered")
+# backends of matplotlib that only write files, i.e. do not show the figures
+FILE_BACKENDS = ("agg", "cairo", "pdf", "pgf", "ps", "svg", "template")
 
 
 # ------------------------------------------------------------------ helpers
@@ -74,6 +74,20 @@ def _figureAndAxes(fig, ax):
         return fig, fig.gca()
 
     return (ax.figure if fig is None else fig), ax
+
+
+def _showFigures(block=None):
+    """Show the open figures and update them, if the backend of matplotlib can show figures."""
+    if plt.get_backend().lower() in FILE_BACKENDS:
+        return
+
+    plt.show(block=block)
+    plt.pause(0.01)  # Allow the plot to update
+
+
+def _maxDensity(density):
+    """Maximum of a density map (number of symbols per pixel), or 1 if the map is empty."""
+    return np.max(density, initial=0, where=~np.isnan(density)) or 1
 
 
 def _formatConstellationAxes(ax):
@@ -176,8 +190,7 @@ def pconst(x, lim=True, R=1.25, pType="fancy", cmap="turbo", whiteb=True, figsiz
     if nModes > 1:
         fig.tight_layout()
 
-    plt.show()
-    plt.pause(0.01)  # Allow the plot to update
+    _showFigures()
 
     return fig, ax
 
@@ -204,15 +217,18 @@ def constHist(symb, ax, cmap="turbo", whiteb=True):
         axis of the plot.
 
     """
-    ax.scatter_density(
-        symb.real,
-        symb.imag,
-        cmap=_colormap(cmap, transparentUnder=whiteb),
-        vmin=0.25,
-        vmax=np.nanmax,
-        dpi=72,
-        downres_factor=2,
-    )
+    with warnings.catch_warnings():
+        # the density map is created with an empty image, whose limits are not defined
+        warnings.filterwarnings("ignore", "All-NaN (slice|axis) encountered")
+        ax.scatter_density(
+            symb.real,
+            symb.imag,
+            cmap=_colormap(cmap, transparentUnder=whiteb),
+            vmin=0.25,
+            vmax=_maxDensity,
+            dpi=72,
+            downres_factor=2,
+        )
 
     return ax
 
@@ -279,7 +295,7 @@ def plotColoredConst(
 
     ax.scatter(symb.real, symb.imag, c=colors[pos], marker=".", s=0.5)
     _formatConstellationAxes(ax)
-    plt.pause(0.01)  # Allow the plot to update
+    _showFigures(block=False)
 
     return fig, ax
 
@@ -552,8 +568,7 @@ def eyediagram(
         axEye.grid(alpha=0.15)
 
     if show:
-        plt.show(block=False)
-        plt.pause(0.01)  # Allow the plot to update
+        _showFigures(block=False)
 
     return [axEye.figure for axEye in axesList], axesList
 

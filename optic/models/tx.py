@@ -25,7 +25,7 @@ from optic.dsp.core import (
     upsample,
 )
 from optic.models.devices import iqm, mzm
-from optic.utils import dBm2W, parameters
+from optic.utils import dBm2W, lin2dB, parameters
 
 try:
     from optic.dsp.coreGPU import checkGPU
@@ -197,7 +197,11 @@ def simpleWDMTx(param):
         (nSymbols, param.nPolModes, param.nChannels), dtype="complex"
     )
 
-    Psig = 0
+    # powers in dBm, for the log (-inf for the channels without power)
+    with np.errstate(divide="ignore"):
+        PchdBm = lin2dB(Pch / 1e-3)
+        PsigdBm = lin2dB(np.sum(Pch) / 1e-3)
+
     seed = param.seed
 
     for indCh in tqdm(range(param.nChannels), disable=not (param.prgsBar)):
@@ -214,7 +218,8 @@ def simpleWDMTx(param):
 
         for indMode in range(param.nPolModes):
             logg.info(
-                "  mode #%d\t power: %.2f dBm" % (indMode, 10 * np.log10(PchMode / 1e-3))
+                "  mode #%d\t power: %.2f dBm"
+                % (indMode, PchdBm[indCh] - lin2dB(param.nPolModes))
             )
 
             # Generate sequence of constellation symbols
@@ -237,14 +242,9 @@ def simpleWDMTx(param):
         # include the carrier, set the optical power and add the channel to the WDM signal
         addWDMChannel(sigTxWDM, sigTxCh, phiPN, freqGrid[indCh], Fs, PchMode)
 
-        Pmode = Pch[indCh]
-        Psig += Pmode
+        logg.info("channel %d\t power: %.2f dBm\n" % (indCh, PchdBm[indCh]))
 
-        logg.info(
-            "channel %d\t power: %.2f dBm\n" % (indCh, 10 * np.log10(Pmode / 1e-3))
-        )
-
-    logg.info("total WDM signal power: %.2f dBm" % (10 * np.log10(Psig / 1e-3)))
+    logg.info("total WDM signal power: %.2f dBm" % PsigdBm)
 
     param.wdmFreqGrid = freqGrid
 

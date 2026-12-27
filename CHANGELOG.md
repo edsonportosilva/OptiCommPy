@@ -49,6 +49,9 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- **Plotting:** the functions of `optic.plot` no longer raise the warning "FigureCanvasAgg is non-interactive" with the backends of matplotlib that only write files, and `optic.plot` does not change the warning filters of the user when it is imported.
+- **Plotting:** `pconst` with `pType="fancy"` failed if there were no symbols in the visible area of the axes, e.g. after zooming in.
+- **Transmitter models:** `simpleWDMTx` raised a warning of division by zero if a channel had no power (`-np.inf` dBm).
 - **Metrics:** `theoryMI` with `symmetry=True` (default) assumed that all symbols with the same magnitude are equivalent, which is wrong for square QAM with 64 or more symbols and for probabilities that do not depend only on the magnitude. The MI of 64-QAM was overestimated by up to about 0.03 bit. The symbols are now grouped by the new function `symmetryGroups` of `optic.comm.modulation`, according to the rotations and reflections that preserve the constellation and the probabilities.
 - **Metrics:** `monteCarloGMI` and `monteCarloMI` modified the arrays of symbols given by the user, and `monteCarloMI` failed with symbol probabilities in single precision.
 - **Clock recovery:** with a negative clock drift, `gardnerClockRecovery` left one output sample equal to zero each time the delay exceeded one sample.

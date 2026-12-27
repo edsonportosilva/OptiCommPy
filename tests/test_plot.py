@@ -19,11 +19,11 @@ import pytest  # noqa: E402
 
 from optic import plot as oplot  # noqa: E402
 
-pytestmark = [
-    pytest.mark.filterwarnings("ignore:FigureCanvasAgg is non-interactive"),
-    # raised by mpl_scatter_density when it draws (also filtered by optic.plot)
-    pytest.mark.filterwarnings("ignore:All-NaN (slice|axis) encountered"),
-]
+pytestmark = pytest.mark.filterwarnings(
+    # the plots should not raise these warnings, even without a display
+    "error:FigureCanvasAgg is non-interactive",
+    "error:All-NaN (slice|axis) encountered",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -120,6 +120,24 @@ class TestPconst:
 
         line = ax.get_lines()[0]
         assert np.mean(line.get_xdata() ** 2 + line.get_ydata() ** 2) == pytest.approx(1.0)
+
+    @pytest.mark.parametrize("pType", ["fast", "fancy"])
+    @pytest.mark.parametrize("empty", [False, True])
+    def test_figure_is_drawn_without_warnings(self, pType, empty):
+        fig, ax = oplot.pconst(qamSymbols(), pType=pType)
+        if empty:  # no symbols in the visible area
+            ax.set_xlim(10, 11)
+
+        fig.canvas.draw()
+
+    @pytest.mark.parametrize("backend, shown", [("agg", False), ("QtAgg", True), ("inline", True)])
+    def test_figures_are_shown_only_by_interactive_backends(self, backend, shown):
+        with mock.patch.object(plt, "get_backend", return_value=backend), mock.patch.object(
+            plt, "show"
+        ) as show, mock.patch.object(plt, "pause") as pause:
+            oplot.pconst(qamSymbols(), pType="fast")
+
+        assert show.called == pause.called == shown
 
     def test_figsize(self):
         fig, _ = oplot.pconst(qamSymbols(), pType="fast", figsize=(7, 3))
