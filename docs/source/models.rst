@@ -39,6 +39,10 @@ Physical Models
     :members:
     :noindex:
 
+.. automodule:: optic.models.egnModel
+    :members:
+    :noindex:
+
 .. automodule:: optic.models.perturbation
     :members:
     :noindex:

@@ -21,6 +21,7 @@ Metrics for signal and performance characterization (:mod:`optic.comm.metrics`)
    calcLinOSNR              -- Calculate the OSNR evolution in a multi-span fiber transmission system
    calcOSNRfromPSD          -- Calculate the OSNR from power spectral density (PSD) data
    GNmodelNyquistWDM        -- Calculate the nonlinear interference power of a Nyquist WDM link with the GN model
+   EGNmodelNyquistWDM       -- Calculate the nonlinear interference power of a Nyquist WDM link with the EGN model
    aseNyquistWDM            -- Calculate the accumulated ASE noise power in a multi-span EDFA link
    GNmodelOSNR              -- Calculate the OSNR of a Nyquist WDM link as a function of the launch power
    calcTDECQ                -- Calculate the TDECQ (transmitter and dispersion eye closure quaternary) of a 4-PAM signal
@@ -40,6 +41,7 @@ from scipy.special import erfc, erfcinv
 
 from optic.comm.modulation import (
     demodulateGray,
+    excessMoments,
     grayBitMap,
     grayMapping,
     minEuclid,
@@ -57,6 +59,7 @@ from optic.dsp.core import (
     signalPower,
     toColumns,
 )
+from optic.models.egnModel import nliSpectrumEGN
 from optic.utils import dB2lin, dBm2W, lin2dB, llr2bitProb, parameters
 
 
@@ -1581,7 +1584,8 @@ def GNmodelNyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc):
     it. Compared with the numerical integration of [1], Eq. (2), the error is below 0.4 dB for
     spans of 80 and 100 km, and the NLI is underestimated by about 0.6 dB for spans of 50 km
     with 0.2 dB/km. The model assumes signals with Gaussian statistics, and overestimates the
-    NLI of the QAM formats, mainly in the first spans.
+    NLI of the QAM formats, mainly in the first spans. The EGN model
+    (:func:`EGNmodelNyquistWDM`) removes this assumption.
 
     Examples
     --------
@@ -1630,6 +1634,121 @@ def GNmodelNyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc):
     ϵ = (3 / 10) * np.log(1 + (6 / Ls) * LeffAsymp / asinhTerm)
 
     return Ns ** (1 + ϵ) * psdNLI * Bref
+
+
+def EGNmodelNyquistWDM(
+    Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc, M=None, constType="qam", px=None
+):
+    r"""
+    Calculate the nonlinear interference power of a Nyquist WDM link with the EGN model.
+
+    Parameters
+    ----------
+    Bch : scalar
+        Bandwidth of each channel [Hz] (equal to the symbol rate for Nyquist pulses).
+    Nch : int
+        Number of WDM channels.
+    Δf : scalar
+        Channel spacing [Hz], not lower than Bch.
+    α : scalar
+        Fiber attenuation coefficient [dB/km].
+    γ : scalar
+        Fiber nonlinear coefficient [1/W/km].
+    Ls : scalar
+        Span length [km].
+    Ns : int or np.array
+        Number of spans.
+    Ptx : scalar or np.array
+        Launch power per channel [dBm].
+    D : scalar
+        Fiber dispersion parameter [ps/nm/km].
+    Bref : scalar
+        Reference noise bandwidth [Hz].
+    Fc : scalar
+        Central optical frequency [Hz].
+    M : int, optional
+        Order of the modulation format of the channels. It is required, unless constType is 'gaussian'.
+    constType : string, optional
+        Modulation type (see :func:`optic.comm.modulation.grayMapping`), or 'gaussian' for symbols with
+        Gaussian distribution. The default is 'qam'.
+    px : np.array, optional
+        Probabilities of the symbols. If None, a uniform distribution is used.
+
+    Returns
+    -------
+    Pnli : scalar or np.array
+        Power of the nonlinear interference noise [W] in the bandwidth Bref,
+        accumulated over Ns spans.
+
+    Notes
+    -----
+    The GN model assumes that the signal has Gaussian statistics, and overestimates the nonlinear
+    interference (NLI) of the QAM formats. The enhanced GN (EGN) model removes this assumption
+    with a correction that depends on the constellation ([1], Eqs. (1) and (5)). For channels with
+    launch power :math:`P`, the power of the NLI in the center channel is
+
+    .. math::
+        P_{NLI} = P^3\frac{B_{ref}}{B_{ch}}\int_{-B_{ch}/2}^{B_{ch}/2}\left[\kappa_{GN}(f)
+        + \Phi\,\kappa_\Phi(f) + \Psi\,\kappa_\Psi(f)\right]df, \tag{1}
+
+    where :math:`\Phi` and :math:`\Psi` are given by :func:`optic.comm.modulation.excessMoments`, and
+    the functions :math:`\kappa(f)`, which include the self-, cross- and multi-channel interference,
+    are integrated numerically by :func:`optic.models.egnModel.nliSpectrumEGN`.
+
+    Differently from :func:`GNmodelNyquistWDM`, which uses closed-form expressions and the power spectral
+    density at the center of the channel, the NLI is averaged over the bandwidth of the channel, as it is
+    by a matched filter. With constType = 'gaussian', the result is the numerical integration of the GN model.
+
+    The model assumes identical spans, whose loss is exactly compensated by EDFAs, two
+    polarizations with independent symbols and channels with rectangular spectra, equal powers and equal modulation
+    formats. The accuracy is lower in the first spans. The power of the NLI includes the nonlinear
+    phase noise, part of which can be compensated by the carrier phase recovery of the receiver. In
+    this case, the NLI after the DSP is lower than the prediction (by less than 1 dB in
+    simulations of the link of the example below with 16-QAM).
+
+    Examples
+    --------
+    NLI power, in dBm, of a link with 10 spans of 80 km and 11 channels of 32 GBd, with launch power of
+    0 dBm per channel, for QPSK, 64-QAM and Gaussian symbols:
+
+    >>> link = (32e9, 11, 37.5e9, 0.2, 1.3, 80, 10, 0, 16, 12.5e9, 193.1e12)
+    >>> Pnli = [EGNmodelNyquistWDM(*link, M=4), EGNmodelNyquistWDM(*link, M=64),
+    ...         EGNmodelNyquistWDM(*link, constType="gaussian")]
+    >>> np.round(10 * np.log10(np.array(Pnli) / 1e-3), 1)
+    array([-26.5, -25.5, -24.1])
+
+    References
+    ----------
+    [1] A. Carena, G. Bosco, V. Curri, Y. Jiang, P. Poggiolini, e F. Forghieri, “EGN model of non-linear fiber propagation”, Optics Express, vol. 22, nº 13, p. 16335–16362, jun. 2014, doi: 10.1364/OE.22.016335.
+    """
+    if Δf < Bch:
+        raise ValueError("The channel spacing should not be lower than the channel bandwidth.")
+
+    if constType.lower() == "gaussian":
+        Φ, Ψ = 0, 0
+    elif M is None:
+        raise ValueError("The EGN model requires the order M of the modulation format.")
+    else:
+        Φ, Ψ = excessMoments(grayMapping(M, constType), px)
+
+    # with λ in km and c in km/s, β2 is given in s²/km
+    c_kms = const.c / 1e3  # speed of light (vacuum) in km/s
+    λ = c_kms / Fc  # wavelength in km
+    β2 = -(D * λ**2) / (2 * np.pi * c_kms)
+    α = α / (10 * np.log10(np.e))  # power attenuation coefficient in 1/km
+
+    # average over the bandwidth of the channel, with Gauss-Legendre quadrature
+    nodes, weights = np.polynomial.legendre.leggauss(12)
+
+    # power spectral density of the NLI for a launch power of 1 W
+    psdNLI = np.zeros(np.shape(Ns))
+    for ind, nSpans in np.ndenumerate(Ns):
+        kGN, kΦ, kΨ = nliSpectrumEGN(
+            nodes * Bch / 2, Bch, Nch, Δf, α, β2, γ, Ls, int(nSpans)
+        )
+        psdNLI[ind] = np.sum(weights * (kGN + Φ * kΦ + Ψ * kΨ)) / 2
+
+    return psdNLI[()] * dBm2W(Ptx) ** 3 * Bref
 
 
 def aseNyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
@@ -1698,6 +1817,10 @@ def GNmodelOSNR(
     OSNRstart=np.inf,
     lossIn=0,
     lossOut=0,
+    model="GN",
+    M=None,
+    constType="qam",
+    px=None,
 ):
     r"""
     Calculate the OSNR of a Nyquist WDM link as a function of launch power.
@@ -1730,6 +1853,16 @@ def GNmodelOSNR(
         Extra loss before each EDFA [dB]. The default is 0.
     lossOut : scalar, optional
         Extra loss after each EDFA [dB]. The default is 0.
+    model : string, optional
+        Model of the nonlinear interference: 'GN' (closed-form expressions, independent
+        of the modulation format) or 'EGN' (numerical integration, with the statistics of the
+        modulation format). The default is 'GN'.
+    M : int, optional
+        Order of the modulation format. Required by the EGN model.
+    constType : string, optional
+        Modulation type, used by the EGN model. The default is 'qam'.
+    px : np.array, optional
+        Probabilities of the symbols, used by the EGN model. If None, a uniform distribution is used.
 
     Returns
     -------
@@ -1751,12 +1884,27 @@ def GNmodelOSNR(
         + A_{out}P/\mathrm{OSNR}_0}, \tag{1}
 
     where :math:`P` is the launch power per channel, :math:`P_{NLI}` is given by
-    :func:`GNmodelNyquistWDM`, :math:`P_{ASE}` is given by :func:`aseNyquistWDM`,
+    :func:`GNmodelNyquistWDM` or :func:`EGNmodelNyquistWDM`, :math:`P_{ASE}` is given by :func:`aseNyquistWDM`,
     :math:`\mathrm{OSNR}_0` is the OSNR at the input of the link and :math:`A_{out}` is the
     extra loss after the amplifiers (`lossOut`), in linear scale. As :math:`P_{NLI} \propto P^3`,
     the OSNR has a maximum at the launch power for which :math:`P_{ASE} = 2A_{out}P_{NLI}`
     ([1], Eq. (29)), if the noise at the input of the link is negligible or proportional to the
     launch power.
+
+    The SNR of the symbols after a matched filter, in dB, is
+    :math:`\mathrm{SNR} = \mathrm{OSNR} - 10\log_{10}(B_{ch}/B_{ref})`.
+
+    Examples
+    --------
+    SNR, in dB, of a link with 10 spans of 80 km, 11 channels of 32 GBd and launch power of 0 dBm per
+    channel, with the GN model and with the EGN model for 16-QAM:
+
+    >>> paramCh = parameters()
+    >>> paramCh.Ltotal, paramCh.Lspan = 800, 80
+    >>> OSNR_GN, _, _ = GNmodelOSNR(32e9, 11, 37.5e9, 0, paramCh)
+    >>> OSNR_EGN, _, _ = GNmodelOSNR(32e9, 11, 37.5e9, 0, paramCh, model="EGN", M=16)
+    >>> np.round(10 * np.log10(np.array([OSNR_GN, OSNR_EGN]) * 12.5e9 / 32e9), 1)
+    array([18.2, 19.4])
 
     References
     ----------
@@ -1782,7 +1930,14 @@ def GNmodelOSNR(
     # powers at the input of the fiber: signal, noise at the input of the link and NLI
     Psig = dBm2W(Ptx)
     PnoiseIn = Psig / dB2lin(OSNRstart)
-    Pnli = GNmodelNyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc)
+    if model.upper() == "GN":
+        Pnli = GNmodelNyquistWDM(Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc)
+    elif model.upper() == "EGN":
+        Pnli = EGNmodelNyquistWDM(
+            Bch, Nch, Δf, α, γ, Ls, Ns, Ptx, D, Bref, Fc, M, constType, px
+        )
+    else:
+        raise ValueError("The model should be 'GN' or 'EGN'.")
 
     # power at the output of the EDFA (it does not depend on the launch power)
     Pase = aseNyquistWDM(α, Ls, Ns, NF, Bref, Fc, lossIn, lossOut) * np.ones_like(Ptx)

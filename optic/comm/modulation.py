@@ -24,6 +24,7 @@ Digital modulation utilities (:mod:`optic.comm.modulation`)
    rotationalSymmetry       -- Calculate the order of the rotational symmetry of a constellation
    symmetryGroups           -- Group the symbols of a constellation that are equivalent by symmetry
    unitPowerConst           -- Generate a Gray-mapped constellation normalized to unit average power
+   excessMoments            -- Calculate the deviation of the moments of a constellation from the ones of Gaussian symbols
    grayBitMap               -- Generate the bits of each symbol of a Gray-mapped constellation
 """
 
@@ -1049,6 +1050,67 @@ def unitPowerConst(M, constType, px=None):
     Es = np.sum(np.abs(constSymb) ** 2 * px)
 
     return constSymb / np.sqrt(Es), px, Es
+
+
+def excessMoments(constSymb, px=None):
+    r"""
+    Calculate the deviation of the moments of a constellation from the ones of Gaussian symbols.
+
+    Parameters
+    ----------
+    constSymb : np.array
+        Constellation symbols, with zero mean.
+    px : np.array, optional
+        Probabilities of the symbols. If None or empty, a uniform distribution is used.
+
+    Returns
+    -------
+    Φ : float
+        Excess of the fourth-order moment.
+    Ψ : float
+        Excess of the sixth-order moment.
+
+    Notes
+    -----
+    For symbols :math:`a`, the coefficients are ([1], Eq. (6))
+
+    .. math::
+        \Phi = \frac{E\{|a|^4\}}{E^2\{|a|^2\}} - 2, \qquad
+        \Psi = \frac{E\{|a|^6\}}{E^3\{|a|^2\}} - 9\frac{E\{|a|^4\}}{E^2\{|a|^2\}} + 12.
+
+    Both are zero for circular complex Gaussian symbols, for which the normalized moments are 2 and 6. They
+    are used in the EGN model of the nonlinear interference in optical fibers
+    (see :func:`optic.comm.metrics.EGNmodelNyquistWDM`).
+
+    Examples
+    --------
+    The symbols of QPSK have constant magnitude, so that all the normalized moments are equal to
+    1. The higher the order of the QAM constellation, the closer it is to a Gaussian distribution:
+
+    >>> [float(np.round(v, 3)) for v in excessMoments(grayMapping(4, "qam"))]
+    [-1.0, 4.0]
+    >>> [float(np.round(v, 3)) for v in excessMoments(grayMapping(16, "qam"))]
+    [-0.68, 2.08]
+
+    References
+    ----------
+    [1] A. Carena, G. Bosco, V. Curri, Y. Jiang, P. Poggiolini, e F. Forghieri, “EGN model of non-linear fiber propagation”, Optics Express, vol. 22, nº 13, p. 16335–16362, jun. 2014, doi: 10.1364/OE.22.016335.
+    """
+    constSymb = np.asarray(constSymb).ravel()
+    if px is None or len(px) == 0:
+        px = np.ones(constSymb.size)
+    px = np.asarray(px, dtype=np.float64).ravel()
+    px = px / np.sum(px)
+
+    power = np.abs(constSymb) ** 2
+    Es = np.sum(power * px)
+    if np.abs(np.sum(constSymb * px)) > 1e-6 * np.sqrt(Es):
+        raise ValueError("The constellation should have zero mean.")
+
+    m4 = np.sum(power**2 * px) / Es**2  # normalized fourth-order moment
+    m6 = np.sum(power**3 * px) / Es**3  # normalized sixth-order moment
+
+    return m4 - 2, m6 - 9 * m4 + 12
 
 
 def grayBitMap(M):

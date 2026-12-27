@@ -20,6 +20,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Plotting:** `pconst` accepts a `title`.
 - **Raman amplification:** `optic.models.raman` models distributed Raman amplification (pump and signal power profiles, ASE noise and pump power required for a target gain), and `manakovSSFwRaman` (GPU) simulates links with hybrid Raman + EDFA amplification.
 - **Channel models:** `manakovSSF` (CPU and GPU) accepts the EDFA gain (`edfaGain`) and an `extraLoss` per span. The defaults keep the previous behavior.
+- **Metrics:** `EGNmodelNyquistWDM` calculates the power of the nonlinear interference with the EGN model (A. Carena et al., Optics Express 22(13), 2014), which takes into account the modulation format, and `GNmodelOSNR` uses it with `model="EGN"` (default `"GN"`, unchanged). The self-, cross- and multi-channel interference are integrated numerically in the new module `optic.models.egnModel`, and `excessMoments` calculates the moments of the constellations.
 - **Metrics:** `calcOSNRfromPSD` estimates the OSNR from a power spectral density; `calcLinOSNR` and `GNmodelOSNR` accept losses before and after the EDFAs (`lossIn`, `lossOut`), and `GNmodelOSNR` a finite input OSNR (`OSNRstart`).
 
 ### Changed

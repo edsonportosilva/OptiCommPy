@@ -22,6 +22,7 @@ from optic.comm.metrics import (
     calcOSNRfromPSD,
     calcTDECQ,
     fastBERcalc,
+    EGNmodelNyquistWDM,
     GNmodelNyquistWDM,
     GNmodelOSNR,
     monteCarloGMI,
@@ -610,6 +611,69 @@ class TestOSNR:
         ref = GNmodelOSNR(32e9, 11, 37.5e9, Ptx, param)[0]
         OSNR = GNmodelOSNR(32e9, 11, 37.5e9, Ptx, param, lossOut=5)[0]
         assert OSNR[0] == pytest.approx(ref[0], rel=1e-3)
+
+    @pytest.mark.parametrize(
+        "M, Ns, expected",
+        [(4, 5, -27.16), (4, 10, -23.38), (16, 5, -26.10), (16, 10, -22.48)],
+    )
+    def test_egn_model_matches_the_split_step_simulation(self, M, Ns, expected):
+        # expected: NLI-to-signal ratio [dB] in the band of the central channel, obtained
+        # with the GPU manakovSSF for 5 channels with rectangular spectrum and 0 dBm,
+        # ideal amplification, EDC and matched filtering, without phase recovery
+        Pnli = EGNmodelNyquistWDM(
+            32e9, 5, 37.5e9, 0.2, 1.3, 80, Ns, 0, 16, 32e9, 193.1e12, M=M
+        )
+        assert 10 * np.log10(Pnli / 1e-3) == pytest.approx(expected, abs=0.15)
+
+    @pytest.mark.parametrize(
+        "Nch, Ns, expected", [(1, 1, 18.2), (3, 10, 33.2), (9, 50, 43.3)]
+    )
+    def test_egn_model_matches_the_reference(self, Nch, Ns, expected):
+        # A. Carena et al., Opt. Express 22(13), 2014, Figs. 1(a), 6(a) and 8(a): normalized
+        # NLI [dB(1/W²)] of QPSK, read from the figures (without SCI for Nch > 1)
+        link = (33.6e9, 0.22, 1.3, 100, Ns, 30, 16.7, 32e9, 193.4e12)
+        η = EGNmodelNyquistWDM(32e9, Nch, *link, M=4)
+        if Nch > 1:
+            η -= EGNmodelNyquistWDM(32e9, 1, *link, M=4)
+        assert 10 * np.log10(η) == pytest.approx(expected, abs=0.4)
+
+    def test_egn_model_with_gaussian_symbols_agrees_with_the_gn_model(self):
+        # the closed form uses the maximum of the spectrum, hence it is slightly higher
+        link = (32e9, 11, 37.5e9, 0.2, 1.3, 80, np.array([1, 5, 10]), 0, 16, 12.5e9, 193.1e12)
+        ratio = GNmodelNyquistWDM(*link) / EGNmodelNyquistWDM(*link, constType="gaussian")
+        assert np.all((10 * np.log10(ratio) > 0) & (10 * np.log10(ratio) < 0.5))
+
+    def test_egn_model_without_dispersion(self):
+        # all the beatings are phase matched: the NLI of a single channel is known
+        γ, Ls, Bch = 1.3, 80, 32e9
+        α = 0.2 * np.log(10) / 10
+        Leff = (1 - np.exp(-α * Ls)) / α
+        # ∬ over the hexagon of f1, f2 and f3 in the band, averaged over the band
+        expected = (16 / 27) * (3 * γ * Leff) ** 2 * 1e-9 * (2 / 3)
+        Pnli = EGNmodelNyquistWDM(
+            Bch, 1, 50e9, 0.2, γ, Ls, 3, 0, 0, Bch, 193.1e12, constType="gaussian"
+        )
+        assert Pnli == pytest.approx(expected, rel=1e-3)
+
+    def test_gn_model_osnr_accepts_the_egn_model(self):
+        param = parameters()
+        param.Ltotal, param.Lspan = 800, 80
+        Ptx = np.array([-3.0, 0.0, 3.0])
+        gn = GNmodelOSNR(32e9, 5, 37.5e9, Ptx, param)
+        qpsk = GNmodelOSNR(32e9, 5, 37.5e9, Ptx, param, model="EGN", M=4)
+        qam = GNmodelOSNR(32e9, 5, 37.5e9, Ptx, param, model="EGN", M=16)
+        assert np.shape(qam) == (3, 3)
+        assert np.all((qpsk[0] > qam[0]) & (qam[0] > gn[0]))
+        assert np.allclose(qam[2], gn[2])  # same ASE
+        assert np.allclose(qam[1], qam[1][1] * 10 ** (3 * Ptx / 10))  # cubic with the power
+
+    def test_egn_model_invalid_inputs(self):
+        with pytest.raises(ValueError, match="'GN' or 'EGN'"):
+            GNmodelOSNR(32e9, 5, 37.5e9, 0, model="other")
+        with pytest.raises(ValueError, match="order M"):
+            GNmodelOSNR(32e9, 5, 37.5e9, 0, model="EGN")
+        with pytest.raises(ValueError, match="spacing"):
+            GNmodelOSNR(32e9, 5, 30e9, 0, model="EGN", M=4)
 
     def test_previous_names_still_work(self):
         assert metrics.GN_Model_NyquistWDM is GNmodelNyquistWDM

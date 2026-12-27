@@ -11,6 +11,7 @@ from optic.comm.modulation import (
     demap,
     demodulateGray,
     detector,
+    excessMoments,
     grayCode,
     grayMapping,
     minEuclid,
@@ -231,3 +232,17 @@ class TestSymmetryGroups:
         px = 1.0 + np.arange(16)
         groups = symmetryGroups(grayMapping(16, "qam"), px / np.sum(px))
         assert [len(group) for group in groups] == [1] * 16
+
+
+@pytest.mark.parametrize(
+    "M, constType, Φ, Ψ",
+    [(4, "psk", -1, 4), (4, "qam", -1, 4), (16, "qam", -17 / 25, 52 / 25), (64, "qam", -13 / 21, 1.7972)],
+)
+def test_excess_moments_match_the_reference(M, constType, Φ, Ψ):
+    # A. Carena et al., Opt. Express 22(13), 2014, Table 1
+    assert excessMoments(3 * grayMapping(M, constType)) == pytest.approx((Φ, Ψ), abs=1e-4)
+
+
+def test_excess_moments_require_zero_mean():
+    with pytest.raises(ValueError, match="zero mean"):
+        excessMoments(np.array([0, 1]))
