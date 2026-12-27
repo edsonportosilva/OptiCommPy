@@ -3,12 +3,14 @@
 import numpy as np
 import pytest
 
+from optic.comm.metrics import fastBERcalc
 from optic.comm.modulation import modulateGray
 from optic.dsp.clockRecovery import (
     calcClockDrift,
     farrowCubicInterpolator,
     gardnerClockRecovery,
     interpSignal,
+    lagrangeInterpolator,
 )
 from optic.dsp.core import (
     clockSamplingInterp,
@@ -44,6 +46,55 @@ def test_farrowCubicInterpolator_is_exact_for_cubic_polynomials():
 
     for mu in (0.0, 0.25, 0.5, 0.9):
         assert farrowCubicInterpolator(mu, x) == pytest.approx(np.polyval(coeffs, mu))
+
+
+@pytest.mark.parametrize("N", [2, 4, 6, 8])
+def test_lagrangeInterpolator_is_exact_for_polynomials_of_order_N_minus_1(N):
+    coeffs = np.random.default_rng(0).normal(size=N) * (1 + 0.5j)
+    x = np.polyval(coeffs, np.arange(N) - N // 2 + 1.0)
+
+    for mu in (0.0, 0.25, 0.5, 0.9):
+        assert lagrangeInterpolator(mu, x) == pytest.approx(np.polyval(coeffs, mu))
+        if N == 4:
+            assert lagrangeInterpolator(mu, x) == pytest.approx(farrowCubicInterpolator(mu, x))
+
+
+@pytest.mark.parametrize("N, gain", [(4, 0.88), (8, 0.98)])
+def test_gain_of_the_interpolation_at_the_edge_of_the_spectrum(N, gain):
+    # frequency of 0.25 of the sampling rate, halfway between two samples
+    x = np.exp(1j * 2 * np.pi * 0.25 * (np.arange(N) - N // 2 + 1))
+
+    assert abs(lagrangeInterpolator(0.5, x)) == pytest.approx(gain, abs=0.006)
+
+
+def outputSNR(sigRx, symbTx, nTapsInterp=None):
+    """SNR of the first mode after the clock recovery [dB]."""
+    param = parameters()
+    if nTapsInterp is not None:
+        param.nTapsInterp = nTapsInterp
+    ind = slice(5000, 55000)
+    symbRx = gardnerClockRecovery(sigRx, param)[0::2, :1][ind]
+
+    return fastBERcalc(symbRx, symbTx[ind, :1], 16, "qam")[2][0]
+
+
+@pytest.mark.parametrize("ppm", [-100, 100])
+def test_longer_interpolators_improve_the_snr(ppm):
+    sigRx, symbTx = signalWithDrift(ppm)
+
+    SNR = {N: outputSNR(sigRx, symbTx, N) for N in (4, 8)}
+    assert SNR[8] > SNR[4] + 3
+    assert SNR[8] > 33
+    assert outputSNR(sigRx, symbTx) == SNR[8]  # default
+
+
+@pytest.mark.parametrize("nTapsInterp", [0, 5])
+def test_invalid_length_of_the_interpolator_is_rejected(nTapsInterp, caplog):
+    param = parameters()
+    param.nTapsInterp = nTapsInterp
+
+    assert gardnerClockRecovery(np.ones((100, 1), dtype=complex), param) is None
+    assert "nTapsInterp" in caplog.text
 
 
 def test_interpSignal_delays_the_signal():

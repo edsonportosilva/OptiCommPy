@@ -8,6 +8,7 @@ DSP algorithms for clock and timing recovery (:mod:`optic.dsp.clockRecovery`)
    :nosignatures:
 
    farrowCubicInterpolator -- Cubic interpolation of a signal between two samples (Farrow structure).
+   lagrangeInterpolator    -- Interpolate a signal between two samples with a Lagrange polynomial of any order.
    interpSignal            -- Interpolate a signal with a given delay for each sample.
    tedGardner              -- Calculate the timing error using the Gardner timing error detector.
    tedGardnerNyquist       -- Modified Gardner timing error detector for Nyquist pulses.
@@ -80,6 +81,62 @@ def farrowCubicInterpolator(mu, x):
     a3 = x[1]
 
     return a0 * mu**3 + a1 * mu**2 + a2 * mu + a3
+
+
+@njit(cache=True)
+def lagrangeInterpolator(mu, x):
+    r"""
+    Interpolate a signal between its two central samples using a Lagrange polynomial.
+
+    Parameters
+    ----------
+    mu : float
+        Normalized time (0 <= mu < 1), measured from the sample x[N/2 - 1].
+    x : np.array
+        N consecutive samples of the signal, where N is even.
+
+    Returns
+    -------
+    float or complex
+        Interpolated value at the time mu.
+
+    Notes
+    -----
+    The interpolated value is given by the polynomial of order :math:`N-1` that passes
+    through the :math:`N` samples,
+
+    .. math::
+        y(\mu) = \sum_{i=0}^{N-1} x[i]\,\ell_i(\mu), \qquad
+        \ell_i(\mu) = \prod_{j \neq i}\frac{\mu - t_j}{t_i - t_j}, \qquad
+        t_i = i - \frac{N}{2} + 1, \tag{1}
+
+    where :math:`t_i` is the time of the sample :math:`x[i]`. For :math:`N = 4`, it is the
+    cubic interpolation of :func:`farrowCubicInterpolator`.
+
+    The interpolation is a filter whose taps are :math:`\ell_i(\mu)`. Ideally, its magnitude
+    response is equal to one in the bandwidth of the signal. However, the response decreases with
+    the frequency, mainly for :math:`\mu = 0.5`, i.e. halfway between the samples. For
+    example, the spectrum of a signal with two samples per symbol extends to about 0.25 of the
+    sampling rate. At this frequency, the gain for :math:`\mu = 0.5` is 0.88 with 4 samples and
+    0.98 with 8 samples. The more samples are used, the wider is the bandwidth in which the
+    interpolation is accurate.
+
+    References
+    ----------
+    [1] T. I. Laakso, V. Valimaki, M. Karjalainen, e U. K. Laine, “Splitting the unit delay: tools for fractional delay filter design”, IEEE Signal Processing Magazine, vol. 13, nº 1, p. 30–60, jan. 1996, doi: 10.1109/79.482137.
+    """
+    N = len(x)
+    t0 = 1 - N // 2  # time of the first sample
+
+    y = 0.0 * x[0]
+    for i in range(N):
+        tap = 1.0
+        for j in range(N):
+            if j != i:
+                tap *= (mu - (t0 + j)) / (i - j)
+        y += tap * x[i]
+
+    return y
 
 
 def interpSignal(x, mu):
@@ -197,7 +254,9 @@ def tedGardnerNyquist(late, middle, early):
 
 
 @njit(cache=True)
-def gardnerLoop(sigIn, SpS=2, kp=1e-3, ki=1e-6, maxPPM=500, isNyquist=True):
+def gardnerLoop(
+    sigIn, SpS=2, kp=1e-3, ki=1e-6, maxPPM=500, isNyquist=True, nTapsInterp=8
+):
     r"""
     Run the timing recovery loop over the samples of one mode.
 
@@ -215,6 +274,10 @@ def gardnerLoop(sigIn, SpS=2, kp=1e-3, ki=1e-6, maxPPM=500, isNyquist=True):
         Maximum expected clock deviation in PPM, which gives the maximum output length.
     isNyquist : bool
         If True, use :func:`tedGardnerNyquist`. Otherwise, use :func:`tedGardner`.
+    nTapsInterp : int
+        Number of samples used in the interpolation (even). The interpolation is cubic
+        (:func:`farrowCubicInterpolator`) for 4 samples, and is done by
+        :func:`lagrangeInterpolator` for the other values.
 
     Returns
     -------
@@ -260,14 +323,23 @@ def gardnerLoop(sigIn, SpS=2, kp=1e-3, ki=1e-6, maxPPM=500, isNyquist=True):
     tNco = n * W  # time pointer of the NCO
     intPart = 0.0  # integral part of the loop filter
 
-    # Run while the four samples used by the interpolator are inside the input signal
+    # Add zeros to the edges, for the samples used by the interpolator outside of the signal
+    half = nTapsInterp // 2
+    sigPad = np.zeros(nSamples + 2 * half, dtype=np.complex128)
+    sigPad[half : half + nSamples] = sigIn  # sigIn[m] is in the position m + half of sigPad
+
+    # Run while the time pointer is inside the input signal
     while 1 <= tNco < nSamples - 2 and n < nOut:
         # Split the NCO time into the base index (m) and the fractional interval (mu)
         m = int(np.floor(tNco))
         mu = tNco - m
 
         # Interpolate the signal at the current NCO time
-        sigOut[n] = farrowCubicInterpolator(mu, sigIn[m - 1 : m + 3])
+        samples = sigPad[m + 1 : m + 1 + nTapsInterp]  # from m - half + 1 to m + half
+        if nTapsInterp == 4:
+            sigOut[n] = farrowCubicInterpolator(mu, samples)
+        else:
+            sigOut[n] = lagrangeInterpolator(mu, samples)
         muValues[n] = mu
 
         step = 0.0  # correction of the NCO time
@@ -315,6 +387,7 @@ def gardnerClockRecovery(sigIn, param=None):
         - param.kp : Proportional gain for the loop filter. [default: 1e-3]
         - param.ki : Integral gain for the loop filter. [default: 1e-6]
         - param.isNyquist : is the pulse shape a Nyquist pulse? [default: True]
+        - param.nTapsInterp : number of samples used in the interpolation, which should be even. [default: 8]
         - param.returnTiming : return estimated timing values. [default: False]
         - param.lpad : length of zero padding at the end of the input vector. [default: 1]
         - param.maxPPM : maximum clock rate expected deviation in PPM. [default: 500]
@@ -334,7 +407,7 @@ def gardnerClockRecovery(sigIn, param=None):
     error detector (TED), a loop filter and a numerically controlled oscillator
     (NCO), implemented in :func:`gardnerLoop`. At each output sample :math:`n`, the
     interpolator computes the signal at the time :math:`t_n` given by the NCO, in samples
-    (see :func:`farrowCubicInterpolator`). Once per symbol, the TED computes the timing
+    (see :func:`lagrangeInterpolator`). Once per symbol, the TED computes the timing
     error :math:`e_k` (see :func:`tedGardner` and :func:`tedGardnerNyquist`), which is
     filtered by a proportional-integral (PI) loop filter,
 
@@ -352,6 +425,12 @@ def gardnerClockRecovery(sigIn, param=None):
     track a clock frequency offset (drift) between the transmitter and the receiver. The
     integral term removes the steady-state timing error caused by such a drift.
 
+    The interpolation uses ``nTapsInterp`` samples. With few of them, the high frequencies of
+    the signal are attenuated, which limits the SNR of the output. For a 16-QAM signal with two
+    samples per symbol and no noise, the SNR is about 30 dB with 4 samples (cubic
+    interpolation) and 34 dB with 8 samples, in which case it is limited by the jitter of the
+    loop. There is almost no gain with more samples.
+
     References
     ----------
     [1] F. M. Gardner, “A BPSK/QPSK Timing-Error Detector for Sampled Receivers”, IEEE Transactions on Communications, vol. 34, nº 5, p. 423–429, maio 1986, doi: 10.1109/TCOM.1986.1096561.
@@ -366,6 +445,11 @@ def gardnerClockRecovery(sigIn, param=None):
     returnTiming = getattr(param, "returnTiming", False)
     lpad = getattr(param, "lpad", 1)
     maxPPM = getattr(param, "maxPPM", 500)
+    nTapsInterp = getattr(param, "nTapsInterp", 8)
+
+    if nTapsInterp < 2 or nTapsInterp % 2 != 0:
+        logg.error("param.nTapsInterp should be an even number, equal to or larger than 2.")
+        return None
 
     input1D = sigIn.ndim == 1
     if input1D:
@@ -385,7 +469,7 @@ def gardnerClockRecovery(sigIn, param=None):
 
     for indMode in range(nModes):
         sigMode, muValues, _ = gardnerLoop(
-            sigIn[:, indMode], SpS, kp, ki, maxPPM, isNyquist
+            sigIn[:, indMode], SpS, kp, ki, maxPPM, isNyquist, nTapsInterp
         )
         n = len(sigMode)
         sigOut[:n, indMode] = sigMode
