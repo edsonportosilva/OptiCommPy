@@ -87,12 +87,17 @@ def EGNmodelSpectrum(
     channel :math:`n`, this gives
 
     .. math::
-        \kappa_{GN} &= \frac{16}{27B_{ch}^3}\iint|\mu|^2\,df_1df_2, \tag{2}
+        :nowrap:
 
-        \kappa_\Phi &= \frac{80}{81B_{ch}^4}\sum_n\int df_1\left|\int_{f_2, f_3 \in C_n}\mu\,df_2\right|^2
-        + \frac{16}{81B_{ch}^4}\sum_n\int df_3\left|\int_{f_1, f_2 \in C_n}\mu\,df_2\right|^2, \tag{3}
-
-        \kappa_\Psi &= \frac{16}{81B_{ch}^5}\sum_n\left|\iint_{f_1, f_2, f_3 \in C_n}\mu\,df_1df_2\right|^2. \tag{4}
+        \begin{align}
+        \kappa_{GN} &= \frac{16}{27B_{ch}^3}\iint|\mu|^2\,df_1df_2, \tag{2}\\
+        \kappa_\Phi &= \frac{80}{81B_{ch}^4}\sum_n\int df_1
+        \left|\int_{f_2, f_3 \in C_n}\mu\,df_2\right|^2 \nonumber\\
+        &\quad + \frac{16}{81B_{ch}^4}\sum_n\int df_3
+        \left|\int_{f_1, f_2 \in C_n}\mu\,df_2\right|^2, \tag{3}\\
+        \kappa_\Psi &= \frac{16}{81B_{ch}^5}\sum_n
+        \left|\iint_{f_1, f_2, f_3 \in C_n}\mu\,df_1df_2\right|^2. \tag{4}
+        \end{align}
 
     These expressions include all the terms of [1]: the self-channel interference (Eqs. (5)-(9)), the
     cross-channel interference (Eqs. (18) and (29)-(35)) and the multi-channel interference
