@@ -499,6 +499,41 @@ def calcExtrLLR(bitLLR, x, xMu, xNu, M, constSymb, bitMap, px=None, prec=np.floa
     return LLRe.flatten()
 
 
+def _alignedWithNoise(rx, tx, constType):
+    r"""
+    Align the received with the transmitted symbols, for which the noise is purely additive.
+
+    Parameters
+    ----------
+    rx, tx : np.array
+        Received and transmitted symbols.
+    constType : string
+        Modulation type.
+
+    Returns
+    -------
+    rx, tx : np.array
+        Aligned symbols, with shape (nSymbols, nModes). The transmitted symbols have unit power in
+        each mode, and the received ones follow the model :math:`y[k] = x[k] + n[k]`.
+    noiseVar : np.array
+        Variance of the noise of each mode.
+
+    Notes
+    -----
+    The function :func:`optic.dsp.core.alignSymbols` normalizes the received symbols, including the
+    noise, to unit power. Hence, the transmitted symbols appear in them with a gain
+    :math:`h = 1/\sqrt{1 + 1/\mathrm{SNR}} < 1`, which is not negligible for low SNR (e.g. 0.93 for
+    8 dB). As the information rates are calculated with the AWGN channel model, for which
+    :math:`h = 1`, they would be underestimated. The gain is estimated by the least squares method
+    and removed.
+    """
+    rx, tx = alignSymbols(rx, tx, constType)
+    gain = np.abs(np.mean(np.conj(tx) * rx, axis=0)) / np.mean(np.abs(tx) ** 2, axis=0)
+    rx = rx / gain
+
+    return rx, tx, np.var(rx - tx, axis=0)
+
+
 def monteCarloGMI(rx, tx, M, constType, px=None, bitMap=None):
     r"""
     Monte Carlo based generalized mutual information (GMI) estimation.
@@ -563,27 +598,24 @@ def monteCarloGMI(rx, tx, M, constType, px=None, bitMap=None):
     if bitMap is None:
         bitMap = grayBitMap(M)
 
-    rx, tx = alignSymbols(rx, tx, constType)
+    rx, tx, noiseVar = _alignedWithNoise(rx, tx, constType)
 
     nModes = tx.shape[1]  # number of signal modes
     GMI = np.zeros(nModes)
+
+    # calcLLR assumes complex noise, with half of the variance in each dimension
+    if constType in ["pam", "ook"]:
+        noiseVar = 2 * noiseVar
 
     # Calculate source entropy
     H = np.sum(-px * np.log2(px))
 
     for k in range(nModes):
-        # set the noise variance
-        noiseVar = np.var(rx[:, k] - tx[:, k])
-
-        # calcLLR assumes complex noise, with half of the variance in each dimension
-        if constType in ["pam", "ook"]:
-            noiseVar *= 2
-
         # demodulate transmitted symbol sequence
         btx = demodulateGray(np.sqrt(Es) * tx[:, k], M, constType)
 
         # soft demodulation of the received symbols
-        LLRs = calcLLR(rx[:, k], noiseVar, constSymb, bitMap, px)
+        LLRs = calcLLR(rx[:, k], noiseVar[k], constSymb, bitMap, px)
 
         # LLR clipping
         LLRs[LLRs == np.inf] = 500
@@ -642,14 +674,13 @@ def monteCarloMI(rx, tx, M, constType, px=None):
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
     """
     constSymb, px, _ = unitPowerConst(M, constType, px)
-    rx, tx = alignSymbols(rx, tx, constType)
+    rx, tx, noiseVar = _alignedWithNoise(rx, tx, constType)
 
     nModes = tx.shape[1]  # number of signal modes
     MI = np.zeros(nModes)
 
     for k in range(nModes):
-        noiseVar = np.var(rx[:, k] - tx[:, k])  # estimated from the data
-        MI[k] = calcMI(rx[:, k], tx[:, k], noiseVar, constSymb, px)
+        MI[k] = calcMI(rx[:, k], tx[:, k], noiseVar[k], constSymb, px)
 
     return MI
 
@@ -697,7 +728,11 @@ def calcMI(rx, tx, sigma2, constSymb, pX):
     variance :math:`\sigma^2`, i.e.
     :math:`p(y \mid x) \propto \exp\left(-|y-x|^2/\sigma^2\right)` for complex
     symbols and :math:`p(y \mid x) \propto \exp\left[-(y-x)^2/(2\sigma^2)\right]` for
-    real symbols (the normalization constants cancel out in Eq. (2)). When the
+    real symbols (the normalization constants cancel out in Eq. (2)). The argument of the
+    logarithm is the probability :math:`p(x_k \mid y_k)`, which is never larger than one, so
+    that :math:`I(X;Y) \le H(X)`. For this, :math:`x_k` has to be exactly one of the symbols of
+    :math:`\mathcal{X}`. Hence, the symbol of ``constSymb`` closest to ``tx[k]`` is used, since the
+    normalization of the transmitted symbols makes them slightly different. When the
     actual channel is not AWGN, the result is a lower bound on the mutual information
     of the channel, achievable by a receiver designed for the AWGN channel.
     """
@@ -715,16 +750,15 @@ def calcMI(rx, tx, sigma2, constSymb, pX):
         # Index of the actually transmitted symbol
         indSymb = np.argmin(np.abs(tx[k] - constSymb))
 
-        # log2 p(Y|X) for the transmitted symbol
-        log2pYgX = -(1.0 / varScale) * np.abs(rx[k] - tx[k]) ** 2 * np.log2(np.exp(1))
+        # squared distances to the constellation symbols, normalized by the noise variance
+        dist2 = np.abs(rx[k] - constSymb) ** 2 / varScale
 
-        # p(Y) = sum_x( p(Y|X=x)*p(X=x) ) over all constellation points
-        pXY = np.exp(-(1.0 / varScale) * np.abs(rx[k] - constSymb) ** 2) * pX
-        pY = np.sum(pXY)
+        # sum_x( p(Y|X=x)*p(X=x) ) / ( p(Y|X)*p(X) ) = 1/p(X|Y) for the transmitted symbol.
+        # The exponents are relative to the one of p(Y|X), which prevents a division 0/0
+        ratio = np.sum(np.exp(dist2[indSymb] - dist2) * pX) / pX[indSymb]
 
-        # H(X|Y) Accumulation: -( log2(p(Y|X)) + log2(p(X)) - log2(p(Y)) )
-        # Using max() to prevent log2(0) underflow at very high SNRs
-        HXgY -= log2pYgX + np.log2(pX[indSymb]) - np.log2(max(pY, 1e-300))
+        # H(X|Y) accumulation: -log2( p(X|Y) ) >= 0
+        HXgY += np.log2(ratio)
 
     HXgY = HXgY / N
 

@@ -586,6 +586,30 @@ def noisyConstellation(M, constType, snrdB, nSymbols=100000, pmf=None, seed=0):
     return symbTx, symbTx + 10 ** (-snrdB / 20) * noise
 
 
+class TestMonteCarloMI:
+    @pytest.mark.parametrize("M, constType", [(4, "qam"), (16, "qam"), (64, "qam"), (8, "psk"), (4, "pam")])
+    def test_mi_never_exceeds_the_entropy_of_the_symbols(self, M, constType):
+        for seed in range(5):  # the power of short sequences is different from the one of the constellation
+            for snrdB in (10, 25, 45):
+                symbTx, symbRx = noisyConstellation(M, constType, snrdB, nSymbols=500, seed=seed)
+                MI = monteCarloMI(symbRx, symbTx, M, constType)[0]
+                assert MI <= np.log2(M)
+
+            assert MI == pytest.approx(np.log2(M), abs=1e-9)  # high SNR
+
+    @pytest.mark.parametrize("M, constType", [(4, "qam"), (16, "qam"), (8, "psk"), (4, "pam"), (2, "ook")])
+    @pytest.mark.parametrize("snrdB", [0, 6, 12, 20])
+    def test_mi_and_gmi_agree_with_the_theory(self, M, constType, snrdB):
+        MI, GMI = [], []
+        for seed in range(4):
+            symbTx, symbRx = noisyConstellation(M, constType, snrdB, seed=seed)
+            MI.append(monteCarloMI(0.3 * symbRx, symbTx, M, constType)[0])
+            GMI.append(monteCarloGMI(0.3 * symbRx, symbTx, M, constType)[0][0])
+
+        assert np.mean(MI) == pytest.approx(theoryMI(M, constType, snrdB), abs=6e-3)
+        assert np.mean(GMI) == pytest.approx(theoryGMI(M, constType, snrdB), abs=6e-3)
+
+
 class TestTheoryGMI:
     @staticmethod
     def shapedPmf(M, shaping):
