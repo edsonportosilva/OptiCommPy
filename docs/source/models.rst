@@ -39,7 +39,7 @@ Physical Models
     :members:
     :noindex:
 
-.. automodule:: optic.models.egnModel
+.. automodule:: optic.models.fiberGNmodels
     :members:
     :noindex:
 

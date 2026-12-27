@@ -28,7 +28,7 @@ MODULES = [
     "optic.models.amplification",
     "optic.models.channels",
     "optic.models.devices",
-    "optic.models.egnModel",
+    "optic.models.fiberGNmodels",
     "optic.models.laserDynamics",
     "optic.models.manakovCore",
     "optic.models.perturbation",

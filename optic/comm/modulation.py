@@ -1080,7 +1080,7 @@ def excessMoments(constSymb, px=None):
 
     Both are zero for circular complex Gaussian symbols, for which the normalized moments are 2 and 6. They
     are used in the EGN model of the nonlinear interference in optical fibers
-    (see :func:`optic.comm.metrics.EGNmodelNyquistWDM`).
+    (see :func:`optic.models.fiberGNmodels.EGNmodelNyquistWDM`).
 
     Examples
     --------
