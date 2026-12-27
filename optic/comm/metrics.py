@@ -21,6 +21,7 @@ Metrics for signal and performance characterization (:mod:`optic.comm.metrics`)
    calcLinOSNR              -- Calculate the OSNR evolution in a multi-span fiber transmission system
    calcOSNRfromPSD          -- Calculate the OSNR from power spectral density (PSD) data
    calcTDECQ                -- Calculate the TDECQ (transmitter and dispersion eye closure quaternary) of a 4-PAM signal
+   viewMetrics              -- Print a table with the performance metrics of the received symbols and their theoretical references
 """
 
 """Metrics for signal and performance characterization."""
@@ -30,6 +31,7 @@ import math
 import numpy as np
 import scipy.constants as const
 from numba import njit, prange
+from prettytable import PrettyTable
 from scipy import signal
 from scipy.integrate import dblquad, quad
 from scipy.linalg import toeplitz
@@ -51,11 +53,23 @@ from optic.dsp.core import (
     firFilter,
     lowPassFIR,
     pnorm,
-    signalPower,
     toColumns,
 )
 from optic.models.fiberGNmodels import aseNyquistWDM
-from optic.utils import dB2lin, dBm2W, lin2dB, llr2bitProb, parameters
+from optic.utils import ber2Qfactor, dB2lin, dBm2W, lin2dB, llr2bitProb, parameters
+
+# metrics presented by viewMetrics: label and format of the values
+METRICS_TABLE = {
+    "SNR": ("SNR [dB]", ".2f"),
+    "EbN0": ("Eb/N0 [dB]", ".2f"),
+    "EVM": ("EVM [%]", ".2f"),
+    "BER": ("BER", ".2e"),
+    "SER": ("SER", ".2e"),
+    "Q": ("Q-factor [dB]", ".2f"),
+    "MI": ("MI [bits/symbol]", ".3f"),
+    "GMI": ("GMI [bits/symbol]", ".3f"),
+    "NGMI": ("NGMI", ".3f"),
+}
 
 
 def bert(Irx, bitsTx=None, seed=123):
@@ -960,6 +974,24 @@ def theoryBER(M, EbN0, constType):
     [3] Pawula, R. F., Rice, S. O., & Roberts, J. H. Distribution of the phase angle between two vectors perturbed by Gaussian noise. IEEE Transactions on Communications, 30(8), 1828-1841, 1982.
 
     """
+    return _theoryErrorProb(M, EbN0, constType)[1]
+
+
+def _theoryErrorProb(M, EbN0, constType):
+    """
+    Theoretical symbol and bit error probabilities for PAM/QAM/PSK in AWGN channel.
+
+    Parameters
+    ----------
+    M, EbN0, constType
+        See :func:`theoryBER`.
+
+    Returns
+    -------
+    Ps, Pb : scalar or np.array
+        Symbol and bit error probabilities, given by the equations of :func:`theoryBER`, with
+        the same shape as `EbN0`, or None if the constellation is not supported.
+    """
     M = int(M)
     k = np.log2(M)
     EbN0lin = 10 ** (np.asarray(EbN0, dtype=np.float64) / 10)
@@ -985,9 +1017,9 @@ def theoryBER(M, EbN0, constType):
             Ps[ind], Pb[ind] = grayPAMErrProb(M, x)
     else:
         logg.error("constType must be 'qam', 'psk', or 'pam'.")
-        return None
+        return None, None
 
-    return Pb.reshape(EbN0lin.shape)[()]
+    return Ps.reshape(EbN0lin.shape)[()], Pb.reshape(EbN0lin.shape)[()]
 
 
 @njit(cache=True)
@@ -2518,3 +2550,345 @@ def calcTDECQ(sigRx, sigTx, param=None):
     sigRxEQ = (sigRxEQ - np.mean(sigRxEQ)) / np.std(sigRxEQ)
 
     return TDECQbest, heqBest, CeqBest, sigRxEQ
+
+
+def _bitsPerNoiseDim(M, constType):
+    r"""
+    Ratio between the SNR and :math:`E_b/N_0`.
+
+    The noise power of complex symbols is :math:`N_0`, so that
+    :math:`\mathrm{SNR} = \log_2(M) E_b/N_0`. In real symbols ('pam' and 'ook'), it is
+    :math:`N_0/2`, and the ratio is two times larger.
+    """
+    return np.log2(M) * (2 if constType in ["pam", "ook"] else 1)
+
+
+def _theoryInfoRate(theoryRate, M, constType, SNR, px):
+    r"""
+    Theoretical MI or GMI, using the separability of square QAM to reduce the calculation time.
+
+    Parameters
+    ----------
+    theoryRate : callable
+        Function that calculates the rate: :func:`theoryMI` or :func:`theoryGMI`.
+    M, constType, SNR
+        See :func:`theoryMI`.
+    px : np.array
+        Probabilities of the symbols.
+
+    Returns
+    -------
+    float
+        Theoretical rate in bits per symbol.
+
+    Notes
+    -----
+    A square M-QAM with equiprobable symbols and Gray mapping is the product of two independent
+    :math:`\sqrt{M}`-PAM signals with the same SNR. Hence, its MI and GMI are two times the ones of
+    the PAM, which only require integrals over one dimension.
+    """
+    SNR = min(SNR, 60)  # the rates are already saturated, and the integrands are too narrow above it
+    L = int(np.round(np.sqrt(M)))
+
+    if constType == "qam" and M > 2 and L**2 == M and np.allclose(px, 1 / M):
+        return 2 * theoryRate(L, "pam", SNR, tol=1e-4)
+
+    return theoryRate(M, constType, SNR, pX=px)
+
+
+def _theoryMetrics(names, M, constType, SNR, px):
+    r"""
+    Theoretical values of the metrics of :func:`viewMetrics` for the AWGN channel.
+
+    Parameters
+    ----------
+    names : list of str
+        Names of the metrics (keys of `METRICS_TABLE`).
+    M : int
+        Modulation order.
+    constType : str
+        Modulation type.
+    SNR : float
+        Signal-to-noise ratio in dB.
+    px : np.array
+        Probabilities of the symbols.
+
+    Returns
+    -------
+    dict
+        Theoretical value of each metric. The ones without a theoretical expression are not included.
+    """
+    theory = {}
+    entropy = -np.sum(px[px > 0] * np.log2(px[px > 0]))
+
+    if "EVM" in names:
+        theory["EVM"] = 100 / np.sqrt(dB2lin(SNR))
+
+    if {"BER", "SER", "Q"} & set(names) and np.allclose(px, 1 / M):
+        EbN0 = SNR - lin2dB(_bitsPerNoiseDim(M, constType))
+        if constType == "ook":
+            # half of the power of the OOK is in its mean value, which does not carry information
+            theory["SER"], theory["BER"] = _theoryErrorProb(2, EbN0 - lin2dB(2), "pam")
+        elif constType in ["qam", "psk", "pam"]:
+            theory["SER"], theory["BER"] = _theoryErrorProb(M, EbN0, constType)
+
+        if "BER" in theory:
+            theory["Q"] = ber2Qfactor(theory["BER"])
+
+    if "MI" in names:
+        theory["MI"] = _theoryInfoRate(theoryMI, M, constType, SNR, px)
+
+    if {"GMI", "NGMI"} & set(names):
+        theory["GMI"] = _theoryInfoRate(theoryGMI, M, constType, SNR, px)
+        theory["NGMI"] = theory["GMI"] / entropy
+
+    return theory
+
+
+def _measuredMetrics(names, rx, tx, M, constType, px):
+    """
+    Metrics of :func:`viewMetrics` calculated from the received symbols.
+
+    Parameters
+    ----------
+    names : list of str
+        Names of the metrics (keys of `METRICS_TABLE`). Only the required ones are calculated.
+    rx, tx : np.array
+        Received and transmitted symbols, with shape (nSymbols, nModes).
+    M, constType, px
+        See :func:`fastBERcalc`.
+
+    Returns
+    -------
+    dict
+        Array with the values of each metric for all the modes. The SNR is always included.
+    """
+    names = set(names)
+    SNR = _modesSNR(rx, tx)
+    values = {"SNR": SNR, "EbN0": SNR - lin2dB(_bitsPerNoiseDim(M, constType))}
+
+    if "EVM" in names:
+        values["EVM"] = 100 * np.sqrt(calcEVM(rx, M, constType, tx))
+
+    if {"BER", "SER", "Q"} & names:
+        with np.errstate(divide="ignore"):
+            values["BER"], values["SER"], _ = fastBERcalc(rx, tx, M, constType, px)
+            values["Q"] = ber2Qfactor(values["BER"])
+
+    # the noise variance cannot be zero in the calculation of the information rates. In the modes
+    # without noise, except for rounding errors, they are equal to the entropy of the symbols
+    entropy = -np.sum(px[px > 0] * np.log2(px[px > 0]))
+    noisy = SNR < 150
+
+    if "MI" in names:
+        values["MI"] = np.full(len(SNR), entropy)
+        if np.any(noisy):
+            values["MI"][noisy] = monteCarloMI(rx[:, noisy], tx[:, noisy], M, constType, px)
+
+    if {"GMI", "NGMI"} & names:
+        values["GMI"] = np.full(len(SNR), entropy)
+        if np.any(noisy):
+            values["GMI"][noisy] = monteCarloGMI(rx[:, noisy], tx[:, noisy], M, constType, px)[0]
+        values["NGMI"] = values["GMI"] / entropy
+
+    return values
+
+
+def _formatMetric(name, value, nSymbols=None, M=None):
+    """
+    Text of the value of a metric in the table of :func:`viewMetrics`.
+
+    Parameters
+    ----------
+    name : str
+        Name of the metric (key of `METRICS_TABLE`).
+    value : float or None
+        Value of the metric. If it is None or not a number, the text is "-".
+    nSymbols, M : int, optional
+        Number of received symbols and modulation order, for the metrics obtained by counting
+        errors. Without errors, the BER and the SER are 0, and the text of the Q-factor is the
+        limit given by a single error.
+
+    Returns
+    -------
+    str
+        Formatted value.
+
+    Examples
+    --------
+    >>> _formatMetric("BER", 1.234e-3), _formatMetric("SER", 0.0, nSymbols=1000, M=4)
+    ('1.23e-03', '0')
+    """
+    if value is None or np.isnan(value):
+        return "-"
+
+    fmt = METRICS_TABLE[name][1]
+
+    if nSymbols is not None:
+        if name in ["BER", "SER"] and value == 0:  # no errors
+            return "0"
+        if name == "Q" and value == np.inf:
+            minBER = 1 / (nSymbols * np.log2(M))  # BER of a single error
+            return f"> {ber2Qfactor(minBER):{fmt}}"
+
+    return f"{value:{fmt}}"
+
+
+def viewMetrics(symbRx, symbTx, param):
+    r"""
+    Print a table with the performance metrics of the received symbols and their theoretical references.
+
+    Parameters
+    ----------
+    symbRx : np.array
+        Received symbols, one column per signal mode.
+    symbTx : np.array
+        Transmitted symbols synchronized with `symbRx`, with the same shape.
+    param : optic.utils.parameters object
+        Parameters of the function. The object is not modified.
+
+        - param.M : int. Modulation order. Required.
+
+        - param.constType : str. Modulation type: 'qam', 'psk', 'apsk', 'pam' or 'ook'. [default: 'qam']
+
+        - param.pmf : np.array. Probabilities of the symbols. If None, they are equiprobable. [default: None]
+
+        - param.metrics : str or list of str. Metrics presented, in the given order. If None, all of them are presented. [default: None]
+
+          The options are 'SNR', 'EbN0', 'EVM', 'BER', 'SER', 'Q', 'MI', 'GMI' and 'NGMI'.
+
+        - param.theory : bool. Present the theoretical references. [default: True]
+
+        - param.returnResults : bool. Return a dictionary with the values of the metrics. [default: False]
+
+    Returns
+    -------
+    results : dict, optional
+        Values of the calculated metrics, only if ``param.returnResults = True``. Each key is the name
+        of a metric (e.g. ``results["BER"]``), whose value is an array with one element per mode. If
+        ``param.theory = True``, the theoretical references are in the dictionary
+        ``results["theory"]``, with the same keys, and are NaN if there is no reference.
+
+    Notes
+    -----
+    The theoretical references are the values of the metrics in an AWGN channel with the SNR
+    estimated from the received symbols of each mode. If the measured metrics are worse than
+    them, the impairments of the received symbols are not only additive Gaussian noise (e.g.
+    residual phase noise, intersymbol interference or nonlinear distortions).
+
+    ======== ==================================================== ================================
+    Metric   Measured value                                       Theoretical reference
+    ======== ==================================================== ================================
+    SNR      signal-to-noise ratio, :func:`fastBERcalc`           (none, it is the condition)
+    EbN0     SNR per bit                                          (none)
+    EVM      rms error vector magnitude, :func:`calcEVM`          :math:`100/\sqrt{\mathrm{SNR}}`
+    BER, SER error counting, :func:`fastBERcalc`                  :func:`theoryBER`
+    Q        Q-factor equivalent to the measured BER              from the theoretical BER
+    MI       :func:`monteCarloMI`                                 :func:`theoryMI`
+    GMI      :func:`monteCarloGMI`                                :func:`theoryGMI`
+    NGMI     GMI divided by the entropy of the constellation      from the theoretical GMI
+    ======== ==================================================== ================================
+
+    The received symbols are modeled as :math:`y[k] = h\,x[k] + n[k]`, where the gain :math:`h` is
+    estimated by the least squares method, and
+
+    .. math::
+        \mathrm{SNR} = \frac{|h|^2 E\{|x|^2\}}{E\{|n|^2\}}, \qquad
+        \frac{E_b}{N_0} = \frac{\mathrm{SNR}}{d\,\log_2 M}, \tag{1}
+
+    with :math:`d = 1` for complex and :math:`d = 2` for real constellations ('pam' and 'ook'), whose
+    noise has a single dimension.
+
+    The reference of the EVM is accurate for moderate and high SNR. For very low SNR (e.g. below
+    6 dB), it is higher than the EVM of :func:`calcEVM`, due to the normalization of the symbols.
+
+    There are no theoretical BER, SER and Q-factor for 'apsk' and for constellations with
+    probabilistic shaping.
+
+    If there are no errors, the BER and the SER are 0, and the table shows the limit of the
+    Q-factor corresponding to a single error, e.g. ``> 12.60``. The BER is only reliable if a significant number of errors is counted (about
+    100 for a relative standard deviation of 10%).
+
+    Examples
+    --------
+    >>> param = parameters()
+    >>> param.M = 16
+    >>> param.constType = "qam"
+    >>> viewMetrics(symbRx, symbTx, param)  # all the metrics
+    >>> param.metrics = ["BER", "GMI"]
+    >>> viewMetrics(symbRx, symbTx, param)  # only the selected ones
+    >>> param.returnResults = True
+    >>> results = viewMetrics(symbRx, symbTx, param)
+    >>> results["BER"], results["theory"]["BER"]  # measured and theoretical values of each mode
+
+    References
+    ----------
+    [1] Proakis, J. G., & Salehi, M. Digital Communications (5th Edition). McGraw-Hill Education, 2008.
+
+    [2] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
+    """
+    M = getattr(param, "M", None)
+    constType = getattr(param, "constType", "qam")
+    px = getattr(param, "pmf", None)
+    names = getattr(param, "metrics", None)
+    showTheory = getattr(param, "theory", True)
+    returnResults = getattr(param, "returnResults", False)
+
+    if M is None:
+        logg.error("The modulation order param.M is required.")
+        return None
+
+    if names is None:
+        names = list(METRICS_TABLE)
+    elif isinstance(names, str):
+        names = [names]
+
+    invalid = [name for name in names if name not in METRICS_TABLE]
+    if invalid:
+        logg.error(f"Invalid metrics: {invalid}. The options are {list(METRICS_TABLE)}.")
+        return None
+
+    rx, tx = toColumns(symbRx), toColumns(symbTx)
+    if rx.shape != tx.shape:
+        logg.error("The received and the transmitted symbols should have the same shape.")
+        return None
+
+    if constType == "ook":
+        M = 2
+    if constType in ["pam", "ook"]:  # there is no information in the imaginary part
+        rx, tx = rx.real, tx.real
+
+    _, px, _ = unitPowerConst(M, constType, px)
+    nSymbols, nModes = tx.shape
+
+    measured = _measuredMetrics(names, rx, tx, M, constType, px)
+    if showTheory:
+        theory = [_theoryMetrics(names, M, constType, SNR, px) for SNR in measured["SNR"]]
+
+    # table with one line per metric and, for each mode, the measured and the theoretical values
+    table = PrettyTable()
+    table.title = f"OOK, {nSymbols} symbols" if constType == "ook" else f"{M}-{constType.upper()}, {nSymbols} symbols"
+    table.add_column("Metric", [METRICS_TABLE[name][0] for name in names], align="l")
+
+    for k in range(nModes):
+        mode = f" (mode {k})" if nModes > 1 else ""
+        column = [_formatMetric(name, measured[name][k], nSymbols, M) for name in names]
+        table.add_column("Measured" + mode, column, align="r")
+
+        if showTheory:
+            column = [_formatMetric(name, theory[k].get(name)) for name in names]
+            table.add_column("Theory" + mode, column, align="r")
+
+    print(table)
+
+    if not returnResults:
+        return None
+
+    results = {name: measured[name] for name in names}
+
+    if showTheory:
+        results["theory"] = {
+            name: np.array([ref.get(name, np.nan) for ref in theory]) for name in names
+        }
+
+    return results
