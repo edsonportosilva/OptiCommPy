@@ -4,8 +4,9 @@ import pytest
 from scipy.signal import csd, welch
 
 from optic.comm.modulation import grayMapping
-from optic.dsp.core import pnorm
-from optic.dsp.estimation import estimateLaserModel
+from optic.dsp.carrierRecovery import cpr
+from optic.dsp.core import movingAverage, pnorm
+from optic.dsp.estimation import detectAlphaSign, estimateLaserModel
 from optic.models.devices import basicLaserModel, semiconductorLaser
 from optic.models.laserDynamics import (
     carrierNoiseSpectra,
@@ -42,6 +43,20 @@ def transmit(tx, lo, SNR=24, nSymbols=60000, M=64):
     noise = rng.normal(size=(nSymbols, 2)) + 1j * rng.normal(size=(nSymbols, 2))
     carrier = field(tx, nSymbols, 1) * np.conj(field(lo, nSymbols, 2))
     return symbTx * carrier[:, None] + 10 ** (-SNR / 20) / np.sqrt(2) * noise, symbTx
+
+
+def errorRate(sigOut, symbTx, M=64, discard=8192):
+    """Symbol error rate, without the cycle slips."""
+    sigOut, symbTx = sigOut[discard:], symbTx[discard:]
+    slips = np.round(np.angle(movingAverage(sigOut * np.conj(symbTx), 51)) / (np.pi / 2))
+    sigOut = (sigOut * np.exp(-0.5j * np.pi * slips)).ravel()
+    constSymb = pnorm(grayMapping(M, "qam"))
+    decided = constSymb[np.argmin(np.abs(sigOut[:, None] - constSymb), axis=1)]
+    return np.mean(np.abs(decided - symbTx.ravel()) > 1e-6)
+
+
+def ekfParam(**kwargs):
+    return params(**{"alg": "ekf", "M": 64, "Ts": 1 / Rs, "runFOE": False, **kwargs})
 
 
 def lasersModel(lw0, *lasers):
@@ -103,6 +118,25 @@ def test_parameters_of_one_laser(position, M, SNR):
     assert model.fR[0] == pytest.approx(1e9, rel=0.02)
     assert model.lw[0] == pytest.approx(500e3, rel=0.3)
     np.testing.assert_allclose(-10 * np.log10(model.noiseVar), SNR, atol=0.5)
+
+
+@pytest.mark.parametrize("M, SNR", [(4, 10), (16, 16), (64, 22)])
+@pytest.mark.parametrize("nSymbols", [2048, 16384])
+def test_sign_of_the_correlation(M, SNR, nSymbols):
+    param = params(**laserA)
+    for lasers, sign in [((laserA, None), 1), ((None, laserA), -1)]:
+        sig, symbTx = transmit(*lasers, SNR=SNR, M=M, nSymbols=nSymbols)
+        assert detectAlphaSign(sig, symbTx, 1 / Rs, param) == sign
+
+
+@pytest.mark.parametrize("alpha", [3, -3])
+@pytest.mark.parametrize("tx, lo", [(laserA, None), (None, laserA)])
+def test_ekf_detects_the_position_of_the_laser(tx, lo, alpha):
+    sig, symbTx = transmit(tx, lo, nSymbols=30000)
+    laser = {**laserA, "alpha": alpha}  # the sign given is not relevant
+    ser = [errorRate(cpr(sig, ekfParam(compAmp=compAmp, **laser)), symbTx)
+           for compAmp in (False, True)]
+    assert ser[1] < 0.5 * ser[0]
 
 
 def test_two_lasers_are_identified():

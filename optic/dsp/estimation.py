@@ -13,6 +13,7 @@ DSP algorithms for parameter estimation (:mod:`optic.dsp.estimation`)
    estimateNoiseVar         -- Estimate the variance of the additive noise from the moments of the received symbols.
    estimateLaserModel       -- Estimate an equivalent model of the phase and amplitude noise of the lasers from a training sequence.
    carrierPeriodograms      -- Periodograms of the phase and amplitude noise of the carrier.
+   detectAlphaSign          -- Detect the sign of the correlation between the phase and the amplitude noise of the carrier.
    vectorToLaserModel       -- Convert the vector of parameters used in the optimization to a model of the lasers.
    whittleCost              -- Cost function used to fit the model of the lasers to the periodograms.
 """
@@ -1060,6 +1061,62 @@ def estimateLaserModel(sigIn, symbTx, Ts, maxLasers=2, fMin=2e6):
         )
 
     return model
+
+
+def detectAlphaSign(sigIn, symbTx, Ts, param):
+    r"""
+    Detect the sign of the correlation between the phase and the amplitude noise of the carrier.
+
+    Parameters
+    ----------
+    sigIn : complex-valued np.array
+        Received symbols, with shape (nSymbols, nModes).
+    symbTx : complex-valued np.array
+        Transmitted or decided symbols, with unit average power and the same shape.
+    Ts : float
+        Symbol period [s].
+    param : optic.utils.parameters object
+        Parameters of the laser: param.lw [default: 500 kHz], param.alpha [default: 0],
+        param.fR [default: 1 GHz] and param.K [default: 0.1 ns].
+
+    Returns
+    -------
+    int
+        Sign of :math:`\alpha` in the model of the carrier: 1 if the relaxation oscillations are
+        the ones of the transmitter laser, and -1 if they are the ones of the local oscillator.
+
+    Notes
+    -----
+    The received signal is proportional to the field of the transmitter laser and to the
+    conjugate of the field of the local oscillator, which inverts the phase, but not the
+    amplitude. With the other parameters known, the two hypotheses have the same spectra of the
+    phase and of the amplitude, and opposite cross-spectra, :math:`\pm S_{\phi\rho}`. Hence,
+    the difference between their costs, given by :func:`whittleCost`, only depends on the measured
+    cross-periodogram :math:`I_{\phi\rho}`, and the most likely sign is
+
+    .. math::
+        \mathrm{sign}\left\{\sum_f \frac{\mathrm{Re}\{S_{\phi\rho}^*I_{\phi\rho}\}}
+        {\det\mathbf{S}}\right\}, \tag{1}
+
+    where :math:`S_{\phi\rho}` is calculated for :math:`\alpha > 0`. It is a matched filter: the
+    frequencies close to the resonance, where the correlation is strong, have larger weights.
+    """
+    model = parameters()
+    model.lw0 = 0
+    model.lw = [getattr(param, "lw", 500e3)]
+    model.alpha = [abs(getattr(param, "alpha", 0))]
+    model.fR = [getattr(param, "fR", 1e9)]
+    model.K = [getattr(param, "K", 0.1e-9)]
+
+    f, count, _, _, Icross, floor = carrierPeriodograms(sigIn, symbTx, Ts)
+    Sphi, Srho, Scross = carrierNoiseSpectra(f, model, Ts)
+    noise = np.mean(floor)
+    Sphi = Sphi + noise * np.abs(np.exp(2j * np.pi * f * Ts) - 1) ** 2
+    det = Sphi * (Srho + noise) - np.abs(Scross) ** 2
+
+    correlation = np.sum(count * np.real(np.conj(Scross) * Icross) / det)
+
+    return 1 if correlation >= 0 else -1
 
 
 def vectorToLaserModel(theta):

@@ -73,8 +73,9 @@ def ekfParam(**kwargs):
 # ---------------------------------------------------------------- equations of the filter
 
 
+@pytest.mark.parametrize("compAmp", [False, True])
 @pytest.mark.parametrize("discretization", ["euler", "exact"])
-def test_filter_is_equivalent_to_the_matrix_equations(discretization):
+def test_filter_is_equivalent_to_the_matrix_equations(discretization, compAmp):
     sig, _, _ = transmit(semiconductorLaser, 18, nSymbols=2000)
     constSymb = pnorm(grayMapping(16, "qam"))
     A, Q, P0 = kalmanLaserModel(
@@ -84,23 +85,26 @@ def test_filter_is_equivalent_to_the_matrix_equations(discretization):
 
     # Eqs. (14) to (18), with the inverse of the 2x2 matrix
     x, P, R = np.zeros(4), P0, noiseVar[0] / 2 * np.eye(2)
-    expected = np.zeros(len(sig))
+    expected = np.zeros((len(sig), 2))
     for n, y in enumerate(sig[:, 0]):
         if n > 0:
             x, P = A @ x, A @ P @ A.T + Q
         rotation = np.exp(1j * x[1])
-        r = constSymb[np.argmin(np.abs(y / rotation - constSymb))]
+        amp = 1 + x[2] if compAmp else 1
+        r = constSymb[np.argmin(np.abs(y / rotation - amp * constSymb))]
         H = np.zeros((2, 4))
-        H[:, 1] = (1j * r * rotation).real, (1j * r * rotation).imag
+        H[:, 1] = (1j * amp * r * rotation).real, (1j * amp * r * rotation).imag
+        if compAmp:
+            H[:, 2] = (r * rotation).real, (r * rotation).imag
         Kn = P @ H.T @ np.linalg.inv(H @ P @ H.T + R)
-        innovation = y - r * rotation
+        innovation = y - amp * r * rotation
         x = x + Kn @ np.array([innovation.real, innovation.imag])
         P = (np.eye(4) - Kn @ H) @ P
-        expected[n] = -x[1]
+        expected[n] = -x[1], 1 + x[2]
 
     noPilots = np.array([len(sig)])
-    phaseEst = ekf(sig, A, Q, P0, noiseVar, constSymb, sig, noPilots)
-    np.testing.assert_allclose(phaseEst[:, 0], expected, atol=1e-8)
+    estimates = ekf(sig, A, Q, P0, noiseVar, constSymb, sig, noPilots, compAmp)
+    np.testing.assert_allclose(np.hstack(estimates), expected, atol=1e-8)
 
 
 def test_damping_is_increased_to_have_a_stable_filter(caplog):
@@ -171,6 +175,57 @@ def test_ekf_recovers_the_resonance_peak_of_the_frequency_noise():
 
     assert peak["ekf"] == pytest.approx(1, abs=0.25)
     assert peak["ddpll"] < 0.4
+
+
+# ---------------------------------------------------------------- amplitude noise
+
+
+@pytest.mark.parametrize("discretization", ["euler", "exact"])
+@pytest.mark.parametrize("position", ["tx", "lo"])
+def test_compensation_of_the_amplitude_noise(discretization, position):
+    # the position of the laser is not informed
+    laser = {"lw": 500e3, "alpha": 3, "fR": 1e9, "K": 0.1e-9}
+    sig, symbTx, _ = transmit(semiconductorLaser, 24, nModes=2, M=64, **laser)
+    E = semiconductorLaser(params(Fs=Rs, Ns=len(sig), P=30, seed=1, **laser))
+    if position == "lo":
+        # the signal is multiplied by the conjugate of the field of the local oscillator
+        sig = sig + symbTx * (np.conj(E) - E)[:, None]
+    ampNoise = (np.abs(E) - np.mean(np.abs(E)))[2000:, None]
+
+    ser = {}
+    for compAmp in (False, True):
+        param = ekfParam(M=64, compAmp=compAmp, returnAmp=True,
+                         discretization=discretization, **laser)
+        sigOut, _, ampEst = cpr(sig, param)
+        ser[compAmp] = performance(sigOut, symbTx, M=64)
+
+    assert np.all(ser[True] < 0.5 * ser[False])
+    assert ampEst.shape == sig.shape
+    # the error of the estimate is much smaller than the amplitude noise
+    assert np.all(np.std(ampEst[2000:] - ampNoise, axis=0) < 0.4 * np.std(ampNoise))
+
+
+def test_compensation_of_the_amplitude_is_harmless_without_amplitude_noise():
+    sig, symbTx, _ = transmit(basicLaserModel, 22, M=64, lw=100e3)
+    ser = [performance(cpr(sig, ekfParam(M=64, lw=100e3, compAmp=compAmp))[0], symbTx, M=64)
+           for compAmp in (False, True)]
+    assert ser[1] < 1.1 * ser[0]
+
+
+def test_outputs_with_the_estimated_amplitude():
+    sig, _, _ = transmit(semiconductorLaser, 22, nSymbols=5000)
+    param = ekfParam(alpha=alphaSCL, compAmp=True, returnAmp=True)
+    sigOut, phaseEst, ampEst = cpr(sig[:, 0], param)
+
+    assert sigOut.shape == phaseEst.shape == ampEst.shape == (5000,)
+    np.testing.assert_allclose(sigOut, pnorm(sig[:, 0] * np.exp(1j * phaseEst) / ampEst))
+
+    param.returnPhases = False
+    assert len(cpr(sig, param)) == 2
+    param.returnAmp = False
+    np.testing.assert_allclose(cpr(sig, param)[:, 0], sigOut)
+    # the other algorithms do not estimate the amplitude
+    assert cpr(sig, ekfParam(alg="bps", returnPhases=False, returnAmp=True)).shape == sig.shape
 
 
 # ---------------------------------------------------------------- general operation
