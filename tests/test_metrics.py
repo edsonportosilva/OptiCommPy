@@ -24,6 +24,7 @@ from optic.comm.metrics import (
     monteCarloGMI,
     monteCarloMI,
     theoryBER,
+    theoryGMI,
     theoryMI,
 )
 from optic.comm.modulation import grayMapping, modulateGray
@@ -558,3 +559,42 @@ class TestOSNR:
         assert outOfBand == pytest.approx(OSNR, abs=0.01)
         assert calcOSNRfromPSD(Psd, Fc, freqs, 34e9, 33e9) is None
         assert "noiseBand" in caplog.text
+
+
+def noisyConstellation(M, constType, snrdB, nSymbols=100000, pmf=None, seed=0):
+    """Symbols of any constellation, with probabilities pmf, in an AWGN channel."""
+    rng = np.random.default_rng(seed)
+    constSymb = grayMapping(M, constType)
+    symbTx = constSymb[rng.choice(M, nSymbols, p=pmf)].astype(complex)
+    symbTx /= np.sqrt(np.mean(np.abs(symbTx) ** 2))
+
+    if constType in ["pam", "ook"]:
+        symbTx = symbTx.real
+        noise = rng.normal(size=nSymbols)
+    else:
+        noise = (rng.normal(size=nSymbols) + 1j * rng.normal(size=nSymbols)) / np.sqrt(2)
+
+    return symbTx, symbTx + 10 ** (-snrdB / 20) * noise
+
+
+class TestTheoryGMI:
+    @staticmethod
+    def shapedPmf(M, shaping):
+        pmf = np.exp(-shaping * np.abs(grayMapping(M, "qam")) ** 2)
+        return pmf / np.sum(pmf)
+
+    @pytest.mark.parametrize("M, shaping", [(16, 0.0), (16, 0.1), (64, 0.03)])
+    def test_gmi_is_bounded_by_the_mi_and_reaches_the_entropy_of_the_symbols(self, M, shaping):
+        pmf = self.shapedPmf(M, shaping)
+        entropy = -np.sum(pmf * np.log2(pmf))
+
+        assert theoryGMI(M, "qam", 40, pX=pmf) == pytest.approx(entropy, abs=2e-3)
+        for snrdB in (8, 14):
+            assert theoryGMI(M, "qam", snrdB, pX=pmf) <= theoryMI(M, "qam", snrdB, pX=pmf) + 2e-3
+
+    def test_gmi_of_shaped_symbols_agrees_with_the_monte_carlo_estimate(self):
+        pmf = self.shapedPmf(64, 0.03)
+        symbTx, symbRx = noisyConstellation(64, "qam", 15, pmf=pmf)
+
+        GMI = monteCarloGMI(symbRx, symbTx, 64, "qam", px=pmf)[0][0]
+        assert theoryGMI(64, "qam", 15, pX=pmf) == pytest.approx(GMI, abs=0.02)

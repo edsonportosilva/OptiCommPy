@@ -1301,14 +1301,19 @@ def theoryGMI(M, constType, SNR, bitMap=None, pX=None, lim=None, tol=1e-3):
     Notes
     -----
     The generalized mutual information of a bit-interleaved coded modulation (BICM)
-    system with :math:`m = \log_2 M` bits per symbol is the sum of the mutual
-    informations between each bit :math:`B_i` of the symbol and the channel output,
+    system with :math:`m = \log_2 M` bits per symbol is the entropy of the transmitted
+    symbols minus the information that is missing about each bit :math:`B_i` after the
+    observation of the channel output,
 
     .. math::
-        \mathrm{GMI} = \sum_{i=1}^{m} I(B_i; Y)
-        = \sum_{i=1}^{m}\left[H(B_i) - H(B_i \mid Y)\right], \tag{1}
+        \mathrm{GMI} = H(X) - \sum_{i=1}^{m} H(B_i \mid Y), \qquad
+        H(X) = -\sum_{x \in \mathcal{X}} p(x)\log_2 p(x), \tag{1}
 
-    where the channel law of each bit is the mixture of the AWGN transition
+    as in :func:`monteCarloGMI`. If the bits of the symbols are independent, e.g. for
+    equiprobable symbols, :math:`H(X) = \sum_i H(B_i)`, and the GMI is the sum of the mutual
+    informations :math:`I(B_i; Y)` of the bits. With probabilistic shaping, the bits are in
+    general dependent and :math:`H(X) < \sum_i H(B_i)`, so that this sum would exceed the
+    achievable rate. The channel law of each bit is the mixture of the AWGN transition
     probabilities of the constellation points that carry it,
 
     .. math::
@@ -1335,17 +1340,11 @@ def theoryGMI(M, constType, SNR, bitMap=None, pX=None, lim=None, tol=1e-3):
     if lim is None:
         lim = np.max(np.abs(constSymb)) + 6 * sigma
 
-    GMI = 0.0
+    # source entropy H(X)
+    GMI = -np.sum(pX[pX > 0] * np.log2(pX[pX > 0]))
 
     # Iterate over each parallel bit channel
     for i in range(int(np.log2(M))):
-        # Bit entropy H(B_i), from the marginal probabilities P(B_i = 0) and P(B_i = 1)
-        Hb = 0.0
-        for bit in (0, 1):
-            pB = np.sum(pX[bitMap[:, i] == bit])
-            if pB > 0:
-                Hb -= pB * np.log2(pB)
-
         # Conditional entropy H(B_i | Y) via numerical integration
         if is1D:
             args = (constSymb.real, bitMap, pX, i, sigma)
@@ -1356,8 +1355,8 @@ def theoryGMI(M, constType, SNR, bitMap=None, pX=None, lim=None, tol=1e-3):
                 condEntropyBit2D, -lim, lim, -lim, lim, args=args, epsabs=tol
             )[0]
 
-        # Accumulate I(B_i; Y)
-        GMI += Hb - HbgY
+        # information missing about the bit, Eq. (1)
+        GMI -= HbgY
 
     return GMI
 

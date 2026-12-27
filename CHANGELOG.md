@@ -50,6 +50,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- **Metrics:** `theoryGMI` overestimated the GMI of constellations with probabilistic shaping, which could exceed the entropy of the symbols, since the bits were assumed to be independent. The results for equiprobable symbols do not change.
 - **Plotting:** the functions of `optic.plot` no longer raise the warning "FigureCanvasAgg is non-interactive" with the backends of matplotlib that only write files, and `optic.plot` does not change the warning filters of the user when it is imported.
 - **Plotting:** the constellations plotted by `pconst` for signals with several modes are no longer far from each other in wide figures or in figures with a title.
 - **Plotting:** `pconst` with `pType="fancy"` failed if there were no symbols in the visible area of the axes, e.g. after zooming in.
