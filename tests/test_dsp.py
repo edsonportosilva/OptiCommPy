@@ -6,8 +6,10 @@ Test functions in the optic.dsp.core module.
 
 import numpy as np
 import pytest
+from scipy import signal
 
 from optic.dsp.core import (
+    _maxCorrelation,
     decimate,
     delaySignal,
     finddelay,
@@ -408,3 +410,16 @@ def test_samplingVariance_matches_numpy():
 
     np.testing.assert_allclose(samplingVariance(x), np.var(x, axis=0))
     np.testing.assert_allclose(samplingVariance(x.real), np.var(x.real, axis=0))
+
+
+@pytest.mark.parametrize("lengths", [(300, 300), (300, 200), (150, 301)])
+def test_maxCorrelation_matches_scipy(lengths):
+    rng = np.random.default_rng(4)
+    featTx = [rng.normal(size=(lengths[0], 3)) for _ in range(2)]
+    featRx = rng.normal(size=(lengths[1], 2))
+
+    corr = _maxCorrelation(featTx, featRx)
+    for n in range(2):
+        for m in range(3):
+            ref = [np.abs(signal.correlate(f[:, m], featRx[:, n])) for f in featTx]
+            np.testing.assert_allclose(corr[n, m], np.max(ref, axis=0), atol=1e-10)

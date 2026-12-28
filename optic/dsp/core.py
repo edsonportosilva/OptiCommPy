@@ -1025,12 +1025,14 @@ def _symbolSyncParams(rx, tx, mode="amp", guard=2):
 
     if mode == "real":
         for k in range(nModes):
-            txk = tx[:, swap[k]]
-            indLag = delay[k] + rx.shape[0] - 1
+            # samples of tx and rx that overlap for the estimated delay
+            lag = delay[k]
+            txk = tx[max(lag, 0) : rx.shape[0] + lag, swap[k]]
+            rxk = rx[max(-lag, 0) : max(-lag, 0) + len(txk), k]
 
             # handle pi/2 rotations
-            crr = signal.correlate(np.real(txk), np.real(rx[:, k]))[indLag]
-            cir = signal.correlate(np.imag(txk), np.real(rx[:, k]))[indLag]
+            crr = np.dot(np.real(txk), np.real(rxk))
+            cir = np.dot(np.imag(txk), np.real(rxk))
 
             if np.abs(crr) >= np.abs(cir):
                 rot[k] = 1 if crr > 0 else -1
@@ -1038,7 +1040,7 @@ def _symbolSyncParams(rx, tx, mode="amp", guard=2):
                 rot[k] = -1j if cir > 0 else 1j
 
             # check if conjugation is needed
-            cii = signal.correlate(np.imag(rot[k] * txk), np.imag(rx[:, k]))[indLag]
+            cii = np.dot(np.imag(rot[k] * txk), np.imag(rxk))
             conj[k] = cii < 0
 
     return swap, rot, conj, delay
@@ -1065,16 +1067,10 @@ def _assignTributaries(featRx, featTx, guard=2):
     delay : np.array
         Delay between transmitted and received modes, in samples.
     """
-    nRx, nTx = featRx.shape[1], featTx[0].shape[1]
-    Lrx = featRx.shape[0]
+    Lrx, nRx = featRx.shape
 
     # corr[n, m, :]: correlation between received mode n and transmitted mode m
-    corr = np.array(
-        [
-            [_maxCorrelation([f[:, m] for f in featTx], featRx[:, n]) for m in range(nTx)]
-            for n in range(nRx)
-        ]
-    )
+    corr = _maxCorrelation(featTx, featRx)
     energy = np.sqrt(np.sum(featRx**2, axis=0))
     corr /= np.where(energy > 0, energy, 1)[:, None, None]
     lags = np.arange(corr.shape[-1]) - (Lrx - 1)
@@ -1086,7 +1082,7 @@ def _assignTributaries(featRx, featTx, guard=2):
     if nRx == 1:
         return swap, delay
 
-    specTx = [np.fft.fft(f, axis=0) for f in featTx]
+    specTx = [spfft.fft(f, axis=0, workers=4) for f in featTx]
     normTx = np.sqrt(np.sum(featTx[0] ** 2, axis=0))
 
     masks = [
@@ -1122,23 +1118,46 @@ def _assignTributaries(featRx, featTx, guard=2):
     return swap, delay
 
 
-def _maxCorrelation(features, y):
-    """
-    Calculate the largest cross-correlation magnitude between a sequence and a set of features.
+def _maxCorrelation(featTx, featRx):
+    r"""
+    Calculate the largest cross-correlation magnitudes between received and transmitted modes.
 
     Parameters
     ----------
-    features : list of np.array
-        Real-valued features of a transmitted mode.
-    y : np.array
-        Real-valued feature of a received mode.
+    featTx : list of np.array
+        Real-valued features of the transmitted modes, one per column.
+    featRx : np.array
+        Real-valued features of the received modes, one per column.
 
     Returns
     -------
-    np.array
-        Magnitude of the cross-correlation at each lag, maximized over the features.
+    corr : np.array
+        Magnitude of the cross-correlation between the received mode n and the transmitted mode m
+        at each lag, maximized over the features, with shape (nRx, nTx, Ltx + Lrx - 1). The lags
+        go from -(Lrx - 1) to Ltx - 1.
+
+    Notes
+    -----
+    The correlation is the convolution with the time-reversed sequence, calculated with FFTs,
+
+    .. math::
+        c[l] = \sum_k x[k + l]\,y[k]
+        = \mathrm{IDFT}\left\{\mathrm{DFT}\{x[k]\}\,\mathrm{DFT}\{y[-k]\}\right\}, \tag{1}
+
+    so that the FFT of each sequence is calculated only once, and used for all the pairs of modes.
     """
-    return np.max([np.abs(signal.correlate(f, y)) for f in features], axis=0)
+    nLags = featTx[0].shape[0] + featRx.shape[0] - 1
+    Nfft = spfft.next_fast_len(nLags, real=True)  # avoids the circular wrap-around
+
+    specRx = spfft.rfft(featRx[::-1].T, Nfft, workers=4)
+    corr = np.zeros((featRx.shape[1], featTx[0].shape[1], nLags))
+
+    for f in featTx:
+        specTx = spfft.rfft(f.T, Nfft, workers=4)
+        c = spfft.irfft(specRx[:, None] * specTx, Nfft, workers=4)[..., :nLags]
+        np.maximum(corr, np.abs(c), out=corr)
+
+    return corr
 
 
 def _sameTributary(i, lag, lags, specTx, normTx, guard):
@@ -1176,7 +1195,7 @@ def _sameTributary(i, lag, lags, specTx, normTx, guard):
     mask = np.zeros((nTx, len(lags)), dtype=bool)
     for m in range(nTx):
         cmi = np.max(
-            [np.abs(np.fft.ifft(X[:, m] * specTx[0][:, i].conj())) for X in specTx],
+            [np.abs(spfft.ifft(X[:, m] * specTx[0][:, i].conj())) for X in specTx],
             axis=0,
         )
         same = cmi > 0.5 * normTx[m] * normTx[i]
