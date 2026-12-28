@@ -1713,8 +1713,11 @@ def calcLinOSNR(
     PnoiseIn = Psig / dB2lin(OSNRin)  # noise at the input of the link
 
     # ASE noise accumulated after each span, referred to the input of the fiber
-    spans = np.arange(1, Ns + 1)
-    Pase = aseNyquistWDM(alpha, Ls, spans, NF, Bref, Fc, lossIn, lossOut) / dB2lin(lossOut)
+    param = parameters()
+    param.Ltotal, param.Lspan, param.alpha = Ls, Ls, alpha  # link with a single span
+    param.NF, param.Fc, param.Bref = NF, Fc, Bref
+    param.lossIn, param.lossOut = lossIn, lossOut
+    Pase = np.arange(1, Ns + 1) * aseNyquistWDM(param) / dB2lin(lossOut)
 
     OSNR = np.zeros(Ns + 1)
     OSNR[0] = OSNRin
