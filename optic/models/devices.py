@@ -690,6 +690,11 @@ def coherentReceiver(Es, Elo, paramFE=None, paramPD=None):
     recovered. Imperfections of the front-end (IQ imbalance and skew) are finally
     added to :math:`s(t)` (see :func:`optic.dsp.core.iqMixing`).
 
+    With ideal photodiodes (``paramPD.ideal = True``), the terms :math:`|E_s|^2` and
+    :math:`|E_{LO}|^2` are exactly canceled by the balanced detection. In this case,
+    :math:`s(t) = R\,E_s(t)E_{LO}^*(t)` is calculated directly, which gives the same result
+    without simulating the four outputs of the hybrid.
+
     References
     ----------
     [1] M. Seimetz, High-Order Modulation for Optical Fiber Transmission. em Springer Series in Optical Sciences. Springer Berlin Heidelberg, 2009.
@@ -720,14 +725,21 @@ def coherentReceiver(Es, Elo, paramFE=None, paramPD=None):
     except AttributeError:
         pass
 
-    # optical hybrid 2 x 4 90°
-    Eo = opticalHybrid2x4(Es, Elo)
+    if getattr(paramPD, "ideal", False):
+        # hybrid and balanced photodetection with ideal photodiodes
+        R = getattr(paramPD, "R", 1)
+        assert R > 0, "PD responsivity should be a positive scalar"
 
-    # balanced photodetection
-    sI = balancedPD(Eo[1, :], Eo[0, :], paramPDchI)
-    sQ = balancedPD(Eo[2, :], Eo[3, :], paramPDchQ)
+        s = R * (Es * np.conj(Elo))
+    else:
+        # optical hybrid 2 x 4 90°
+        Eo = opticalHybrid2x4(Es, Elo)
 
-    s = sI + 1j * sQ
+        # balanced photodetection
+        sI = balancedPD(Eo[1, :], Eo[0, :], paramPDchI)
+        sQ = balancedPD(Eo[2, :], Eo[3, :], paramPDchQ)
+
+        s = sI + 1j * sQ
 
     # add receiver front-end impairments
     s = iqMixing(s, paramFE)
@@ -1009,7 +1021,7 @@ def basicLaserModel(param=None):
     pn = phaseNoise(lw, Ns, 1 / Fs, seedPN)
 
     # Simulate relative intensity noise  (RIN)[todo:check correct model]
-    deltaP = gaussianComplexNoise(pn.shape, RIN_var, seedRIN)
+    deltaP = gaussianComplexNoise(pn.shape, RIN_var, seedRIN) if RIN_var != 0 else 0
 
     # Apply frequency shift if required
     if freqShift != 0:

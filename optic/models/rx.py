@@ -13,6 +13,7 @@ Advanced models for optical receivers (:mod:`optic.models.rx`)
 import logging as logg
 
 import numpy as np
+from scipy.fft import fft, ifft
 from scipy.optimize import linear_sum_assignment
 
 from optic.comm.metrics import calcEVM, fastBERcalc, monteCarloGMI, monteCarloMI
@@ -39,6 +40,9 @@ RX_GROUPS = ("LO", "FE", "PD", "MF", "EDC", "EQ", "CPR")
 
 # constellations that can be plotted by the receiver
 RX_PLOTS = ("FE", "MF", "EDC", "EQ", "CPR")
+
+# longest filters for which the time-domain equalizer is faster than the one with FFTs
+MAX_TAPS_TD = 64
 
 
 def coherentRxParameters(paramTx=None, paramCh=None, **kwargs):
@@ -106,7 +110,10 @@ def coherentRxParameters(paramTx=None, paramCh=None, **kwargs):
         - param.EQ : adaptive equalizer (:func:`optic.dsp.equalization.mimoAdaptEqualizer`)
           [default: nTaps = 35, numIter = 5, alg = ['cma', 'cma'] for PSK and QPSK or
           ['da-rde', 'rde'] for the other formats, mu = [1e-3, 3e-4]]. If `L` is not given, the last
-          algorithm runs over 80% of the symbols.
+          algorithm runs over 80% of the symbols. If `domain` is not given, filters with up to 64
+          coefficients are applied in the time domain, which is faster, with blocks of
+          (Nfft - nTaps + 1)//SpS symbols. The equalizer in the frequency domain uses the same
+          blocks, so that the results are the same, except for rounding errors.
         - param.CPR : frequency and phase recovery (:func:`optic.dsp.carrierRecovery.cpr`)
           [default: alg = 'bps', N = 75, B = 64].
 
@@ -233,6 +240,14 @@ def _completeParameters(param):
         Nfft=max(128, 2 ** int(np.ceil(np.log2(2 * param.EQ.nTaps)))),
     )
 
+    if not hasattr(param.EQ, "domain"):
+        if param.EQ.nTaps <= MAX_TAPS_TD:
+            # same blocks of the equalizer in the frequency domain
+            blockSize = (param.EQ.Nfft - param.EQ.nTaps + 1) // param.EQ.SpS
+            setDefaults(param.EQ, domain="time", blockSize=max(1, blockSize))
+        else:
+            param.EQ.domain = "freq"
+
     setDefaults(
         param.CPR,
         enable=True,
@@ -294,12 +309,13 @@ def _matchSequences(sigRx, symbTx):
         Complex peaks of the circular cross-correlations, with shape (nModes, nModes),
         where the rows correspond to the received sequences.
     """
-    specRx = np.fft.fft(sigRx - np.mean(sigRx, axis=0), axis=0)
-    specTx = np.fft.fft(symbTx - np.mean(symbTx, axis=0), axis=0)
+    # the sequences are the rows, so that the FFTs access contiguous samples
+    specRx = fft((sigRx - np.mean(sigRx, axis=0)).T, workers=4)
+    specTx = fft((symbTx - np.mean(symbTx, axis=0)).T, workers=4)
 
-    corr = np.fft.ifft(specRx[:, :, None] * specTx[:, None, :].conj(), axis=0)
-    delays = np.argmax(np.abs(corr), axis=0)
-    peaks = np.take_along_axis(corr, delays[None], axis=0)[0]
+    corr = ifft(specRx[:, None] * specTx[None].conj(), workers=4, overwrite_x=True)
+    delays = np.argmax(np.abs(corr), axis=-1)
+    peaks = np.take_along_axis(corr, delays[..., None], axis=-1)[..., 0]
 
     rows, modes = linear_sum_assignment(-np.abs(peaks))
 

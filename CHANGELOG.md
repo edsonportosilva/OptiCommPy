@@ -26,6 +26,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `calcOSNRfromPSD` estimates the OSNR from a power spectral density; `calcLinOSNR` and `GNmodelOSNR` accept losses before and after the EDFAs (`lossIn`, `lossOut`), and `GNmodelOSNR` a finite input OSNR (`OSNRstart`).
 
 ### Changed
+- **Receiver models:** `coherentWDMRx` is about 2 times faster. By default, equalizers with up to 64 taps run in the time domain, with the same blocks (and results) of the one in the frequency domain. The functions used by the receiver are also faster by themselves: `bps` and `calcMI` process the symbols in parallel, `blockwiseFFTConv` (used by `edc` and `delaySignal`) calculates the FFTs of many blocks at once, `decimate` creates fewer temporary arrays, and `coherentReceiver` calculates the output of ideal photodiodes directly.
 - **Modulation and metrics:** `minEuclid`, `detector` and `calcLLR` are faster, since no temporary arrays are created for each symbol, and `detector` processes the symbols in parallel. The new function `squaredDistance` is shared by them.
 - **Transmitter models:** `simpleWDMTx` is about 2 times faster. The samples of each channel are processed in parallel by the new functions `peakAmplitude` and `addWDMChannel`, and by `calcMZM`, which also makes `mzm` and `iqm` faster.
 - **Transmitter models:** with a seed, the lasers of the channels of `simpleWDMTx` have different realizations of the phase noise, which are reproducible. Previously, all of them had the same one. The first channel does not change.

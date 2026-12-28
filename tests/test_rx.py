@@ -9,6 +9,7 @@ import pytest
 
 from optic.dsp.core import gaussianComplexNoise
 from optic.models.channels import linearFiberChannel
+from optic.models.devices import balancedPD, coherentReceiver, opticalHybrid2x4
 from optic.models.rx import coherentRxParameters, coherentWDMRx
 from optic.models.tx import simpleWDMTx
 from optic.utils import parameters
@@ -174,3 +175,33 @@ def test_receiver_converges_for_any_delay_and_rotation(polRotation):
         )
         results = coherentWDMRx(sigRx, symbTx, param)
         assert np.all(results.SNR > 18), (delay, results.SNR)
+
+
+def test_equalizer_domain_does_not_change_the_results():
+    sigRx, symbTx, paramTx, paramCh = _transmit()
+    param = coherentRxParameters(paramTx, paramCh, seed=3)
+    paramFD = coherentRxParameters(paramTx, paramCh, seed=3, EQ={"domain": "freq"})
+
+    # short filters are applied in the time domain, with the same blocks
+    assert (param.EQ.domain, param.EQ.blockSize) == ("time", (128 - 35 + 1) // 2)
+    assert coherentRxParameters(EQ={"nTaps": 101}).EQ.domain == "freq"
+    assert not hasattr(coherentRxParameters(EQ={"domain": "time"}).EQ, "blockSize")
+
+    results = coherentWDMRx(sigRx, symbTx, param)
+    resultsFD = coherentWDMRx(sigRx, symbTx, paramFD)
+    np.testing.assert_allclose(results.SNR, resultsFD.SNR, atol=1e-2)
+    np.testing.assert_allclose(results.BER, resultsFD.BER, atol=1e-4)
+
+
+def test_ideal_photodiodes_match_the_optical_hybrid():
+    rng = np.random.default_rng(1)
+    Es, Elo = rng.normal(size=(2, 1000)) + 1j * rng.normal(size=(2, 1000))
+    paramFE, paramPD = parameters(), parameters()
+    paramFE.Fs = paramPD.Fs = 100e9
+    paramPD.ideal, paramPD.R = True, 0.8
+
+    Eo = opticalHybrid2x4(Es, Elo)
+    ref = balancedPD(Eo[1], Eo[0], paramPD) + 1j * balancedPD(Eo[2], Eo[3], paramPD)
+    np.testing.assert_allclose(
+        coherentReceiver(Es, Elo, paramFE, paramPD), ref, atol=1e-12
+    )
