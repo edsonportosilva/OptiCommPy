@@ -226,3 +226,20 @@ def test_modes_are_processed_independently(alg):
 
     separate = np.hstack([run(sig[:, [k]]) for k in range(3)])
     np.testing.assert_allclose(run(sig), separate, atol=1e-10)
+
+
+def test_bps_estimates_do_not_depend_on_the_blocks():
+    # sequence longer than the blocks processed in parallel
+    rng = np.random.default_rng(3)
+    constSymb = grayMapping(16, "qam") / np.sqrt(10)
+    N = 20
+    sig = constSymb[rng.integers(0, 16, (5000, 2))] * np.exp(
+        1j * np.cumsum(rng.normal(size=(5000, 2)) * 0.02, axis=0)
+    )
+    sig += 0.05 * (rng.normal(size=sig.shape) + 1j * rng.normal(size=sig.shape))
+
+    phaseEst = bps(sig, N, constSymb, 32)
+
+    # this segment crosses the boundary between two blocks, but fits in a single one
+    segment = bps(sig[1500:3500], N, constSymb, 32)
+    np.testing.assert_allclose(segment[N:-N], phaseEst[1500 + N : 3500 - N])

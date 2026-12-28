@@ -416,13 +416,16 @@ def bps(sigIn, N, constSymb, B, symmetry=4):
     :math:`2\pi/k` ambiguity of the estimates is removed later by phase unwrapping
     (see :func:`cpr`).
 
-    The modes are independent and are processed in parallel.
+    The sum of Eq. (3) is updated recursively, by adding the newest distance of the window and
+    subtracting the oldest one. The sequence of each mode is divided into blocks of symbols, which
+    are processed in parallel. For this, each block also includes the :math:`N` symbols before and
+    after it, required by the windows of its first and last estimates.
 
     References
     ----------
     [1] T. Pfau, S. Hoffmann, e R. Noé, “Hardware-efficient coherent digital receiver concept with feedforward carrier recovery for M-QAM constellations”, Journal of Lightwave Technology, vol. 27, nº 8, p. 989–999, 2009, doi: 10.1109/JLT.2008.2010511.
     """
-    nModes = sigIn.shape[1]
+    nSymbols, nModes = sigIn.shape
     windowLen = 2 * N + 1
 
     testPhases = np.arange(0, B) * (2 * np.pi / symmetry) / B  # test phases
@@ -438,17 +441,22 @@ def bps(sigIn, N, constSymb, B, symmetry=4):
         (zeroPad, sigIn, zeroPad)
     )  # pad start and end of the signal with zeros
 
-    nSamples = x.shape[0]
+    # the blocks are much longer than the 2N symbols shared by consecutive ones
+    blockLen = max(2048, 16 * N)
+    nBlocks = int(np.ceil(nSymbols / blockLen))
 
-    for indMode in prange(nModes):
+    for ind in prange(nBlocks * nModes):
+        indMode, start = ind % nModes, (ind // nModes) * blockLen
+        end = min(start + blockLen, nSymbols)
+
         # circular buffer with the min. distances inside the averaging window
         dmin = np.zeros((windowLen, B), dtype="float")
         sumDmin = np.zeros(B, dtype="float")  # running sum over the window
 
-        for k in range(nSamples):
+        for k in range(end - start + 2 * N):
             slot = k % windowLen
             for indPhase in range(B):
-                xRot = x[k, indMode] * rotations[indPhase]
+                xRot = x[start + k, indMode] * rotations[indPhase]
 
                 # squared distance to the closest constellation symbol
                 dminNew = np.inf
@@ -465,7 +473,8 @@ def bps(sigIn, N, constSymb, B, symmetry=4):
 
             if k >= 2 * N:
                 indRot = np.argmin(sumDmin)
-                phaseEst[k - 2 * N, indMode] = testPhases[indRot]
+                phaseEst[start + k - 2 * N, indMode] = testPhases[indRot]
+
     return phaseEst
 
 
