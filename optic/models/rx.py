@@ -13,14 +13,13 @@ Advanced models for optical receivers (:mod:`optic.models.rx`)
 import logging as logg
 
 import numpy as np
-from scipy.fft import fft, ifft
-from scipy.optimize import linear_sum_assignment
 
-from optic.comm.metrics import calcEVM, fastBERcalc, monteCarloGMI, monteCarloMI
+from optic.comm.metrics import calcMetrics
 from optic.comm.modulation import grayMapping
 from optic.dsp.carrierRecovery import cpr
 from optic.dsp.core import decimate, pnorm, pulseShape
 from optic.dsp.equalization import edc, mimoAdaptEqualizer
+from optic.dsp.synchronization import syncDataSequences
 from optic.models.devices import basicLaserModel, pdmCoherentReceiver
 from optic.plot import pconst
 from optic.utils import parameters, setDefaults
@@ -287,160 +286,6 @@ def _stageLengths(nSymbols, nStages):
     return [length] * (nStages - 1) + [nSymbols - length * (nStages - 1)]
 
 
-def _matchSequences(sigRx, symbTx):
-    """
-    Find the transmitted sequence and the delay that match each received sequence.
-
-    Parameters
-    ----------
-    sigRx : np.array
-        Received sequences at one sample per symbol, with shape (nSymbols, nModes).
-    symbTx : np.array
-        Transmitted sequences, with the same shape.
-
-    Returns
-    -------
-    modes : np.array
-        Index of the transmitted sequence assigned to each received one. Each one is
-        assigned only once.
-    delays : np.array
-        Circular delay of each received sequence, in symbols.
-    peaks : np.array
-        Complex peaks of the circular cross-correlations, with shape (nModes, nModes),
-        where the rows correspond to the received sequences.
-    """
-    # the sequences are the rows, so that the FFTs access contiguous samples
-    specRx = fft((sigRx - np.mean(sigRx, axis=0)).T, workers=4)
-    specTx = fft((symbTx - np.mean(symbTx, axis=0)).T, workers=4)
-
-    corr = ifft(specRx[:, None] * specTx[None].conj(), workers=4, overwrite_x=True)
-    delays = np.argmax(np.abs(corr), axis=-1)
-    peaks = np.take_along_axis(corr, delays[..., None], axis=-1)[..., 0]
-
-    rows, modes = linear_sum_assignment(-np.abs(peaks))
-
-    return modes, delays[rows, modes], peaks
-
-
-def _trainingSymbols(sigRx, symbTx):
-    """
-    Synchronize the transmitted symbols with the signal at the input of the equalizer.
-
-    Parameters
-    ----------
-    sigRx : np.array
-        Received signal at one sample per symbol, with shape (nSymbols, nModes). The
-        samples should be the ones at the central tap of the equalizer, since other
-        sampling instants could shift the reference by one symbol.
-    symbTx : np.array
-        Transmitted symbols, with the same shape.
-
-    Returns
-    -------
-    np.array
-        Reference symbols of each output of the equalizer.
-
-    Notes
-    -----
-    The amplitudes are used, because they do not depend on the frequency offset and on
-    the phase noise, which were not compensated yet.
-    """
-    modes, delays, _ = _matchSequences(np.abs(sigRx), np.abs(symbTx))
-
-    return np.stack(
-        [np.roll(symbTx[:, m], d) for m, d in zip(modes, delays)], axis=1
-    )
-
-
-def _alignSymbols(symbRx, symbTx):
-    """
-    Remove the ambiguities of polarization, delay and phase of the recovered symbols.
-
-    Parameters
-    ----------
-    symbRx : np.array
-        Recovered symbols, with shape (nSymbols, nModes).
-    symbTx : np.array
-        Transmitted symbols, with the same shape.
-
-    Returns
-    -------
-    symbRx : np.array
-        Recovered symbols without the constant phase rotation of each mode.
-    symbRef : np.array
-        Transmitted symbols that correspond to each recovered symbol.
-
-    Notes
-    -----
-    Blind algorithms recover the symbols up to a permutation of the polarizations, a
-    delay and a rotation given by the symmetry of the constellation. The three are
-    obtained from the peaks of the cross-correlations between the recovered and the
-    transmitted sequences.
-    """
-    modes, delays, peaks = _matchSequences(symbRx, symbTx)
-
-    if len(set(np.argmax(np.abs(peaks), axis=1))) < len(modes):
-        logg.warning(
-            "The same transmitted sequence was recovered in more than one polarization."
-        )
-
-    rows = np.arange(len(modes))
-    symbRef = np.stack(
-        [np.roll(symbTx[:, m], d) for m, d in zip(modes, delays)], axis=1
-    )
-
-    return symbRx * np.exp(-1j * np.angle(peaks[rows, modes])), symbRef
-
-
-def _plotConstellation(figs, name, title, symbols, R=1.5):
-    """
-    Plot the constellation at the output of a block of the receiver, if it was requested.
-
-    Parameters
-    ----------
-    figs : dict
-        Figures requested by the user, identified by the name of the block. The figure of the
-        block `name`, if requested, is stored in this dictionary.
-    name : str
-        Name of the block of the receiver (see `RX_PLOTS`).
-    title : str
-        Title of the plot.
-    symbols : np.array
-        Symbols at the output of the block.
-    R : float, optional
-        Limit of the axes. [default: 1.5]
-
-    Returns
-    -------
-    None
-    """
-    if name in figs:
-        figs[name], _ = pconst(symbols, R=R, title=title)
-
-
-def _calcMetric(metric, symbRx, symbTx, param):
-    """
-    Calculate a performance metric of the recovered symbols.
-
-    Parameters
-    ----------
-    metric : callable
-        Function of :mod:`optic.comm.metrics`, called as ``metric(rx, tx, M, constType, px)``.
-    symbRx : np.array
-        Recovered symbols.
-    symbTx : np.array
-        Transmitted symbols.
-    param : optic.utils.parameters object
-        Parameters of the receiver.
-
-    Returns
-    -------
-    tuple or np.array
-        Outputs of `metric`. The symbols are copied, as they are normalized in place.
-    """
-    return metric(symbRx.copy(), symbTx.copy(), param.M, param.constType, px=param.pmf)
-
-
 def coherentWDMRx(sigWDM, symbTx, param=None):
     r"""
     Run a coherent receiver for one channel of a polarization multiplexed WDM signal.
@@ -469,7 +314,8 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
         - results.MI, results.GMI : (generalized) mutual information [bits/symbol].
         - results.NGMI : normalized GMI.
         - results.symbRx : recovered symbols, without the ones discarded at the ends.
-        - results.symbTx : transmitted symbols aligned with symbRx.
+        - results.symbTx : transmitted symbols aligned with symbRx, with unit power. They may be
+          rotated by a multiple of :math:`\pi/2`, according to the phase of the recovered symbols.
         - results.figs : dictionary with the figures selected in param.plots.
         - results.param : complete set of parameters used by the receiver.
 
@@ -491,7 +337,8 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
        symbol.
     5. Frequency offset and carrier phase recovery (``CPR``).
     6. Removal of the ambiguities of polarization, delay and phase left by the blind
-       algorithms, and calculation of the metrics.
+       algorithms (see :func:`optic.dsp.synchronization.syncDataSequences`), and calculation of
+       the metrics.
 
     The signal at the output of the optical front-end, in each polarization
     :math:`p \in \{x, y\}`, is
@@ -512,9 +359,8 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
     compensation, :math:`\mathbf{h}_{pq}` are the filters of the MIMO equalizer (see
     :func:`optic.dsp.equalization.mimoAdaptEqualizer`) and :math:`\theta_p` is the phase
     estimated by :func:`optic.dsp.carrierRecovery.cpr`, which includes the compensation of the
-    frequency offset. The metrics are calculated with :func:`optic.comm.metrics.fastBERcalc`,
-    :func:`optic.comm.metrics.calcEVM`, :func:`optic.comm.metrics.monteCarloGMI` and
-    :func:`optic.comm.metrics.monteCarloMI`.
+    frequency offset. The metrics are calculated by
+    :func:`optic.comm.metrics.calcMetrics`.
 
     References
     ----------
@@ -537,7 +383,7 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
     if not set(plots) <= set(RX_PLOTS):
         logg.error(f"param.plots should contain only {RX_PLOTS}.")
         return None
-    figs = dict.fromkeys(plots)  # figures requested, filled by _plotConstellation
+    figs = {}  # figures of the constellations selected in param.plots
 
     nSymbols = len(symbTx)
     discard = int(0.05 * nSymbols) if param.discard is None else param.discard
@@ -553,11 +399,13 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
         f"fc: {(param.Fc + param.wdmFreqGrid[param.chIndex]) / 1e12:.4f} THz"
     )
     sigRx = pdmCoherentReceiver(sigWDM, basicLaserModel(paramLO), param.FE, param.PD)
-    _plotConstellation(figs, "FE", "Optical front-end", sigRx[:: param.SpS], R=3)
+    if "FE" in plots:
+        figs["FE"], _ = pconst(sigRx[:: param.SpS], R=3, title="Optical front-end")
 
     # matched filter
     sigRx = firFilter(pulseShape(param.MF), sigRx)
-    _plotConstellation(figs, "MF", "Matched filter", sigRx[:: param.SpS], R=3)
+    if "MF" in plots:
+        figs["MF"], _ = pconst(sigRx[:: param.SpS], R=3, title="Matched filter")
 
     # decimation to the sampling rate of the DSP
     paramDec = parameters()
@@ -567,14 +415,26 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
     # chromatic dispersion compensation
     if param.EDC.enable and param.EDC.L * param.EDC.D != 0:
         sigRx = edc(sigRx, param.EDC)
-    _plotConstellation(
-        figs, "EDC", "Dispersion compensation", sigRx[:: param.SpSdsp], R=3
-    )
+    if "EDC" in plots:
+        figs["EDC"], _ = pconst(
+            sigRx[:: param.SpSdsp], R=3, title="Dispersion compensation"
+        )
+
+    # synchronization of the transmitted symbols at one sample per symbol, for which the
+    # rectangular pulse has a single coefficient, i.e. there is no pulse shaping
+    paramSync = parameters()
+    paramSync.SpS, paramSync.reference, paramSync.pulseType = 1, "symbols", "rect"
 
     # adaptive equalization
     if param.EQ.enable:
         sigRx = pnorm(sigRx)
-        symbRef = pnorm(_trainingSymbols(sigRx[:: param.SpSdsp], symbTx))
+
+        # The amplitudes do not depend on the frequency offset and on the phase noise, which were
+        # not compensated yet. The samples are the ones at the central tap of the equalizer, since
+        # other sampling instants could shift the reference by one symbol.
+        paramSync.syncMode = "amp"
+        _, symbRef = syncDataSequences(sigRx[:: param.SpSdsp], symbTx, paramSync)
+        symbRef = symbRef[:nSymbols]
 
         paramEq = param.EQ.copy()
         paramEq.returnResults = False
@@ -585,7 +445,8 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
     else:
         paramDec.SpSin, paramDec.SpSout = param.SpSdsp, 1
         symbRx = decimate(sigRx, paramDec)
-    _plotConstellation(figs, "EQ", "Adaptive equalization", symbRx[valid])
+    if "EQ" in plots:
+        figs["EQ"], _ = pconst(symbRx[valid], R=1.5, title="Adaptive equalization")
 
     # frequency offset and phase recovery
     if param.CPR.enable:
@@ -593,26 +454,29 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
         paramCPR.returnPhases = False
         symbRx = cpr(symbRx, paramCPR)
 
-    # the edges are discarded after the alignment, which may shift the symbols
-    symbRx, symbTx = _alignSymbols(symbRx, symbTx)
-    symbRx, symbTx = symbRx[valid], symbTx[valid]
-    _plotConstellation(figs, "CPR", "Carrier recovery", symbRx)
+    # removal of the ambiguities of polarization, delay and rotation by multiples of pi/2
+    paramSync.syncMode = "real"
+    _, symbTx = syncDataSequences(symbRx, symbTx, paramSync)
 
-    # performance metrics (copies are used because the signals are normalized in place)
+    # the edges are discarded after the synchronization, which may shift the symbols
+    symbRx, symbTx = symbRx[valid], symbTx[valid]
+
+    # removal of the residual phase rotation of each polarization
+    symbRx = symbRx * np.exp(-1j * np.angle(np.sum(symbRx * symbTx.conj(), axis=0)))
+    if "CPR" in plots:
+        figs["CPR"], _ = pconst(symbRx, R=1.5, title="Carrier recovery")
+
+    # performance metrics
+    paramMetrics = parameters()
+    paramMetrics.M, paramMetrics.constType = param.M, param.constType
+    paramMetrics.pmf = param.pmf
+    paramMetrics.metrics = ["SNR", "EVM", "BER", "SER", "MI", "GMI", "NGMI"]
+    paramMetrics.theory = False
+
     results = parameters()
-    results.BER, results.SER, results.SNR = _calcMetric(
-        fastBERcalc, symbRx, symbTx, param
-    )
-    results.GMI, results.NGMI = _calcMetric(monteCarloGMI, symbRx, symbTx, param)
-    results.MI = _calcMetric(monteCarloMI, symbRx, symbTx, param)
-    results.EVM = 100 * np.sqrt(
-        calcEVM(symbRx.copy(), param.M, param.constType, symbTx.copy())
-    )
+    results.__dict__.update(calcMetrics(symbRx, symbTx, paramMetrics))
     results.symbRx, results.symbTx = symbRx, symbTx
     results.figs = figs
     results.param = param
-
-    for name in ("BER", "SNR", "GMI"):
-        logg.info(f"{name}: " + ", ".join(f"{x:.3g}" for x in getattr(results, name)))
 
     return results
