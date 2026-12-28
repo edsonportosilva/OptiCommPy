@@ -80,13 +80,20 @@ def test_equivalent_model_of_one_laser_is_the_one_of_the_rate_equations(sign):
         np.testing.assert_allclose(matrix, ref, rtol=1e-9, atol=1e-14)
 
 
+def test_parameters_of_the_filter_in_the_equivalent_model():
+    model = lasersModel(1e5, laserA)
+    _, Q, P0 = equivalentLaserModel(model, 1 / Rs, np.pi / 2, params(fCross=0, foStd=1e6))
+    assert Q[0, 0] == 0  # without low-frequency noise
+    assert P0[0, 0] == pytest.approx((2 * np.pi * 1e6) ** 2)
+
+
 def test_theoretical_spectra():
     f = np.linspace(50e6, 3e9, 200)
     model = lasersModel(0, laserA)
     Sphi, Srho, _ = carrierNoiseSpectra(f, model, 1 / Rs)
 
     # one-sided spectra of the frequency [Hz^2/Hz] and of the intensity (4 times the amplitude)
-    Sf, RIN = laserNoiseSpectra(f, **laserA)
+    Sf, RIN = laserNoiseSpectra(f, params(**laserA))
     np.testing.assert_allclose(2 * Sphi * Rs / (2 * np.pi) ** 2 / np.sinc(f / Rs) ** 2, Sf)
     np.testing.assert_allclose(8 * Srho / Rs, RIN)
 

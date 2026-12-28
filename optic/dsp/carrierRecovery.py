@@ -282,9 +282,7 @@ def cpr(sigIn, param=None, symbTx=None):
             model = kalmanLaserModel(param, Ts, ambiguity)
         else:
             SNR = -10 * np.log10(laserModel.noiseVar)
-            fCross = getattr(param, "fCross", 100e3)
-            foStd = getattr(param, "foStd", 10e6)
-            model = equivalentLaserModel(laserModel, Ts, ambiguity, fCross, foStd)
+            model = equivalentLaserModel(laserModel, Ts, ambiguity, param)
         if model is None:
             return None
 
