@@ -97,9 +97,10 @@ def bert(Irx, bitsTx=None, seed=123):
 
     Notes
     -----
-    This function calculates the BER and Q-factor for an optical communication system using On-Off Keying (OOK) modulation.
-    The received signal intensity `Irx` and an optional transmitted bit sequence `bitsTx` are required. If `bitsTx` is not provided,
-    a random bit sequence is generated using the specified `seed`.
+    This function calculates the bit error rate (BER) and Q-factor for an optical communication
+    system using on-off keying (OOK) modulation. The received signal intensity `Irx` and an
+    optional transmitted bit sequence `bitsTx` are required. If `bitsTx` is not provided, a
+    random bit sequence is generated using the specified `seed`.
 
     The following statistics are calculated for the received signal:
     - :math:`I_1`: The average value of the signal when the transmitted bit is 1.
@@ -109,8 +110,8 @@ def bert(Irx, bitsTx=None, seed=123):
 
     The optimal decision threshold `Id` and the Q-factor are calculated based on the signal statistics.
 
-    The function then applies the optimal decision rule to estimate the received bit sequence `bitsRx`. The Bit Error Rate (BER) is calculated
-    by comparing `bitsRx` to `bitsTx`.
+    The function then applies the optimal decision rule to estimate the received bit sequence
+    `bitsRx`. The BER is calculated by comparing `bitsRx` to `bitsTx`.
 
     Assuming that the received signal, conditioned on each transmitted bit, is
     Gaussian distributed with mean :math:`I_b` and standard deviation
@@ -189,7 +190,8 @@ def _modesSNR(rx, tx):
     symbols should not be normalized to unit power and compared directly with the transmitted ones:
     the power of the received symbols includes the noise, so that the normalization makes the signal
     smaller than its reference, and part of the noise is canceled by this difference. In this case,
-    the SNR would be overestimated, e.g. by 0.3 dB for an SNR of 10 dB and by 0.7 dB for 6 dB.
+    the signal-to-noise ratio (SNR) would be overestimated, e.g. by 0.3 dB for an SNR of 10 dB
+    and by 0.7 dB for 6 dB.
     """
     rx, tx = toColumns(rx), toColumns(tx)
 
@@ -231,7 +233,7 @@ def fastBERcalc(rx, tx, M, constType, px=None):
 
     Notes
     -----
-    The signal-to-noise ratio is estimated for the model :math:`y[k] = h\,x[k] + n[k]`, where
+    The signal-to-noise ratio (SNR) is estimated for the model :math:`y[k] = h\,x[k] + n[k]`, where
     :math:`x[k]` are the transmitted and :math:`y[k]` the received symbols, and the complex gain
     :math:`h` is estimated by the least squares method,
 
@@ -241,9 +243,10 @@ def fastBERcalc(rx, tx, M, constType, px=None):
 
     Hence, the SNR does not depend on a constant scaling or phase rotation of the received symbols.
 
-    Before the error counting, the received symbols are aligned with the transmitted ones: for QAM
-    and PSK, a constant complex gain :math:`\frac{1}{N}\sum_k x[k]/y[k]` compensates a residual
-    amplitude scaling and phase rotation, and both sequences are normalized to unit power.
+    Before the error counting, the received symbols are aligned with the transmitted ones: for
+    quadrature amplitude modulation (QAM) and phase shift keying (PSK), a constant complex gain
+    :math:`\frac{1}{N}\sum_k x[k]/y[k]` compensates a residual amplitude scaling and phase
+    rotation, and both sequences are normalized to unit power.
 
     The received symbols are demodulated by minimum Euclidean distance hard decisions
     and Gray demapping, and the error rates are estimated by counting,
@@ -332,7 +335,7 @@ def calcLLR(rxSymb, sigma2, constSymb, bitMap, px, maxLog=False):
         - \max_{x \in \mathcal{X}_i^1}\left[-\frac{|y-x|^2}{\sigma^2} + \ln p(x)\right], \tag{2}
 
     which avoids the evaluation of exponentials and logarithms at the cost of a small
-    loss of accuracy at low SNR. Positive LLRs favor the bit value 0.
+    loss of accuracy at low signal-to-noise ratio (SNR). Positive LLRs favor the bit value 0.
 
     The received samples are processed in parallel. The metric of each constellation symbol is
     calculated once and accumulated, for each bit of its label, in the sum (or maximum) of the
@@ -434,8 +437,8 @@ def calcExtrLLR(bitLLR, x, xMu, xNu, M, constSymb, bitMap, px=None, prec=np.floa
         p(\hat{x} \mid s_m) = \frac{1}{\pi\nu}
         \exp\left(-\frac{|\hat{x} - \mu s_m|^2}{\nu}\right). \tag{1}
 
-    The extrinsic LLR of the :math:`i`-th bit uses the a priori information of all the other
-    bits of the symbol, but not its own,
+    The extrinsic log-likelihood ratio (LLR) of the :math:`i`-th bit uses the a priori
+    information of all the other bits of the symbol, but not its own,
 
     .. math::
         \Lambda_i^e = \ln\frac{\sum_{s_m \in \mathcal{X}_i^0} p(\hat{x} \mid s_m)\,p(s_m)
@@ -536,10 +539,10 @@ def _alignedWithNoise(rx, tx, constType):
     -----
     The function :func:`optic.dsp.core.alignSymbols` normalizes the received symbols, including the
     noise, to unit power. Hence, the transmitted symbols appear in them with a gain
-    :math:`h = 1/\sqrt{1 + 1/\mathrm{SNR}} < 1`, which is not negligible for low SNR (e.g. 0.93 for
-    8 dB). As the information rates are calculated with the AWGN channel model, for which
-    :math:`h = 1`, they would be underestimated. The gain is estimated by the least squares method
-    and removed.
+    :math:`h = 1/\sqrt{1 + 1/\mathrm{SNR}} < 1`, which is not negligible for low signal-to-noise
+    ratio (SNR), e.g. 0.93 for 8 dB. As the information rates are calculated with the additive
+    white Gaussian noise (AWGN) channel model, for which :math:`h = 1`, they would be
+    underestimated. The gain is estimated by the least squares method and removed.
     """
     rx, tx = alignSymbols(rx, tx, constType)
     gain = np.abs(np.mean(np.conj(tx) * rx, axis=0)) / np.mean(np.abs(tx) ** 2, axis=0)
@@ -578,9 +581,10 @@ def monteCarloGMI(rx, tx, M, constType, px=None, bitMap=None):
     Notes
     -----
     The generalized mutual information (GMI) is an achievable rate, in bits per
-    symbol, for systems with bit-wise decoding, where a binary FEC decoder processes
-    the bit LLRs independently. For a constellation with :math:`m = \log_2 M` bits per
-    symbol, it is estimated from :math:`N` transmitted symbols as
+    symbol, for systems with bit-wise decoding, where a binary forward error correction (FEC)
+    decoder processes the bit log-likelihood ratios (LLRs) independently. For a constellation
+    with :math:`m = \log_2 M` bits per symbol, it is estimated from :math:`N` transmitted
+    symbols as
 
     .. math::
         \mathrm{GMI} \approx H(X) - \sum_{i=1}^{m}\frac{1}{N}\sum_{k=1}^{N}
@@ -589,9 +593,9 @@ def monteCarloGMI(rx, tx, M, constType, px=None, bitMap=None):
     where :math:`H(X) = -\sum_x p(x)\log_2 p(x)` is the entropy of the transmitted
     symbols, :math:`b_{k,i}` is the :math:`i`-th bit of the :math:`k`-th symbol and
     :math:`\Lambda_{k,i}` is its LLR (see :func:`calcLLR`), computed assuming an
-    AWGN channel whose noise variance is estimated from the data. Each term of the
-    inner sum is equal to :math:`-\log_2 P(b_{k,i} \mid y_k)`, the information that
-    is still missing about the transmitted bit after the observation of
+    additive white Gaussian noise (AWGN) channel whose noise variance is estimated from the
+    data. Each term of the inner sum is equal to :math:`-\log_2 P(b_{k,i} \mid y_k)`, the
+    information that is still missing about the transmitted bit after the observation of
     :math:`y_k`. The normalized GMI,
 
     .. math::
@@ -672,7 +676,7 @@ def monteCarloMI(rx, tx, M, constType, px=None):
     distribution :math:`p(x)` with symbol-wise decoding. After aligning and
     normalizing the received symbols with respect to the transmitted ones, the noise
     variance :math:`\sigma^2` is estimated from the data, and :math:`I(X;Y)` is
-    estimated by assuming an AWGN channel with this noise variance,
+    estimated by assuming an additive white Gaussian noise (AWGN) channel with this noise variance,
 
     .. math::
         I(X;Y) \approx H(X) + \frac{1}{N}\sum_{k=1}^{N}
@@ -738,17 +742,17 @@ def calcMI(rx, tx, sigma2, constSymb, pX):
         \log_2\frac{p(y_k \mid x_k)\,p(x_k)}
         {\sum_{x \in \mathcal{X}} p(y_k \mid x)\,p(x)}. \tag{2}
 
-    The channel transition probability is that of the AWGN channel with noise
-    variance :math:`\sigma^2`, i.e.
-    :math:`p(y \mid x) \propto \exp\left(-|y-x|^2/\sigma^2\right)` for complex
-    symbols and :math:`p(y \mid x) \propto \exp\left[-(y-x)^2/(2\sigma^2)\right]` for
-    real symbols (the normalization constants cancel out in Eq. (2)). The argument of the
-    logarithm is the probability :math:`p(x_k \mid y_k)`, which is never larger than one, so
-    that :math:`I(X;Y) \le H(X)`. For this, :math:`x_k` has to be exactly one of the symbols of
-    :math:`\mathcal{X}`. Hence, the symbol of ``constSymb`` closest to ``tx[k]`` is used, since the
-    normalization of the transmitted symbols makes them slightly different. When the
-    actual channel is not AWGN, the result is a lower bound on the mutual information
-    of the channel, achievable by a receiver designed for the AWGN channel.
+    The channel transition probability is that of the additive white Gaussian noise (AWGN)
+    channel with noise variance :math:`\sigma^2`, i.e.
+    :math:`p(y \mid x) \propto \exp\left(-|y-x|^2/\sigma^2\right)` for complex symbols and
+    :math:`p(y \mid x) \propto \exp\left[-(y-x)^2/(2\sigma^2)\right]` for real symbols (the
+    normalization constants cancel out in Eq. (2)). The argument of the logarithm is the
+    probability :math:`p(x_k \mid y_k)`, which is never larger than one, so that
+    :math:`I(X;Y) \le H(X)`. For this, :math:`x_k` has to be exactly one of the symbols of
+    :math:`\mathcal{X}`. Hence, the symbol of ``constSymb`` closest to ``tx[k]`` is used, since
+    the normalization of the transmitted symbols makes them slightly different. When the actual
+    channel is not AWGN, the result is a lower bound on the mutual information of the channel,
+    achievable by a receiver designed for the AWGN channel.
 
     The terms of the sum in Eq. (2) are calculated in parallel.
     """
@@ -810,7 +814,7 @@ def Qfunc(x):
 
     It gives the probability that a zero-mean Gaussian random variable with unit
     variance exceeds :math:`x`, and appears in most error probability expressions for
-    AWGN channels.
+    additive white Gaussian noise (AWGN) channels.
 
     References
     ----------
@@ -854,10 +858,11 @@ def calcEVM(symb, M, constType, symbTx=None):
         \mathrm{EVM}^2 = \frac{\sum_k |y[k] - x[k]|^2}{\sum_k |x[k]|^2}. \tag{1}
 
     If the transmitted symbols are provided, they are used as references (after a
-    constant complex gain alignment for QAM and PSK); otherwise, the references are
-    the closest constellation points (data-aided or decision-directed EVM). The rms
-    EVM in percent is :math:`100\sqrt{\mathrm{EVM}^2}`, and, for an AWGN channel with
-    data-aided references, :math:`\mathrm{EVM}^2 \approx 1/\mathrm{SNR}`.
+    constant complex gain alignment for quadrature amplitude modulation (QAM) and phase shift
+    keying (PSK)); otherwise, the references are the closest constellation points (data-aided or
+    decision-directed EVM). The rms EVM in percent is :math:`100\sqrt{\mathrm{EVM}^2}`, and, for
+    an additive white Gaussian noise (AWGN) channel with data-aided references,
+    :math:`\mathrm{EVM}^2 \approx 1/\mathrm{SNR}`.
 
     References
     ----------
@@ -910,9 +915,10 @@ def theoryBER(M, EbN0, constType):
 
     Notes
     -----
-    All expressions are exact for every SNR and assume constellations labeled with
-    the binary reflected Gray code, as generated by :func:`optic.comm.modulation.grayMapping`.
-    QAM constellations must be square.
+    All expressions are exact for every signal-to-noise ratio (SNR) and assume constellations
+    labeled with the binary reflected Gray code, as generated by
+    :func:`optic.comm.modulation.grayMapping`. Quadrature amplitude modulation (QAM)
+    constellations must be square.
 
     For an average energy per bit to noise power spectral density ratio
     :math:`E_b/N_0` and :math:`k = \log_2 M` bits per symbol, the expressions
@@ -930,8 +936,8 @@ def theoryBER(M, EbN0, constType):
           \left(2^{b-1} - \left\lfloor \frac{i2^{b-1}}{L} + \frac{1}{2}\right\rfloor\right)
           Q\big((2i+1)\,x\big). \tag{1b}
 
-    - M-PSK, with :math:`E_s/N_0 = kE_b/N_0` and the probability that the phase
-      error :math:`\phi` exceeds :math:`\psi \in [0, \pi]` [3]
+    - M-ary phase shift keying (M-PSK), with :math:`E_s/N_0 = kE_b/N_0` and the probability that
+      the phase error :math:`\phi` exceeds :math:`\psi \in [0, \pi]` [3]
 
       .. math::
           F(\psi) = P(\psi < \phi < \pi) = \frac{1}{2\pi}\int_0^{\pi-\psi}
@@ -956,7 +962,8 @@ def theoryBER(M, EbN0, constType):
       where :math:`g_i` is the Gray label of the :math:`i`-th point and :math:`w_H(\cdot)`
       is the Hamming weight.
 
-    - M-PAM, with :math:`x = \sqrt{\frac{6k}{M^2-1}\frac{E_b}{N_0}}` [2]:
+    - M-level pulse amplitude modulation (M-PAM), with
+      :math:`x = \sqrt{\frac{6k}{M^2-1}\frac{E_b}{N_0}}` [2]:
 
       .. math::
           P_s = 2\left(1 - \frac{1}{M}\right)Q(x), \tag{3a}
@@ -1259,7 +1266,8 @@ def condEntropy(yI, yQ, const, pX, ind, sigma):
         \log_2\frac{p(y \mid x_m)\,p(x_m)}{p(y)}\,dy, \qquad
         p(y) = \sum_{m} p(y \mid x_m)\,p(x_m), \tag{1}
 
-    where, for the AWGN channel with noise variance :math:`\sigma^2` per real dimension,
+    where, for the additive white Gaussian noise (AWGN) channel with noise variance
+    :math:`\sigma^2` per real dimension,
 
     .. math::
         p(y \mid x) = \frac{1}{2\pi\sigma^2}
@@ -1350,12 +1358,12 @@ def theoryMI(M, constType, SNR, pX=None, symmetry=True, lim=np.inf, tol=1e-3):
         \exp\left(-\frac{|y-x|^2}{2\sigma^2}\right), \qquad
         \sigma^2 = \frac{1}{2\,\mathrm{SNR}}, \tag{2}
 
-    where :math:`\sigma^2` is the noise variance per real dimension (for PAM, a
-    real-valued Gaussian with :math:`\sigma^2 = 1/\mathrm{SNR}` is used). The integral
-    in Eq. (1) is evaluated numerically. The integral is the same for the constellation
-    points that are mapped to each other by a rotation or a reflection that preserves the
-    constellation and the probabilities of its symbols. Hence, it may be computed once for
-    each group of such points (``symmetry=True``, see
+    where :math:`\sigma^2` is the noise variance per real dimension (for pulse amplitude
+    modulation (PAM), a real-valued Gaussian with :math:`\sigma^2 = 1/\mathrm{SNR}` is used).
+    The integral in Eq. (1) is evaluated numerically. The integral is the same for the
+    constellation points that are mapped to each other by a rotation or a reflection that
+    preserves the constellation and the probabilities of its symbols. Hence, it may be computed
+    once for each group of such points (``symmetry=True``, see
     :func:`optic.comm.modulation.symmetryGroups`).
 
     References
@@ -1416,7 +1424,7 @@ def theoryGMI(M, constType, SNR, bitMap=None, pX=None, lim=None, tol=1e-3):
 
     Notes
     -----
-    The generalized mutual information of a bit-interleaved coded modulation (BICM)
+    The generalized mutual information (GMI) of a bit-interleaved coded modulation (BICM)
     system with :math:`m = \log_2 M` bits per symbol is the entropy of the transmitted
     symbols minus the information that is missing about each bit :math:`B_i` after the
     observation of the channel output,
@@ -1429,8 +1437,8 @@ def theoryGMI(M, constType, SNR, bitMap=None, pX=None, lim=None, tol=1e-3):
     equiprobable symbols, :math:`H(X) = \sum_i H(B_i)`, and the GMI is the sum of the mutual
     informations :math:`I(B_i; Y)` of the bits. With probabilistic shaping, the bits are in
     general dependent and :math:`H(X) < \sum_i H(B_i)`, so that this sum would exceed the
-    achievable rate. The channel law of each bit is the mixture of the AWGN transition
-    probabilities of the constellation points that carry it,
+    achievable rate. The channel law of each bit is the mixture of the additive white Gaussian
+    noise (AWGN) transition probabilities of the constellation points that carry it,
 
     .. math::
         p(y \mid B_i = b) = \frac{1}{P(B_i = b)}
@@ -1650,10 +1658,10 @@ def calcLinOSNR(Ptx, param=None):
     Notes
     -----
     In a chain of :math:`N_s` fiber spans of length :math:`L_s`, each one followed by
-    an EDFA whose gain :math:`G = \alpha L_s` (in dB) compensates the span loss, the
-    signal power at the output of each amplifier is equal to the launch power
-    :math:`P_{in}`, whereas the ASE noise accumulates. Each amplifier adds the ASE
-    noise power
+    an erbium-doped fiber amplifier (EDFA) whose gain :math:`G = \alpha L_s` (in dB) compensates
+    the span loss, the signal power at the output of each amplifier is equal to the launch power
+    :math:`P_{in}`, whereas the amplified spontaneous emission (ASE) noise accumulates. Each
+    amplifier adds the ASE noise power
 
     .. math::
         P_{ASE} = 2N_{ASE}B_{ref}, \qquad N_{ASE} = (G-1)\,n_{sp}\,h\nu, \tag{1}
@@ -1670,8 +1678,8 @@ def calcLinOSNR(Ptx, param=None):
         \qquad P_{n,0} = \frac{P_{in}}{\mathrm{OSNR}_{in}}, \tag{2}
 
     where :math:`P_{n,0}` is the noise at the input of the link, given by the input
-    OSNR. Hence, :math:`P_{n,k} = P_{n,0} + kP_{ASE}` and the OSNR after the
-    :math:`k`-th span is
+    optical signal-to-noise ratio (OSNR). Hence, :math:`P_{n,k} = P_{n,0} + kP_{ASE}` and the
+    OSNR after the :math:`k`-th span is
 
     .. math::
         \mathrm{OSNR}_k = \frac{P_{in}}{P_{n,0} + kP_{ASE}}. \tag{3}
@@ -1759,8 +1767,8 @@ def calcOSNRfromPSD(Psd, Fc, freqs, Bsig, BWDM=None, noiseBand=None):
 
     Notes
     -----
-    The noise PSD :math:`N_0` is assumed constant and the noise power within the
-    channel is subtracted from the measured power :math:`P`,
+    The noise power spectral density (PSD) :math:`N_0` is assumed constant and the noise power
+    within the channel is subtracted from the measured power :math:`P`,
 
     .. math::
         \mathrm{OSNR} = \frac{P - N_0B_{sig}}{N_0B_{ref}}. \tag{1}
@@ -1851,9 +1859,9 @@ def _tdecqNoiseEnhancement(heq, Rs, hRx=None, Fs=None, nPoints=4096):
 
     Notes
     -----
-    :math:`C_{eq}` is the ratio between the RMS noise at the output of the equalizer and
-    the RMS noise at the output of the receiver filter alone (white noise at the input
-    of the reference receiver),
+    :math:`C_{eq}` is the ratio between the root mean square (RMS) noise at the output of the
+    equalizer and the RMS noise at the output of the receiver filter alone (white noise at the
+    input of the reference receiver),
 
     .. math::
         C_{eq}^2 = \frac{\int_0^{F_s/2} |H_{rx}(f)|^2\,|H_{eq}(f)|^2\,df}
@@ -2109,14 +2117,14 @@ def _tdecqOuterOMA(W, labels, minRuns=(6, 7)):
     Notes
     -----
     As in IEEE 802.3, :math:`\mathrm{OMA}_{outer} = P_3 - P_0`, where :math:`P_3`
-    and :math:`P_0` are the mean levels of the central 2 UI of the runs of (at least)
-    7 consecutive symbols of the highest level and 6 of the lowest level. The central
-    2 UI of a run of :math:`n` symbols starting at the UI :math:`a` is the interval
-    :math:`[a + n/2 - 1, a + n/2 + 1)` (e.g. [2.5, 4.5) UI for a run of 7 symbols),
-    and the waveform is integrated over it, with fractional weights for the samples at
-    its edges. As done by measurement equipment, the longest runs available are used
-    when the pattern does not contain such runs (for runs of a single symbol, the
-    window is reduced to the UI of the symbol).
+    and :math:`P_0` are the mean levels of the central 2 unit intervals (UI) of the runs of (at
+    least) 7 consecutive symbols of the highest level and 6 of the lowest level. The central 2
+    UI of a run of :math:`n` symbols starting at the UI :math:`a` is the interval
+    :math:`[a + n/2 - 1, a + n/2 + 1)` (e.g. [2.5, 4.5) UI for a run of 7 symbols), and the
+    waveform is integrated over it, with fractional weights for the samples at its edges. As
+    done by measurement equipment, the longest runs available are used when the pattern does not
+    contain such runs (for runs of a single symbol, the window is reduced to the UI of the
+    symbol).
     """
     nPhases = W.shape[1]
     w = W.ravel()  # sample i (instant i/nPhases UI) represents [i - 1/2, i + 1/2)/nPhases UI
@@ -2357,16 +2365,17 @@ def calcTDECQ(sigRx, sigTx, param=None):
     The signal is processed by the reference receiver: photodetection (for optical
     inputs), the 4th-order Bessel-Thomson filter with 3 dB bandwidth
     :math:`f_c R_s` and a T-spaced feed-forward equalizer with :math:`N_{taps}` taps,
-    optimized in the MMSE sense. Since the equalizer is T-spaced, the filtered signal is
-    interpolated only once (band-limited FFT interpolation) to `SpSeye` phases per
-    symbol, and each equalizer setting is applied directly to every phase of the eye.
-    The time center of the eye is placed half a UI before the mean crossing time of the
-    averaged 0-to-3 and 3-to-0 transitions, and the vertical histograms are taken in
-    windows of `histWindow` UI (0.04 UI by default) centered at -/+ 0.05 UI around it.
-    The time center is varied by -/+ 0.05 UI (in steps of 1/`SpSeye` UI) to find the
-    position that minimizes the TDECQ. For each instant, the histograms of the four levels are used to find the standard deviation
-    :math:`\sigma_G` of the Gaussian noise that, added at the input of the receiver,
-    yields the target SER (found by bisection on :math:`\log\sigma_G`),
+    optimized in the minimum mean square error (MMSE) sense. Since the equalizer is T-spaced,
+    the filtered signal is interpolated only once (band-limited fast Fourier transform (FFT)
+    interpolation) to `SpSeye` phases per symbol, and each equalizer setting is applied directly
+    to every phase of the eye. The time center of the eye is placed half a unit interval (UI)
+    before the mean crossing time of the averaged 0-to-3 and 3-to-0 transitions, and the
+    vertical histograms are taken in windows of `histWindow` UI (0.04 UI by default) centered at
+    -/+ 0.05 UI around it. The time center is varied by -/+ 0.05 UI (in steps of 1/`SpSeye` UI)
+    to find the position that minimizes the transmitter and dispersion eye closure quaternary
+    (TDECQ). For each instant, the histograms of the four levels are used to find the standard
+    deviation :math:`\sigma_G` of the Gaussian noise that, added at the input of the receiver,
+    yields the target symbol error rate (SER) (found by bisection on :math:`\log\sigma_G`),
 
     .. math::
         \mathrm{SER}_t = \frac{1}{4}\sum_{k=0}^{3}\sum_{i} p_k(y_i)
@@ -2595,9 +2604,11 @@ def _theoryInfoRate(theoryRate, M, constType, SNR, px):
 
     Notes
     -----
-    A square M-QAM with equiprobable symbols and Gray mapping is the product of two independent
-    :math:`\sqrt{M}`-PAM signals with the same SNR. Hence, its MI and GMI are two times the ones of
-    the PAM, which only require integrals over one dimension.
+    A square M-ary quadrature amplitude modulation (M-QAM) with equiprobable symbols and Gray
+    mapping is the product of two independent :math:`\sqrt{M}`-level pulse amplitude modulation
+    (PAM) signals with the same signal-to-noise ratio (SNR). Hence, its mutual information (MI)
+    and generalized mutual information (GMI) are two times the ones of the PAM, which only
+    require integrals over one dimension.
     """
     SNR = min(SNR, 60)  # the rates are already saturated, and the integrands are too narrow above it
     L = int(np.round(np.sqrt(M)))
@@ -2783,17 +2794,22 @@ def calcMetrics(symbRx, symbTx, param):
 
     Notes
     -----
-    The theoretical references are the values of the metrics in an AWGN channel with the SNR
-    estimated from the received symbols of each mode. If the measured metrics are worse than
-    them, the impairments of the received symbols are not only additive Gaussian noise (e.g.
-    residual phase noise, intersymbol interference or nonlinear distortions).
+    The metrics are the signal-to-noise ratio (SNR), the error vector magnitude (EVM), the bit
+    error rate (BER), the symbol error rate (SER), the Q-factor, the mutual information (MI), the
+    generalized mutual information (GMI) and the normalized GMI (NGMI).
+
+    The theoretical references are the values of the metrics in an additive white Gaussian noise
+    (AWGN) channel with the SNR estimated from the received symbols of each mode. If the
+    measured metrics are worse than them, the impairments of the received symbols are not only
+    additive Gaussian noise (e.g. residual phase noise, intersymbol interference or nonlinear
+    distortions).
 
     ======== ==================================================== ================================
     Metric   Measured value                                       Theoretical reference
     ======== ==================================================== ================================
-    SNR      signal-to-noise ratio, :func:`fastBERcalc`           (none, it is the condition)
+    SNR      :func:`fastBERcalc`                                  (none, it is the condition)
     EbN0     SNR per bit                                          (none)
-    EVM      rms error vector magnitude, :func:`calcEVM`          :math:`100/\sqrt{\mathrm{SNR}}`
+    EVM      rms value, :func:`calcEVM`                           :math:`100/\sqrt{\mathrm{SNR}}`
     BER, SER error counting, :func:`fastBERcalc`                  :func:`theoryBER`
     Q        Q-factor equivalent to the measured BER              from the theoretical BER
     MI       :func:`monteCarloMI`                                 :func:`theoryMI`

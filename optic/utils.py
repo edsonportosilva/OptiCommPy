@@ -423,9 +423,9 @@ def llr2bitProb(llr, prec=np.float32):
 
     Notes
     -----
-    With the log-likelihood ratio defined as
-    :math:`\Lambda = \ln\left[P(b = 0)/P(b = 1)\right]`, the probability of the bit
-    being equal to one is given by the logistic (sigmoid) function,
+    With the log-likelihood ratio (LLR) defined as
+    :math:`\Lambda = \ln\left[P(b = 0)/P(b = 1)\right]`, the probability of the bit being equal
+    to one is given by the logistic (sigmoid) function,
 
     .. math::
         P(b = 1) = \frac{1}{1 + e^{\Lambda}}. \tag{1}

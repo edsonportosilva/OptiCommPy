@@ -119,8 +119,8 @@ def ramanPowerProfile(param):
     .. math::
         G(z) = \exp\left(\int_0^z \left[g_R P_p(z') - \alpha_s\right]dz'\right). \tag{2}
 
-    The spontaneous Raman scattering, amplified along the fiber, generates the ASE
-    noise, whose power spectral density in each polarization is
+    The spontaneous Raman scattering, amplified along the fiber, generates the amplified
+    spontaneous emission (ASE) noise, whose power spectral density in each polarization is
 
     .. math::
         N_{ASE}(z) = n_{sp}\,h\nu\,g_R\,G(z)\int_0^z \frac{P_p(z')}{G(z')}dz', \tag{3}

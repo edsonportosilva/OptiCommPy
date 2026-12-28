@@ -80,7 +80,7 @@ def edc(sigIn, param):
     .. math::
         H_{EDC}(\omega) = \exp\left(-j\frac{\beta_2}{2}\omega^2 L\right), \tag{1}
 
-    which is applied by blockwise FFT convolution (see
+    which is applied by blockwise fast Fourier transform (FFT) convolution (see
     :func:`optic.dsp.core.blockwiseFFTConv`). The dispersion broadens the impulse
     response of the channel proportionally to :math:`|\beta_2|L` and to the signal
     bandwidth; the default number of filter coefficients follows the rule
@@ -214,20 +214,21 @@ def iqOrthogonalization(sigIn, param=None):
       orthogonal set closest to the input in the least-squares sense, so that the
       quantization noise is evenly distributed between I and Q.
 
-    - 'ellipse': ellipse fitting [3]. The IQ imbalance transforms circles of the complex
-      plane into ellipses. The conic
-      :math:`a r_I^2 + b r_I r_Q + c r_Q^2 + d r_I + e r_Q = 1` is fitted to the samples
-      in the least-squares sense, its parameters replace the second-order statistics in
-      (1), and the ellipse is mapped back into a circle by means of (2).
+    - 'ellipse': ellipse fitting [3]. The in-phase/quadrature (IQ) imbalance transforms circles
+      of the complex plane into ellipses. The conic
+      :math:`a r_I^2 + b r_I r_Q + c r_Q^2 + d r_I + e r_Q = 1` is fitted to the samples in the
+      least-squares sense, its parameters replace the second-order statistics in (1), and the
+      ellipse is mapped back into a circle by means of (2).
 
     The compensation is exact except for a constant phase rotation (of the order of
     :math:`\phi/2`), which is removed by the carrier phase recovery.
 
     The algorithms are blind and process each mode independently, requiring the ideal
-    signal to be circular. That is the case for QAM signals, or for any format in the
-    presence of enough phase rotation (frequency offset or phase noise). As opposed to
-    'gsop' and 'lowdin', 'ellipse' requires the samples to be spread over the IQ plane,
-    which is not the case, e.g., for QPSK at one sample per symbol with constant phase.
+    signal to be circular. That is the case for quadrature amplitude modulation (QAM) signals,
+    or for any format in the presence of enough phase rotation (frequency offset or phase
+    noise). As opposed to 'gsop' and 'lowdin', 'ellipse' requires the samples to be spread over
+    the IQ plane, which is not the case, e.g., for quadrature phase shift keying (QPSK) at one
+    sample per symbol with constant phase.
 
     If the imbalance of a mode cannot be estimated (e.g. linearly dependent I and Q
     components), an error is logged, the mode is returned without compensation and its
@@ -376,8 +377,9 @@ def mimoAdaptEqualizer(sigIn, param=None, symbRef=None):
 
     where :math:`\mathbf{x}_n[k]` has the `nTaps` samples of the input mode :math:`n` centered at
     the symbol :math:`k`, and the filters :math:`\bar{\mathbf{h}}_{mn}` are only used in the
-    widely-linear mode, which also compensates IQ impairments of the receiver [4]. The
-    algorithms of the LMS family update the coefficients as
+    widely-linear mode, which also compensates in-phase/quadrature (IQ) impairments of the
+    receiver [4]. The algorithms of the least mean squares (LMS) family update the coefficients
+    as
 
     .. math::
         \mathbf{h}_{mn} \leftarrow \mathbf{h}_{mn}
@@ -637,9 +639,9 @@ def manakovDBP(Ei, param):
         - j\frac{8}{9}\gamma\left(|A_x|^2 + |A_y|^2\right)A_{x,y}, \tag{1}
 
     starting from the received field and propagating it back to the transmitter
-    over the same spans, with the split-step Fourier method. Since the ASE noise
-    added along the link is not deterministic, it cannot be removed, which limits the
-    performance gain of DBP.
+    over the same spans, with the split-step Fourier method. Since the amplified spontaneous
+    emission (ASE) noise added along the link is not deterministic, it cannot be removed, which
+    limits the performance gain of DBP.
 
     References
     ----------
@@ -701,7 +703,7 @@ def dfe(sigIn, symbRef, param):
 
     where :math:`\mathbf{x}[k]` has the `nTapsFF` samples around the symbol :math:`k` and
     :math:`\mathbf{d}[k] = \left[d[k-1], \ldots, d[k-N_{FB}]\right]^T`. The coefficients are
-    updated with the LMS algorithm,
+    updated with the least mean squares (LMS) algorithm,
 
     .. math::
         e[k] = d[k] - y[k], \qquad
@@ -842,7 +844,7 @@ def ffe(sigIn, symbRef, param):
         y[k] = \mathbf{f}^T\mathbf{x}[k], \tag{1}
 
     where :math:`\mathbf{x}[k]` has the `nTaps` samples around the symbol :math:`k`. The
-    coefficients are updated with the LMS algorithm,
+    coefficients are updated with the least mean squares (LMS) algorithm,
 
     .. math::
         e[k] = d[k] - y[k], \qquad
@@ -976,7 +978,8 @@ def volterra(sigIn, symbRef, param):
         + \sum_{i,j,l} h_3[i,j,l]\,x_ix_jx_l, \tag{1}
 
     where :math:`x_i` are the received samples around the symbol :math:`k`. The coefficients
-    are updated with the LMS algorithm, with a smaller step size in the nonlinear terms,
+    are updated with the least mean squares (LMS) algorithm, with a smaller step size in the
+    nonlinear terms,
 
     .. math::
         :nowrap:

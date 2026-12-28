@@ -60,7 +60,8 @@ def OSA(x, Fs, Fc=193.1e12):
     Notes
     -----
     The spectrum is calculated with :func:`getSpectrum`. The resolution bandwidth is the
-    frequency spacing of the FFT, :math:`F_s/N`, where :math:`N` is the length of the signal.
+    frequency spacing of the fast Fourier transform (FFT), :math:`F_s/N`, where :math:`N` is the
+    length of the signal.
     """
     freqs, ZX = getSpectrum(x[:, 0], Fs, Fc)
     yMin = -70
@@ -158,7 +159,8 @@ def gilesSpectrum(z, P, properties):
     Notes
     -----
     Along the erbium-doped fiber (EDF), the power :math:`P_k(z)` of each optical beam
-    :math:`k` (signal, pump or ASE), of frequency :math:`\nu_k`, evolves as [1]
+    :math:`k` (signal, pump or amplified spontaneous emission (ASE)), of frequency
+    :math:`\nu_k`, evolves as [1]
 
     .. math::
         \frac{dP_k}{dz} = u_k\left[(\alpha_k + g_k^*)\frac{\bar{n}_2}{\bar{n}_t}P_k
@@ -767,10 +769,10 @@ def edfaSM(Ei, Fs, Fc, paramEdfa):
     Notes
     -----
     The signal is represented by the power of each component of its spectrum, which are
-    handled as independent beams, together with the pumps and with the ASE noise in both
-    directions, sampled with the resolution ``noiseBand``. The power of each beam evolves
-    along the fiber according to the equations of the Giles model (see
-    :func:`gilesSpectrum` and :func:`gilesSpatial`),
+    handled as independent beams, together with the pumps and with the amplified spontaneous
+    emission (ASE) noise in both directions, sampled with the resolution ``noiseBand``. The
+    power of each beam evolves along the fiber according to the equations of the Giles model
+    (see :func:`gilesSpectrum` and :func:`gilesSpatial`),
 
     .. math::
         \frac{dP_k}{dz} = u_k\left[(\alpha_k + g_k^*)\frac{\bar{n}_2}{\bar{n}_t}P_k
@@ -783,9 +785,10 @@ def edfaSM(Ei, Fs, Fc, paramEdfa):
     directions, restoring the known powers at each end, until the relative error of the
     pump powers is below ``tol``.
 
-    If ``type`` is 'AGC' or 'APC', the forward pump power is adjusted by a PID controller,
-    and the whole solution is repeated until the error of the gain (or of the output
-    power) is below ``tolCtrl``,
+    If ``type`` is 'AGC' (automatic gain control) or 'APC' (automatic power control), the
+    forward pump power is adjusted by a proportional-integral-derivative (PID) controller, and
+    the whole solution is repeated until the error of the gain (or of the output power) is below
+    ``tolCtrl``,
 
     .. math::
         G_{dB} = 10\log_{10}\frac{P_{out}}{P_{in}}, \tag{2}

@@ -193,9 +193,10 @@ def tedGardner(late, middle, early):
 
     Notes
     -----
-    The Gardner TED works with two samples per symbol. Given the samples at the current
-    and at the previous symbol instants, :math:`y_k` (late) and :math:`y_{k-1}` (early),
-    and the sample halfway between them, :math:`y_{k-1/2}` (middle), the timing error is
+    The Gardner timing error detector (TED) works with two samples per symbol. Given the samples
+    at the current and at the previous symbol instants, :math:`y_k` (late) and :math:`y_{k-1}`
+    (early), and the sample halfway between them, :math:`y_{k-1/2}` (middle), the timing error
+    is
 
     .. math::
         e_k = \mathrm{Re}\left\{y_{k-1/2}^*\left(y_k - y_{k-1}\right)\right\}. \tag{1}
@@ -237,8 +238,8 @@ def tedGardnerNyquist(late, middle, early):
     Notes
     -----
     For Nyquist pulses with small roll-off factors, the S-curve of the classical Gardner
-    TED (see :func:`tedGardner`) vanishes. This modified detector uses the power of the
-    samples instead,
+    timing error detector (TED) (see :func:`tedGardner`) vanishes. This modified detector uses
+    the power of the samples instead,
 
     .. math::
         e_k = |y_{k-1/2}|^2\left(|y_{k-1}|^2 - |y_k|^2\right), \tag{1}
@@ -296,9 +297,10 @@ def gardnerLoop(
     example, if tNco = 100.3, the output is the interpolation at 30% of the interval
     between the samples m = 100 and m + 1 = 101.
 
-    The pointer advances by W = SpS/2 samples per output sample, i.e. half a symbol, plus
-    the correction given by the loop filter once per symbol. A positive timing error means
-    that the signal is sampled too late, hence the correction is negative.
+    The pointer advances by W = SpS/2 samples per output sample, where SpS is the number of
+    samples per symbol, i.e. half a symbol, plus the correction given by the loop filter once
+    per symbol. A positive timing error means that the signal is sampled too late, hence the
+    correction is negative.
 
     If the clocks have different frequencies, mu increases or decreases slowly. When it
     crosses 1 or 0, the index m automatically skips or repeats one input sample.
@@ -426,10 +428,11 @@ def gardnerClockRecovery(sigIn, param=None):
     integral term removes the steady-state timing error caused by such a drift.
 
     The interpolation uses ``nTapsInterp`` samples. With few of them, the high frequencies of
-    the signal are attenuated, which limits the SNR of the output. For a 16-QAM signal with two
-    samples per symbol and no noise, the SNR is about 30 dB with 4 samples (cubic
-    interpolation) and 34 dB with 8 samples, in which case it is limited by the jitter of the
-    loop. There is almost no gain with more samples.
+    the signal are attenuated, which limits the signal-to-noise ratio (SNR) of the output. For a
+    16-ary quadrature amplitude modulation (16-QAM) signal with two samples per symbol and no
+    noise, the SNR is about 30 dB with 4 samples (cubic interpolation) and 34 dB with 8 samples,
+    in which case it is limited by the jitter of the loop. There is almost no gain with more
+    samples.
 
     References
     ----------
@@ -521,8 +524,8 @@ def calcClockDrift(tNcoValues, SpS=2):
     .. math::
         \tau_n = \mathrm{unwrap}\left(\mu_n - nW\right), \tag{1}
 
-    where :math:`W = SpS/2` is the nominal step of the NCO. The clock deviation is the
-    slope of the line fitted to the delay by least squares,
+    where :math:`W = SpS/2` is the nominal step of the numerically controlled oscillator (NCO).
+    The clock deviation is the slope of the line fitted to the delay by least squares,
 
     .. math::
         \tau_n \approx \alpha n + \beta, \qquad \Delta_{ppm} = 10^6\,\frac{\alpha}{W}. \tag{2}

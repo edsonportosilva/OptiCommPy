@@ -162,8 +162,8 @@ def firFilter(h, x, prec=None):
         y[n] = \sum_{k=0}^{K-1} h[k]\,x\left[n + \left\lfloor\tfrac{K-1}{2}\right\rfloor - k\right], \tag{1}
 
     such that the output has the same length and is aligned with the input. The convolution is
-    performed on the GPU, in the frequency domain. This is the GPU version of
-    :func:`optic.dsp.core.firFilter`.
+    performed on the graphics processing unit (GPU), in the frequency domain. This is the GPU
+    version of :func:`optic.dsp.core.firFilter`.
 
     References
     ----------
@@ -239,7 +239,7 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False, prec=None):
     and the first :math:`K - 1` samples of the result, corrupted by the circular convolution,
     are discarded. Hence, each block yields :math:`N_{FFT} - K + 1` output samples. The delay of
     the filter, :math:`\lfloor(K-1)/2\rfloor` samples, is removed from the output. This is the
-    GPU version of :func:`optic.dsp.core.blockwiseFFTConv`.
+    graphics processing unit (GPU) version of :func:`optic.dsp.core.blockwiseFFTConv`.
 
     References
     ----------
@@ -329,9 +329,9 @@ def launchKernel(kernel, size, *args):
     ``THREADS`` threads. The kernels receive `size` as an argument when it may not be a multiple
     of ``THREADS``, so that the threads in excess return without doing anything.
 
-    The call returns before the kernel is finished. The GPU executes the kernels in the order
-    in which they were launched, and the CPU only waits for them when it reads their results,
-    for example with ``cp.asnumpy``.
+    The call returns before the kernel is finished. The graphics processing unit (GPU) executes
+    the kernels in the order in which they were launched, and the central processing unit (CPU)
+    only waits for them when it reads their results, for example with ``cp.asnumpy``.
     """
     args = tuple(
         np.int32(arg) if isinstance(arg, (int, np.integer)) else arg for arg in args

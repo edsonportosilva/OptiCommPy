@@ -140,8 +140,8 @@ def bandPower(Psd, freqs, fmin, fmax):
 
     Notes
     -----
-    The integral of the PSD :math:`S(f)` over the band is approximated by the sum of its
-    samples, spaced by :math:`\Delta f`,
+    The integral of the power spectral density (PSD) :math:`S(f)` over the band is approximated
+    by the sum of its samples, spaced by :math:`\Delta f`,
 
     .. math::
         P = \int_{f_{min}}^{f_{max}} S(f)\,df \approx
@@ -182,8 +182,8 @@ def firFilter(h, x):
     so that :math:`y[n]` has the same length as :math:`x[n]` and is time-aligned with
     it. The convolution is evaluated with the overlap-add method, which is efficient
     when :math:`L \ll N`. Each column of :math:`x` is filtered independently, and the columns
-    are processed in parallel. The threads are effective because the FFTs release the global
-    lock of the Python interpreter.
+    are processed in parallel. The threads are effective because the fast Fourier transforms
+    (FFTs) release the global lock of the Python interpreter.
 
     References
     ----------
@@ -379,7 +379,7 @@ def pulseShape(param):
     period (:math:`T_s = 1`), and the available shapes are:
 
     - ``'rect'``: rectangular pulse of duration :math:`T_s`.
-    - ``'nrz'``: non-return-to-zero pulse, obtained by smoothing the rectangular pulse
+    - ``'nrz'``: non-return-to-zero (NRZ) pulse, obtained by smoothing the rectangular pulse
       with a Gaussian window, which emulates the finite rise and fall times of a real
       NRZ signal.
     - ``'rrc'`` and ``'rc'``: root-raised cosine and raised cosine pulses (see
@@ -393,7 +393,7 @@ def pulseShape(param):
     .. math::
         \sum_{n} p[n] = 1, \tag{1}
 
-    that is, the filter has unit gain at DC.
+    that is, the filter has unit gain at direct current (DC).
     """
     pulseType = getattr(param, "pulseType", "rrc")
     SpS = getattr(param, "SpS", 2)
@@ -609,7 +609,7 @@ def lowPassFIR(fc, fs, N, typeF="rect", order=4):
           e^{j2\pi f_k(\tau_g - d/f_s)}\, e^{j2\pi kn/N}, \tag{3}
 
       with :math:`f_k = k f_s/N` (taken in :math:`[-f_s/2, f_s/2)`) and
-      :math:`\tau_g = a_1/a_0` the group delay of the filter at DC. Hence, the
+      :math:`\tau_g = a_1/a_0` the group delay of the filter at direct current (DC). Hence, the
       (almost constant) group delay of the filter is compensated and the main lobe of
       the impulse response is centered at :math:`n = d`. The number of coefficients
       :math:`N` must be large enough to contain the impulse response, which lasts a
@@ -945,8 +945,8 @@ def symbolSync(rx, tx, SpS, mode="amp"):
     most correlated with. Under strong mode mixing, two received modes may be dominated
     by the same transmitted tributary. In that case, the reference sequences are
     reassigned such that each received mode gets a distinct tributary, as required by
-    data-aided MIMO equalization. Tributaries carrying delayed copies of the same symbol
-    sequence are distinguished by their delays.
+    data-aided multiple-input multiple-output (MIMO) equalization. Tributaries carrying delayed
+    copies of the same symbol sequence are distinguished by their delays.
     """
     try:
         rx.shape[1]
@@ -1138,7 +1138,8 @@ def _maxCorrelation(featTx, featRx):
 
     Notes
     -----
-    The correlation is the convolution with the time-reversed sequence, calculated with FFTs,
+    The correlation is the convolution with the time-reversed sequence, calculated with fast
+    Fourier transforms (FFTs),
 
     .. math::
         c[l] = \sum_k x[k + l]\,y[k]
@@ -1484,7 +1485,8 @@ def movingAverage(x, N):
     of the moving average and the original signal.
 
     The moving average over a window of :math:`N` samples centered at each output
-    sample is the FIR filter with :math:`N` equal coefficients :math:`1/N`,
+    sample is the finite impulse response (FIR) filter with :math:`N` equal coefficients
+    :math:`1/N`,
 
     .. math::
         y[n] = \frac{1}{N}\sum_{k=-\lfloor N/2 \rfloor}^{N - 1 - \lfloor N/2 \rfloor}
@@ -1553,9 +1555,9 @@ def delaySignal(sig, delay, Fs=1, NFFT=1024):
         Y(f) = X(f)\, e^{-j2\pi f\tau}, \tag{1}
 
     which holds for any real :math:`\tau`, including fractions of the sampling period.
-    The frequency response in Eq. (1) is applied by blockwise FFT convolution
-    (overlap-and-save, see :func:`blockwiseFFTConv`), after zero padding the signal to
-    avoid the circular wrap-around of the delayed samples.
+    The frequency response in Eq. (1) is applied by blockwise fast Fourier transform (FFT)
+    convolution (overlap-and-save, see :func:`blockwiseFFTConv`), after zero padding the signal
+    to avoid the circular wrap-around of the delayed samples.
     """
     if delay == 0:
         # nothing to delay: return a copy with the same output dtype
@@ -1618,8 +1620,8 @@ def iqMixing(sig, param):
         y_Q = (1+\epsilon)\left[Q\cos\frac{\phi}{2} - I\sin\frac{\phi}{2}\right], \tag{1}
 
     where :math:`\epsilon = 10^{A_{dB}/20} - 1` is obtained from the amplitude
-    imbalance in dB. Equivalently, in complex notation, the IQ imbalance adds an image
-    of the complex conjugate of the signal,
+    imbalance in dB. Equivalently, in complex notation, the in-phase/quadrature (IQ) imbalance
+    adds an image of the complex conjugate of the signal,
 
     .. math::
         y = k_1 s + k_2 s^*, \tag{2}
@@ -1762,13 +1764,13 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False):
     .. math::
         y_b = \mathrm{IDFT}\left\{\mathrm{DFT}\{x_b\} \cdot H\right\}, \tag{1}
 
-    where :math:`H` is the :math:`N_{FFT}`-point DFT of the zero-padded impulse
-    response. The first :math:`K-1` samples of :math:`y_b` are corrupted by the
-    circular wrap-around of the DFT and are discarded, while the remaining
-    :math:`N_{FFT} - K + 1` samples are equal to the linear convolution and are
-    concatenated to form the output. The filter delay :math:`\lfloor (K-1)/2 \rfloor`
-    is compensated. The computational cost grows as :math:`\mathcal{O}(N\log N_{FFT})`
-    instead of :math:`\mathcal{O}(NK)` for the direct convolution.
+    where :math:`H` is the :math:`N_{FFT}`-point discrete Fourier transform (DFT) of the
+    zero-padded impulse response. The first :math:`K-1` samples of :math:`y_b` are corrupted by
+    the circular wrap-around of the DFT and are discarded, while the remaining
+    :math:`N_{FFT} - K + 1` samples are equal to the linear convolution and are concatenated to
+    form the output. The filter delay :math:`\lfloor (K-1)/2 \rfloor` is compensated. The
+    computational cost grows as :math:`\mathcal{O}(N\log N_{FFT})` instead of
+    :math:`\mathcal{O}(NK)` for the direct convolution.
 
     The blocks are the rows of a matrix, e.g. for :math:`N_{FFT} = 4` and :math:`K = 3`, with
     :math:`N_{FFT} - K + 1 = 2` new samples per block,
@@ -1777,8 +1779,8 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False):
         \begin{bmatrix} x_0 & x_1 & x_2 & x_3 \\ x_2 & x_3 & x_4 & x_5 \\
         x_4 & x_5 & x_6 & x_7 \end{bmatrix}, \tag{2}
 
-    so that a single call calculates the FFTs of many rows, in parallel. The rows are processed
-    in batches that fit in the cache memory of the processor.
+    so that a single call calculates the fast Fourier transforms (FFTs) of many rows, in
+    parallel. The rows are processed in batches that fit in the cache memory of the processor.
     """
     sigLen = len(x)  # length of the input signal
     K = len(h)  # length of the filter impulse response
@@ -1945,7 +1947,7 @@ def addWDMChannel(sigWDM, sigCh, phase, deltaF, Fs, power):
     Notes
     -----
     Each mode :math:`s[n]` of the channel is normalized, multiplied by the field of its
-    carrier, and added to the WDM signal,
+    carrier, and added to the wavelength division multiplexing (WDM) signal,
 
     .. math::
         E_{WDM}[n] \leftarrow E_{WDM}[n] + \sqrt{\frac{P}{P_s}}\,s[n]\,

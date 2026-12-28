@@ -1,7 +1,7 @@
 Digital signal processing
 =========================
 
-From the samples of the ADC to the recovered symbols.
+From the samples of the analog-to-digital converter (ADC) to the recovered symbols.
 
 .. list-table::
    :header-rows: 1
@@ -21,19 +21,24 @@ From the samples of the ADC to the recovered symbols.
      - Gardner timing recovery and interpolation.
    * - :mod:`optic.dsp.equalization`
      - Equalization
-     - Dispersion compensation, digital backpropagation, MIMO, FFE, DFE, Volterra and MLSE.
+     - Dispersion compensation, digital backpropagation, multiple-input multiple-output
+       (MIMO), feedforward equalizer (FFE), decision feedback equalizer (DFE), Volterra and
+       maximum likelihood sequence estimation (MLSE).
    * - :mod:`optic.dsp.adaptiveFiltering`
      - Adaptive filtering
-     - Update rules of the adaptive equalizers: CMA, RDE, LMS and RLS.
+     - Update rules of the adaptive equalizers: constant modulus algorithm (CMA),
+       radius-directed equalization (RDE), least mean squares (LMS) and recursive least
+       squares (RLS).
    * - :mod:`optic.dsp.carrierRecovery`
      - Carrier recovery
-     - Frequency offset and phase recovery: BPS, DD-PLL, EKF and Viterbi & Viterbi.
+     - Frequency offset and phase recovery: blind phase search (BPS), decision-directed
+       phase-locked loop (DD-PLL), extended Kalman filter (EKF) and Viterbi & Viterbi.
    * - :mod:`optic.dsp.estimation`
      - Parameter estimation
      - Estimators of noise, laser and receiver parameters.
    * - :mod:`optic.dsp.coreGPU`
      - Core functions (GPU)
-     - Filtering and convolution on NVIDIA GPUs.
+     - Filtering and convolution on NVIDIA graphics processing units (GPUs).
    * - :mod:`optic.dsp.carrierRecoveryGPU`
      - Carrier recovery (GPU)
      - Blind phase search on NVIDIA GPUs.

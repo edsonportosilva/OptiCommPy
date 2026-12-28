@@ -199,9 +199,9 @@ def qamConst(M):
 
     Notes
     -----
-    A square :math:`M`-QAM constellation is the Cartesian product of two
-    :math:`L`-PAM constellations, :math:`L = \sqrt{M}`, one in the in-phase and one in
-    the quadrature component,
+    A square :math:`M`-ary quadrature amplitude modulation (QAM) constellation is the Cartesian
+    product of two :math:`L`-level pulse amplitude modulation (PAM) constellations,
+    :math:`L = \sqrt{M}`, one in the in-phase and one in the quadrature component,
 
     .. math::
         \mathcal{X} = \left\{x_I + jx_Q \;:\; x_I, x_Q \in
@@ -674,9 +674,9 @@ def softMapper(llr, M, constType, prec=np.float32):
         P(x_k = s_m) = \prod_{i=1}^{\log_2 M} P\left(b_{k,i} = b_{m,i}\right), \qquad
         P(b_{k,i} = 1) = \frac{1}{1 + e^{\Lambda_{k,i}}}, \tag{2}
 
-    and :math:`\Lambda_{k,i} = \ln[P(b_{k,i} = 0)/P(b_{k,i} = 1)]` are the LLRs of the bits (see
-    :func:`optic.utils.llr2bitProb`). The constellation :math:`\{s_m\}` is normalized to unit power. The
-    calculation is performed by :func:`softEstimator`.
+    and :math:`\Lambda_{k,i} = \ln[P(b_{k,i} = 0)/P(b_{k,i} = 1)]` are the log-likelihood ratios
+    (LLRs) of the bits (see :func:`optic.utils.llr2bitProb`). The constellation :math:`\{s_m\}`
+    is normalized to unit power. The calculation is performed by :func:`softEstimator`.
 
     References
     ----------
@@ -720,7 +720,8 @@ def softEstimator(llr, bitMap, constSymb):
 
     Notes
     -----
-    The mean and the variance of the symbol :math:`x_k`, given the LLRs of its bits, are
+    The mean and the variance of the symbol :math:`x_k`, given the log-likelihood ratios (LLRs)
+    of its bits, are
 
     .. math::
         \bar{x}_k = \sum_{m=1}^{M} s_m\,P(x_k = s_m), \qquad
@@ -982,11 +983,12 @@ def symmetryGroups(constSymb, px=None, tol=1e-5):
     Two symbols are equivalent if one is mapped to the other by a rotation, or by a complex
     conjugation followed by a rotation, that maps the whole constellation onto itself and
     preserves the probabilities of the symbols. The neighborhoods of equivalent symbols are
-    identical, and so are, for example, their error probabilities in the AWGN channel.
+    identical, and so are, for example, their error probabilities in the additive white Gaussian
+    noise (AWGN) channel.
 
-    Symbols with the same magnitude are not necessarily equivalent. In 64-QAM, for example,
-    :math:`|5 + 5j| = |7 + 1j|`, but the first is an inner symbol, with 8 neighbors, and the
-    second is at the edge of the constellation.
+    Symbols with the same magnitude are not necessarily equivalent. In 64-ary quadrature
+    amplitude modulation (64-QAM), for example, :math:`|5 + 5j| = |7 + 1j|`, but the first is an
+    inner symbol, with 8 neighbors, and the second is at the edge of the constellation.
 
     Examples
     --------
@@ -1079,8 +1081,8 @@ def excessMoments(constSymb, px=None):
         \Psi = \frac{E\{|a|^6\}}{E^3\{|a|^2\}} - 9\frac{E\{|a|^4\}}{E^2\{|a|^2\}} + 12.
 
     Both are zero for circular complex Gaussian symbols, for which the normalized moments are 2 and 6. They
-    are used in the EGN model of the nonlinear interference in optical fibers
-    (see :func:`optic.models.fiberGNmodels.EGNmodelNyquistWDM`).
+    are used in the enhanced Gaussian noise (EGN) model of the nonlinear interference in optical
+    fibers (see :func:`optic.models.fiberGNmodels.EGNmodelNyquistWDM`).
 
     Examples
     --------

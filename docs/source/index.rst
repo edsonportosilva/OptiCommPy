@@ -40,10 +40,11 @@ OptiCommPy
 
 **OptiCommPy** is a Python framework to simulate fiber optic communication systems, from the
 bits at the transmitter to the performance metrics at the receiver. It brings together
-physical models of optical and optoelectronic devices, linear and nonlinear fiber propagation,
-optical amplification, digital signal processing (DSP), forward error correction (FEC) and
-performance metrics, so that complete **IM-DD** and **coherent** links can be built and studied
-in a few lines of code.
+physical models of optical and optoelectronic devices, linear and nonlinear fiber
+propagation, optical amplification, digital signal processing (DSP), forward error
+correction (FEC) and performance metrics, so that complete **intensity modulation with
+direct detection (IM-DD)** and **coherent** links can be built and studied in a few lines of
+code.
 
 It is designed for **students** learning optical communications, **researchers** prototyping
 and benchmarking new algorithms or system concepts, and **engineers** who need a transparent,
@@ -53,9 +54,10 @@ scriptable simulation environment.
    :alt: 16-QAM constellations of the received signal: as detected, after dispersion compensation, after adaptive equalization, and after carrier frequency and phase recovery
    :width: 100%
 
-   Simulated 16-QAM signal along the DSP of a coherent receiver: as detected, and after
-   dispersion compensation, adaptive equalization, and frequency and phase recovery. See the
-   notebook :doc:`Coherent WDM transmission <test_WDM_transmission>`.
+   Simulated 16-ary quadrature amplitude modulation (16-QAM) signal along the DSP of a
+   coherent receiver: as detected, and after dispersion compensation, adaptive equalization,
+   and frequency and phase recovery. See the notebook
+   :doc:`Coherent WDM transmission <test_WDM_transmission>`.
 
 Main characteristics
 --------------------
@@ -83,27 +85,42 @@ them.
      - Modules
      - Examples
    * - **1. Bits and symbols**
-     - Random and test sequences, Gray mapping of PAM, QAM, PSK and APSK, probabilistic shaping, OFDM, LDPC and Hamming codes
+     - Random and test sequences, Gray mapping of pulse amplitude modulation (PAM), QAM,
+       phase shift keying (PSK) and amplitude-phase shift keying (APSK), probabilistic
+       shaping, orthogonal frequency division multiplexing (OFDM), low-density parity-check
+       (LDPC) and Hamming codes
      - :mod:`~optic.comm.sources`, :mod:`~optic.comm.modulation`, :mod:`~optic.comm.ofdm`, :mod:`~optic.comm.fec`
      - :doc:`Sources <examples/test_sources>`, :doc:`Modulation <examples/test_modulation>`, :doc:`OFDM <examples/test_ofdm>`, :doc:`FEC <examples/test_fec>`
    * - **2. Transmitter**
-     - Pulse shaping, DAC, lasers with phase and intensity noise, Mach-Zehnder and IQ modulators, PAM and WDM transmitters
+     - Pulse shaping, digital-to-analog converter (DAC), lasers with phase and intensity
+       noise, Mach-Zehnder and in-phase/quadrature (IQ) modulators, PAM and wavelength
+       division multiplexing (WDM) transmitters
      - :mod:`~optic.models.tx`, :mod:`~optic.models.devices`, :mod:`~optic.models.laserDynamics`
-     - :doc:`OOK <examples/basic_OOK_transmission>`, :doc:`PAM <examples/basic_IMDD_PAM_transmission>`
+     - :doc:`On-off keying (OOK) <examples/basic_OOK_transmission>`,
+       :doc:`PAM <examples/basic_IMDD_PAM_transmission>`
    * - **3. Fiber and amplification**
-     - Attenuation, chromatic dispersion and Kerr nonlinearity (NLSE and Manakov equations), EDFA and Raman amplification, GN, EGN and perturbation models
+     - Attenuation, chromatic dispersion and Kerr nonlinearity (nonlinear Schrödinger
+       equation (NLSE) and Manakov equations), erbium-doped fiber amplifier (EDFA) and Raman
+       amplification, Gaussian noise (GN), enhanced Gaussian noise (EGN) and perturbation
+       models
      - :mod:`~optic.models.channels`, :mod:`~optic.models.amplification`, :mod:`~optic.models.raman`, :mod:`~optic.models.fiberGNmodels`, :mod:`~optic.models.perturbation`
      - :doc:`EDFA <examples/basic_EDFA>`, :doc:`Raman <examples/test_WDM_Raman_transmission>`, :doc:`GN model <examples/test_GNmodel_vs_SSF_WDM_transmission>`
    * - **4. Receiver front-end**
-     - Photodiodes with shot and thermal noise, optical hybrid, coherent receivers with IQ imbalance and skew, ADC
+     - Photodiodes with shot and thermal noise, optical hybrid, coherent receivers with IQ
+       imbalance and skew, analog-to-digital converter (ADC)
      - :mod:`~optic.models.devices`, :mod:`~optic.models.rx`
      - :doc:`Photodiode <examples/test_photodiode_model>`, :doc:`IQ imbalance <examples/test_IQ_imbalance_estimation>`
    * - **5. Digital signal processing**
-     - Clock recovery, dispersion compensation, digital backpropagation, adaptive, decision feedback and Volterra equalizers, MLSE, frequency and phase recovery
+     - Clock recovery, dispersion compensation, digital backpropagation, adaptive, decision
+       feedback and Volterra equalizers, maximum likelihood sequence estimation (MLSE),
+       frequency and phase recovery
      - :mod:`~optic.dsp.core`, :mod:`~optic.dsp.clockRecovery`, :mod:`~optic.dsp.equalization`, :mod:`~optic.dsp.carrierRecovery`, :mod:`~optic.dsp.synchronization`, :mod:`~optic.dsp.estimation`
      - :doc:`Clock recovery <examples/test_clockRecovery>`, :doc:`Equalizers <examples/test_equalizers_for_IMDD_transmission>`, :doc:`Phase recovery <examples/test_carrierPhaseRecovery>`
    * - **6. Performance**
-     - BER, SER, SNR, EVM, mutual information, GMI, OSNR and TDECQ, with theoretical values, eye diagrams, constellations and spectra
+     - Bit error rate (BER), symbol error rate (SER), signal-to-noise ratio (SNR), error
+       vector magnitude (EVM), mutual information, generalized mutual information (GMI),
+       optical signal-to-noise ratio (OSNR) and transmitter and dispersion eye closure
+       quaternary (TDECQ), with theoretical values, eye diagrams, constellations and spectra
      - :mod:`~optic.comm.metrics`, :mod:`~optic.plot`
      - :doc:`Metrics <examples/test_metrics>`
 
@@ -113,8 +130,8 @@ describes all the functions.
 A first simulation
 ------------------
 
-The code below goes through these stages for a 10 Gb/s NRZ-OOK signal, transmitted over
-100 km of fiber and detected by a photodiode:
+The code below goes through these stages for a 10 Gb/s non-return-to-zero (NRZ) OOK signal,
+transmitted over 100 km of fiber and detected by a photodiode:
 
 .. literalinclude:: ../../README.md
    :language: python

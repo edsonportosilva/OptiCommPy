@@ -40,13 +40,13 @@ rows, and each column is a mode, such as a polarization:
 - ``(N,)``: signal with a single mode;
 - ``(N, nModes)``: signal with several modes, e.g. ``(N, 2)`` for two polarizations.
 
-The sampling frequency is the product of the symbol rate and the number of samples per symbol,
+The sampling frequency is the product of the symbol rate and the number of samples per symbol (SpS),
 
 .. math::
    F_s = \mathrm{SpS} \cdot R_s, \tag{1}
 
-and it limits the simulated bandwidth to :math:`F_s`. In a WDM simulation, :math:`F_s` has to
-be larger than the total bandwidth of the channels.
+and it limits the simulated bandwidth to :math:`F_s`. In a wavelength division multiplexing
+(WDM) simulation, :math:`F_s` has to be larger than the total bandwidth of the channels.
 
 The instantaneous power of an optical field :math:`E(t)` is
 

@@ -104,7 +104,8 @@ def coreAdaptEqBlockTD(
 
     Notes
     -----
-    With :math:`N` input and output modes, the output of the MIMO equalizer is
+    With :math:`N` input and output modes, the output of the multiple-input multiple-output
+    (MIMO) equalizer is
 
     .. math::
         y_m[k] = \sum_{n=1}^{N}\left(\mathbf{h}_{mn}^T\,\mathbf{x}_n[k]
@@ -456,7 +457,7 @@ def cmaUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
 
     Notes
     -----
-    The CMA is a blind algorithm that minimizes the cost function
+    The constant modulus algorithm (CMA) is a blind algorithm that minimizes the cost function
     :math:`J = \mathbb{E}\left[(R_2 - |y_m|^2)^2\right]`, i.e. the deviation of the squared
     modulus of the output with respect to the constant [1]
 
@@ -538,9 +539,9 @@ def rdeUpBlock(sigInBlock, R, outEqBlock, mu, H, H_, nModes, runWL, prec):
 
     Notes
     -----
-    The RDE extends the CMA to constellations with symbols of different amplitudes. The
-    radius of the cost function is the amplitude of the constellation :math:`R_i` closest to
-    the amplitude of the output [1],
+    The radius-directed equalization (RDE) extends the constant modulus algorithm (CMA) to
+    constellations with symbols of different amplitudes. The radius of the cost function is the
+    amplitude of the constellation :math:`R_i` closest to the amplitude of the output [1],
 
     .. math::
         \mathbf{h}_{mn} \leftarrow \mathbf{h}_{mn}
@@ -696,10 +697,10 @@ def rlsUpBlock(sigInBlock, symbRefBlock, outEqBlock, lambdaRLS, H, Sd, nModes, p
 
     Notes
     -----
-    The RLS algorithm minimizes the sum of the squared errors with respect to the reference
-    symbols :math:`d_m`, weighted by an exponential window. The inverse of the correlation
-    matrix of each input, :math:`\mathbf{S}_n`, is updated recursively for each symbol with
-    the matrix inversion lemma,
+    The recursive least squares (RLS) algorithm minimizes the sum of the squared errors with
+    respect to the reference symbols :math:`d_m`, weighted by an exponential window. The inverse
+    of the correlation matrix of each input, :math:`\mathbf{S}_n`, is updated recursively for
+    each symbol with the matrix inversion lemma,
 
     .. math::
         \mathbf{S}_n \leftarrow \frac{1}{\lambda}\left[\mathbf{S}_n -
@@ -927,7 +928,7 @@ def realValuedDFECore(
 
     where :math:`\mathbf{x}[k]` has the `nTapsFF` samples around the symbol :math:`k` and
     :math:`\mathbf{d}[k] = \left[d[k-1], \ldots, d[k-N_{FB}]\right]^T`. The coefficients are
-    updated with the LMS algorithm,
+    updated with the least mean squares (LMS) algorithm,
 
     .. math::
         e[k] = d[k] - y[k], \qquad
@@ -1075,7 +1076,7 @@ def complexValuedDFECore(
 
     where :math:`\mathbf{x}[k]` has the `nTapsFF` samples around the symbol :math:`k` and
     :math:`\mathbf{d}[k] = \left[d[k-1], \ldots, d[k-N_{FB}]\right]^T`. The coefficients are
-    updated with the LMS algorithm,
+    updated with the least mean squares (LMS) algorithm,
 
     .. math::
         e[k] = d[k] - y[k], \qquad
@@ -1211,7 +1212,7 @@ def realValuedFFECore(
         y[k] = \mathbf{f}^T\mathbf{x}[k], \tag{1}
 
     where :math:`\mathbf{x}[k]` has the `nTaps` samples around the symbol :math:`k`. The
-    coefficients are updated with the LMS algorithm,
+    coefficients are updated with the least mean squares (LMS) algorithm,
 
     .. math::
         e[k] = d[k] - y[k], \qquad
@@ -1339,7 +1340,7 @@ def complexValuedFFECore(
         y[k] = \mathbf{f}^T\mathbf{x}[k], \tag{1}
 
     where :math:`\mathbf{x}[k]` has the `nTaps` samples around the symbol :math:`k`. The
-    coefficients are updated with the LMS algorithm,
+    coefficients are updated with the least mean squares (LMS) algorithm,
 
     .. math::
         e[k] = d[k] - y[k], \qquad
@@ -1479,7 +1480,8 @@ def volterraCore(
         + \sum_{i,j,l} h_3[i,j,l]\,x_ix_jx_l, \tag{1}
 
     where :math:`x_i` are the received samples around the symbol :math:`k`. The coefficients
-    are updated with the LMS algorithm, with a smaller step size in the nonlinear terms,
+    are updated with the least mean squares (LMS) algorithm, with a smaller step size in the
+    nonlinear terms,
 
     .. math::
         :nowrap:
@@ -1674,7 +1676,8 @@ def coreAdaptEqBlockFD(
 
     Notes
     -----
-    With :math:`N` input and output modes, the output of the MIMO equalizer is
+    With :math:`N` input and output modes, the output of the multiple-input multiple-output
+    (MIMO) equalizer is
 
     .. math::
         y_m[k] = \sum_{n=1}^{N}\left(\mathbf{h}_{mn}^T\,\mathbf{x}_n[k]
@@ -1688,7 +1691,7 @@ def coreAdaptEqBlockFD(
 
     The result of Eq. (1) and the updates of the coefficients are the same as the ones of
     :func:`coreAdaptEqBlockTD` with blocks of ``(Nfft - nTaps + 1) // SpS`` symbols, but the
-    calculations are performed with FFTs.
+    calculations are performed with fast Fourier transforms (FFTs).
 
     **Filtering — overlap-and-save.** For a block starting at symbol index
     `bStart`, the algorithm reads a window of `Nfft` consecutive input
@@ -1697,10 +1700,10 @@ def coreAdaptEqBlockFD(
     of the frozen coefficient matrix, and discards the first `nTaps - 1`
     samples of the result (corrupted by circular wrap-around, as usual in
     overlap-and-save). The rows are time-reversed (rather than used as-is)
-    because, unlike a conventional causal FIR filter, this equalizer has no
-    group delay: output symbol `ind` is formed from input samples `ind*SpS`
-    up to `ind*SpS + nTaps - 1` (`coreAdaptEqBlockTD`'s `indIn = indTaps +
-    ind*SpS`), i.e. it looks *forward* rather than backward in time.
+    because, unlike a conventional causal finite impulse response (FIR) filter, this equalizer
+    has no group delay: output symbol `ind` is formed from input samples `ind*SpS` up to
+    `ind*SpS + nTaps - 1` (`coreAdaptEqBlockTD`'s `indIn = indTaps + ind*SpS`), i.e. it looks
+    *forward* rather than backward in time.
 
     The remaining `Nvalid = Nfft - nTaps + 1` samples of the discarded-first
     result are exact, uncorrupted linear-convolution outputs at the full
@@ -1720,7 +1723,7 @@ def coreAdaptEqBlockFD(
     `X(f)`. This is computed for every bin at once with a single
     `np.einsum`, instead of a `nModes x nModes` nested Python loop.
 
-    **Adaptation — FFT correlation theorem (LMS family only).** The tap
+    **Adaptation — FFT correlation theorem (only for the least mean squares (LMS) family).** The tap
     update of any LMS-type algorithm (`nlms`, `cma`, `dd-lms`, `rde`,
     `da-rde`) is, at its core, a cross-correlation between an "error-like"
     signal and the equalizer input, evaluated at lags `t = 0..nTaps-1`.

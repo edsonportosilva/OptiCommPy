@@ -18,13 +18,15 @@ Devices, fiber propagation and amplification.
      - State-space model of the noise of semiconductor lasers.
    * - :mod:`optic.models.tx`
      - Transmitters
-     - Complete WDM and PAM transmitters.
+     - Complete wavelength division multiplexing (WDM) and pulse amplitude modulation (PAM)
+       transmitters.
    * - :mod:`optic.models.channels`
      - Fiber channels
-     - Linear fiber, NLSE and Manakov split-step models, and AWGN.
+     - Linear fiber, nonlinear Schrödinger equation (NLSE) and Manakov split-step models,
+       and additive white Gaussian noise (AWGN).
    * - :mod:`optic.models.amplification`
      - Doped-fiber amplifiers
-     - EDFA model based on the rate and propagation equations.
+     - Erbium-doped fiber amplifier (EDFA) model based on the rate and propagation equations.
    * - :mod:`optic.models.raman`
      - Raman amplification
      - Distributed amplification in the transmission fiber.
@@ -32,14 +34,15 @@ Devices, fiber propagation and amplification.
      - Receivers
      - Complete coherent WDM receiver, from the front-end to the metrics.
    * - :mod:`optic.models.fiberGNmodels`
-     - GN and EGN models
+     - Gaussian noise (GN) and enhanced Gaussian noise (EGN) models
      - Analytical models of the nonlinear interference.
    * - :mod:`optic.models.perturbation`
      - Perturbation models
      - First-order models of the nonlinear interference.
    * - :mod:`optic.models.manakovCore`
      - Manakov numerical core
-     - Split-step functions shared by the CPU and GPU models.
+     - Split-step functions shared by the central processing unit (CPU) and graphics
+       processing unit (GPU) models.
    * - :mod:`optic.models.modelsGPU`
      - Fiber models (GPU)
      - NLSE, Manakov and backpropagation on NVIDIA GPUs.

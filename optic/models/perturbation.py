@@ -110,13 +110,15 @@ def calcPertCoeffMatrix(param):
     where :math:`z_s` is the beginning of the span, :math:`q = \beta_2z/\tau^2` is the
     normalized accumulated dispersion and :math:`d = 1 + 2jq + 3q^2`.
 
-    The IFWM, IXPM and ISPM coefficients are the values of Eq. (5) for :math:`mn \neq 0`, for
-    :math:`mn = 0` (except :math:`m = n = 0`) and for :math:`m = n = 0`, respectively. This
-    calculation is more accurate mainly for short links, where the first kilometers, in which
-    the power is high and the dispersion is still small, are a large part of the link.
-    The IXPM and ISPM coefficients of Eqs. (2) and (3) are imaginary, i.e. they only rotate the
-    phase of the symbols. The ones of Eq. (5) also have a small real part, whose effect on the
-    amplitude of the symbols is not included in Eq. (2) of :func:`calcNLINperturbation`.
+    The intrachannel four-wave mixing (IFWM), intrachannel cross-phase modulation (IXPM) and
+    intrachannel self-phase modulation (ISPM) coefficients are the values of Eq. (5) for
+    :math:`mn \neq 0`, for :math:`mn = 0` (except :math:`m = n = 0`) and for :math:`m = n = 0`,
+    respectively. This calculation is more accurate mainly for short links, where the first
+    kilometers, in which the power is high and the dispersion is still small, are a large part
+    of the link. The IXPM and ISPM coefficients of Eqs. (2) and (3) are imaginary, i.e. they
+    only rotate the phase of the symbols. The ones of Eq. (5) also have a small real part, whose
+    effect on the amplitude of the symbols is not included in Eq. (2) of
+    :func:`calcNLINperturbation`.
 
     In the matrices, the coefficient at the row :math:`i` and column :math:`j`
     corresponds to the symbol offsets :math:`n = L - i` and :math:`m = j - L`
@@ -481,8 +483,8 @@ def calcPertCoeffRRC(param):
     The function :math:`\eta` is the efficiency of the four-wave mixing between the
     frequencies :math:`f+f_1`, :math:`f+f_2`, :math:`f+f_1+f_2` and :math:`f`, and has a closed
     form. In this way, the integration along the link is not performed numerically, and
-    all the coefficients with the same :math:`p` are given by a single two-dimensional FFT
-    (see :func:`_rrcPulseIntegral`).
+    all the coefficients with the same :math:`p` are given by a single two-dimensional fast
+    Fourier transform (FFT) (see :func:`_rrcPulseIntegral`).
 
     References
     ----------
@@ -586,10 +588,10 @@ def _rrcPulseIntegral(L, P, rollOff, beta2, alpha, lspan, length, minWindow=1024
         S_p(f_1,f_2) = \int\left[Q(f)e^{j2\pi pf}\right]Q(f + f_2)\,df,
         \qquad Q(f) = G(f)G(f + f_1),
 
-    which is calculated with FFTs. Since only integer values of :math:`m` and :math:`n` are
-    necessary, frequencies that differ by an integer have the same exponential in Eq. (2).
-    Their contributions are added in a matrix of size :math:`W \times W` (the spectrum is
-    folded) before the two-dimensional FFT.
+    which is calculated with fast Fourier transforms (FFTs). Since only integer values of
+    :math:`m` and :math:`n` are necessary, frequencies that differ by an integer have the same
+    exponential in Eq. (2). Their contributions are added in a matrix of size :math:`W \times W`
+    (the spectrum is folded) before the two-dimensional FFT.
 
     The matrices with :math:`p < 0` are obtained from the symmetry
     :math:`C_{-p}[m,n] = C_p[-m,-n]`.
@@ -841,14 +843,14 @@ def _tripletSums(C, pValues, x, y, prec, averagePower=0):
         \delta_x[t] = \sum_m x_{t+m}\,v_m[t], \qquad
         v_m[t] = \sum_p\sum_n C_p[m,n]\,s_{m+p}[t+n], \tag{2}
 
-    i.e. each row of coefficients is a FIR filter applied to :math:`s_{m+p}`. With filters
-    implemented in the frequency domain, the cost per symbol is
+    i.e. each row of coefficients is a finite impulse response (FIR) filter applied to
+    :math:`s_{m+p}`. With filters implemented in the frequency domain, the cost per symbol is
     :math:`\mathcal{O}(L\log L)`. For example, for :math:`L = 150` there are 90601 products of
     three symbols, which are replaced by 301 filters.
 
     The signals are divided in blocks (overlap-save method), which are processed in parallel by
-    :func:`_tripletBlock`. The threads are effective because both the FFTs and the compiled
-    kernels release the global lock of the Python interpreter.
+    :func:`_tripletBlock`. The threads are effective because both the fast Fourier transforms
+    (FFTs) and the compiled kernels release the global lock of the Python interpreter.
     """
     L = (C.shape[1] - 1) // 2
     N = len(x)
@@ -1264,8 +1266,8 @@ def calcNLINperturbationSimplified(
     -----
     The model is the one of :func:`calcNLINperturbation` (see Eqs. (1) and (2)
     there), with the sums restricted to the :math:`n_c` largest coefficients of
-    :math:`C = C_{ifwm} + C_{ixpm}`, with the SPM coefficient in the central position
-    :math:`(m,n) = (0,0)`. The self-phase term of Eq. (2) is always included.
+    :math:`C = C_{ifwm} + C_{ixpm}`, with the self-phase modulation (SPM) coefficient in the
+    central position :math:`(m,n) = (0,0)`. The self-phase term of Eq. (2) is always included.
 
     In a direct implementation of the sums, e.g. in hardware, the number of products per symbol
     is proportional to :math:`n_c`. This function is meant to evaluate the accuracy of such

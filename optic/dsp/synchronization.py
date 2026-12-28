@@ -99,7 +99,7 @@ def syncDataSequences(rx, tx, param):
       instantaneous power of the reference and is insensitive to frequency offset,
       phase noise, polarization rotation and conjugation of the received modes, and is then compensated with
       :func:`optic.dsp.core.compensateIQSkew`. Skews of any size are supported,
-      with sub-sample precision for SpS >= 2.
+      with sub-sample precision for two or more samples per symbol.
     """
     SpS = getattr(param, "SpS", 1)
     reference = getattr(param, "reference", "signal")

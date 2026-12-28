@@ -127,7 +127,8 @@ def cpr(sigIn, param=None, symbTx=None):
 
     1. If `runFOE` is True, :math:`\Delta f` is estimated and compensated with
        :func:`fourthPowerFOE`. The signal is raised to the power given by the rotational
-       symmetry of the constellation for PSK and APSK, and to the 4th power otherwise.
+       symmetry of the constellation for phase shift keying (PSK) and amplitude-phase shift
+       keying (APSK), and to the 4th power otherwise.
     2. The phase :math:`\theta[k]` that compensates :math:`\phi[k]` is estimated with the
        algorithm selected in `alg` (see :func:`bps`, :func:`ddpll`, :func:`ekf` and :func:`viterbi`),
        and the output, normalized to unit power, is
@@ -135,9 +136,9 @@ def cpr(sigIn, param=None, symbTx=None):
     .. math::
         \hat{s}[k] = y'[k]\,e^{j\theta[k]}, \tag{2}
 
-    where :math:`y'` is the signal after the compensation of the frequency offset. If the EKF
-    is used with `compAmp`, :math:`\hat{s}[k]` is also divided by the estimated amplitude of the
-    carrier, :math:`1 + \hat{\rho}[k]`.
+    where :math:`y'` is the signal after the compensation of the frequency offset. If the
+    extended Kalman filter (EKF) is used with `compAmp`, :math:`\hat{s}[k]` is also divided by
+    the estimated amplitude of the carrier, :math:`1 + \hat{\rho}[k]`.
 
     **Semi-blind estimation of the model of the lasers**
 
@@ -386,10 +387,11 @@ def bps(sigIn, N, constSymb, B, symmetry=4):
     Notes
     -----
     The blind phase search (BPS) algorithm is a feedforward carrier phase estimator
-    that works with any constellation. Due to the rotational symmetry of square QAM
-    constellations, the phase is only identifiable modulo :math:`\pi/2`. In general,
-    for a constellation with rotational symmetry of order :math:`k`, it is identifiable
-    modulo :math:`2\pi/k`, so :math:`B` test phases are distributed within this interval,
+    that works with any constellation. Due to the rotational symmetry of square quadrature
+    amplitude modulation (QAM) constellations, the phase is only identifiable modulo
+    :math:`\pi/2`. In general, for a constellation with rotational symmetry of order :math:`k`,
+    it is identifiable modulo :math:`2\pi/k`, so :math:`B` test phases are distributed within
+    this interval,
 
     .. math::
         \varphi_b = \frac{b}{B}\,\frac{2\pi}{k}, \qquad b = 0, 1, \ldots, B-1. \tag{1}
@@ -748,13 +750,14 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd, compAmp=False):
     finds the signs of the correlations.
 
     The estimates at the instant :math:`n` already include the decision of the symbol
-    :math:`n`, which moves the output slightly towards the decided symbol. Thus, the SNR
-    measured from the output is somewhat optimistic, mainly if `compAmp` is True, and the
-    error rate or the GMI should be used to compare algorithms.
+    :math:`n`, which moves the output slightly towards the decided symbol. Thus, the
+    signal-to-noise ratio (SNR) measured from the output is somewhat optimistic, mainly if
+    `compAmp` is True, and the error rate or the generalized mutual information (GMI) should be
+    used to compare algorithms.
 
     With :math:`\alpha = 0` in the model of the laser, the phase does not depend on the
-    relaxation oscillations, and the algorithm is the EKF for lasers with Lorentzian
-    lineshape.
+    relaxation oscillations, and the algorithm is the extended Kalman filter (EKF) for lasers
+    with Lorentzian lineshape.
 
     References
     ----------
@@ -857,9 +860,9 @@ def viterbi(sigIn, N=35, M=4):
     constellations with :math:`M`-fold rotational symmetry. Raising the received
     symbols :math:`y[k] = x[k]e^{j\theta[k]} + n[k]` to the :math:`M`-th power
     removes the phase modulation, since :math:`x^M[k]` has a constant argument (for
-    QPSK with points at :math:`\pm\pi/4` and :math:`\pm 3\pi/4`, :math:`x^4 = -1`),
-    leaving :math:`M\theta[k]`. The noise is reduced by averaging over a window of
-    :math:`N` symbols, and the phase correction returned is
+    quadrature phase shift keying (QPSK) with points at :math:`\pm\pi/4` and :math:`\pm 3\pi/4`,
+    :math:`x^4 = -1`), leaving :math:`M\theta[k]`. The noise is reduced by averaging over a
+    window of :math:`N` symbols, and the phase correction returned is
 
     .. math::
         \hat{\varphi}[k] = -\frac{1}{M}\arg\left\{\sum_{n} y^M[k+n]\right\}
@@ -868,8 +871,9 @@ def viterbi(sigIn, N=35, M=4):
     which is unwrapped with period :math:`2\pi/M` along the sequence. The corrected
     symbols :math:`y[k]e^{j\hat{\varphi}[k]}` are aligned with the constellation up
     to the :math:`2\pi/M` ambiguity inherent to its rotational symmetry. For square
-    QAM constellations, the fourth power is used as well, since the average of
-    :math:`x^4` is also a negative real number (e.g. :math:`-0.68E_s^2` for 16-QAM).
+    quadrature amplitude modulation (QAM) constellations, the fourth power is used as well,
+    since the average of :math:`x^4` is also a negative real number (e.g. :math:`-0.68E_s^2` for
+    16-QAM).
 
     References
     ----------
@@ -906,12 +910,12 @@ def fourthPowerFOE(sigIn, Fs, M=4):
 
     Notes
     -----
-    A frequency offset :math:`\Delta f` between the transmitter laser and the local
-    oscillator rotates the received symbols as :math:`y[k] = x[k]e^{j2\pi\Delta f
-    kT_s}`. Raising the signal to the :math:`M`-th power (:math:`M = 4` for QPSK and
-    square QAM) largely removes the modulation, producing a strong spectral line at
-    :math:`M\Delta f`. The frequency offset is estimated from the location of the
-    peak of the spectrum of :math:`y^M[k]`,
+    A frequency offset :math:`\Delta f` between the transmitter laser and the local oscillator
+    rotates the received symbols as :math:`y[k] = x[k]e^{j2\pi\Delta f kT_s}`. Raising the
+    signal to the :math:`M`-th power (:math:`M = 4` for quadrature phase shift keying (QPSK) and
+    square quadrature amplitude modulation (QAM)) largely removes the modulation, producing a
+    strong spectral line at :math:`M\Delta f`. The frequency offset is estimated from the
+    location of the peak of the spectrum of :math:`y^M[k]`,
 
     .. math::
         \Delta\hat{f} = \frac{1}{M}\arg\max_{f}
@@ -927,9 +931,9 @@ def fourthPowerFOE(sigIn, Fs, M=4):
 
     The estimation range is :math:`|\Delta f| < F_s/(2M)`, and the resolution is
     :math:`F_s/(MN)`, where :math:`F_s` is the sampling rate and :math:`N` the length
-    of the DFT. The DFT has the length of the signal, unless it has large prime
-    factors. In this case, the signal is padded with zeros up to the next length with
-    a fast transform. The spectrum is calculated in single precision, since only the
+    of the discrete Fourier transform (DFT). The DFT has the length of the signal, unless it has
+    large prime factors. In this case, the signal is padded with zeros up to the next length
+    with a fast transform. The spectrum is calculated in single precision, since only the
     location of its peak is used.
 
     References

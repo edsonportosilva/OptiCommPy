@@ -12,22 +12,29 @@ Bits, symbols, coding and performance metrics.
      - Content
    * - :mod:`optic.comm.sources`
      - Sources
-     - Random bits and symbols, PRBS, CAZAC and SSPRQ sequences.
+     - Random bits and symbols, pseudo-random binary sequence (PRBS), constant amplitude
+       zero autocorrelation (CAZAC) and short stress pattern random quaternary (SSPRQ)
+       sequences.
    * - :mod:`optic.comm.modulation`
      - Modulation
-     - PAM, QAM, PSK and APSK constellations, Gray mapping and probabilistic shaping.
+     - Pulse amplitude modulation (PAM), quadrature amplitude modulation (QAM), phase shift
+       keying (PSK) and amplitude-phase shift keying (APSK) constellations, Gray mapping and
+       probabilistic shaping.
    * - :mod:`optic.comm.ofdm`
-     - OFDM
+     - Orthogonal frequency division multiplexing (OFDM)
      - OFDM modulation and demodulation.
    * - :mod:`optic.comm.fec`
      - Forward error correction
-     - LDPC and Hamming encoding and decoding.
+     - Low-density parity-check (LDPC) and Hamming encoding and decoding.
    * - :mod:`optic.comm.metrics`
      - Metrics
-     - BER, SER, SNR, EVM, MI, GMI, OSNR and TDECQ, with their theoretical values.
+     - Bit error rate (BER), symbol error rate (SER), signal-to-noise ratio (SNR), error
+       vector magnitude (EVM), mutual information (MI), generalized mutual information
+       (GMI), optical signal-to-noise ratio (OSNR) and transmitter and dispersion eye
+       closure quaternary (TDECQ), with their theoretical values.
    * - :mod:`optic.comm.fecGPU`
      - Forward error correction (GPU)
-     - LDPC and Hamming codes on NVIDIA GPUs.
+     - LDPC and Hamming codes on NVIDIA graphics processing units (GPUs).
 
 .. toctree::
    :hidden:

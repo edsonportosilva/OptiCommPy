@@ -36,17 +36,17 @@ def hermit(V):
 
     Notes
     -----
-    The discrete Fourier transform of a real-valued sequence of length :math:`N`
-    satisfies the Hermitian symmetry :math:`X[N-k] = X^*[k]`. To generate a
-    real-valued OFDM signal (e.g. for intensity modulation), the vector :math:`V` of
-    :math:`N_s` subcarrier symbols is arranged as
+    The discrete Fourier transform (DFT) of a real-valued sequence of length :math:`N` satisfies
+    the Hermitian symmetry :math:`X[N-k] = X^*[k]`. To generate a real-valued orthogonal
+    frequency division multiplexing (OFDM) signal (e.g. for intensity modulation), the vector
+    :math:`V` of :math:`N_s` subcarrier symbols is arranged as
 
     .. math::
         V_h = \left[0,\; V[0], \ldots, V[N_s-1],\; 0,\; V^*[N_s-1], \ldots, V^*[0]\right],
         \tag{1}
 
-    with length :math:`2N_s + 2`, where the DC and the Nyquist subcarriers are set to
-    zero. The inverse DFT of :math:`V_h` is then real-valued.
+    with length :math:`2N_s + 2`, where the direct current (DC) and the Nyquist subcarriers are
+    set to zero. The inverse DFT of :math:`V_h` is then real-valued.
     """
 
     Vh = np.zeros(2 * len(V) + 2, complex)
@@ -108,10 +108,10 @@ def calcSymbolRate(M, Rb, Nfft, Np, G, hermitSym):
 
     Notes
     -----
-    Each OFDM frame of :math:`N_{FFT} + G` samples, where :math:`G` is the length of
-    the cyclic prefix, carries :math:`N_d` data symbols of :math:`\log_2 M` bits each.
-    To transport the bit rate :math:`R_b`, the sampling (symbol) rate of the OFDM
-    signal must be
+    Each orthogonal frequency division multiplexing (OFDM) frame of :math:`N_{FFT} + G` samples,
+    where :math:`G` is the length of the cyclic prefix, carries :math:`N_d` data symbols of
+    :math:`\log_2 M` bits each. To transport the bit rate :math:`R_b`, the sampling (symbol)
+    rate of the OFDM signal must be
 
     .. math::
         R_s = \frac{R_b}{\dfrac{N_d}{N_{FFT} + G}\,\log_2 M}, \tag{1}
@@ -156,7 +156,7 @@ def modulateOFDM(symb, param=None):
     symbol on the pilot subcarriers, and zeros on the null subcarriers, which yields
     the vector :math:`X[k]`, :math:`k = 0, \ldots, N_{FFT}-1` (with Hermitian
     symmetry, see :func:`hermit`, the time-domain signal is real-valued). The
-    time-domain samples are obtained with an inverse DFT,
+    time-domain samples are obtained with an inverse discrete Fourier transform (DFT),
 
     .. math::
         x[n] = \frac{1}{\sqrt{N_{FFT}}}\sum_{k=0}^{N_{FFT}-1} X[k]\,
@@ -266,10 +266,12 @@ def demodulateOFDM(sig, param=None):
     Notes
     -----
     - The input signal must be sampled at one sample per symbol.
-    - This function performs demodulation of the OFDM signal according to the provided parameters, including channel estimation and single tap equalization.
+    - This function performs demodulation of the orthogonal frequency division multiplexing
+      (OFDM) signal according to the provided parameters, including channel estimation and
+      single tap equalization.
 
     For each received frame, the cyclic prefix is removed and the subcarrier
-    symbols are obtained with a DFT,
+    symbols are obtained with a discrete Fourier transform (DFT),
 
     .. math::
         Y[k] = \frac{1}{\sqrt{N_{FFT}}}\sum_{n=0}^{N_{FFT}-1} y[n]\,

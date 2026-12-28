@@ -81,15 +81,19 @@ def coherentRxParameters(paramTx=None, paramCh=None, **kwargs):
         - param.pulseType : pulse shape ['nrz', 'rrc'][default: 'rrc'].
         - param.nFilterTaps : number of coefficients of the pulse shaping filter [default: 1024].
         - param.pulseRollOff : rolloff of the rrc filter [default: 0.01].
-        - param.Fc : central frequency of the WDM spectrum [Hz][default: 193.1e12 Hz].
+        - param.Fc : central frequency of the wavelength division multiplexing (WDM) spectrum
+          [Hz][default: 193.1e12 Hz].
         - param.wdmFreqGrid : frequencies of the WDM channels, relative to Fc [Hz][default: [0]].
         - param.chIndex : index of the channel to be demodulated [default: central channel].
         - param.Ltotal : fiber length used to compensate the dispersion [km][default: 0 km].
         - param.D : chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km].
-        - param.SpSdsp : samples per symbol of the DSP after the matched filter [default: 2].
+        - param.SpSdsp : samples per symbol of the digital signal processing (DSP) after the
+          matched filter [default: 2].
         - param.discard : symbols discarded at each end to calculate the metrics [default: 5% of the sequence].
         - param.seed : seed of the random number generators [default: None].
-        - param.plots : constellations to be plotted, either a bool or a list with any of 'FE', 'MF', 'EDC', 'EQ' and 'CPR' [default: False].
+        - param.plots : constellations to be plotted, either a bool or a list with any of 'FE'
+          (front-end), 'MF' (matched filter), 'EDC' (dispersion compensation), 'EQ' (adaptive
+          equalizer) and 'CPR' (carrier phase recovery) [default: False].
 
     The parameters of each block are stored in their own groups, with the names used by
     the function that implements the block. Any other parameter of the function can be
@@ -107,16 +111,18 @@ def coherentRxParameters(paramTx=None, paramCh=None, **kwargs):
         - param.EDC : chromatic dispersion compensation (:func:`optic.dsp.equalization.edc`)
           [default: L = Ltotal, D = D].
         - param.EQ : adaptive equalizer (:func:`optic.dsp.equalization.mimoAdaptEqualizer`)
-          [default: nTaps = 35, numIter = 5, alg = ['cma', 'cma'] for PSK and QPSK or
-          ['da-rde', 'rde'] for the other formats, mu = [1e-3, 3e-4]]. If `L` is not given, the last
-          algorithm runs over 80% of the symbols. If `domain` is not given, filters with up to 64
-          coefficients are applied in the time domain, which is faster, with blocks of
-          (Nfft - nTaps + 1)//SpS symbols. The equalizer in the frequency domain uses the same
-          blocks, so that the results are the same, except for rounding errors.
+          [default: nTaps = 35, numIter = 5, alg = ['cma', 'cma'] for phase shift keying (PSK)
+          and quadrature phase shift keying (QPSK) or ['da-rde', 'rde'] for the other formats,
+          mu = [1e-3, 3e-4]]. If `L` is not given, the last algorithm runs over 80% of the
+          symbols. If `domain` is not given, filters with up to 64 coefficients are applied in
+          the time domain, which is faster, with blocks of (Nfft - nTaps + 1)//SpS symbols. The
+          equalizer in the frequency domain uses the same blocks, so that the results are the
+          same, except for rounding errors.
         - param.CPR : frequency and phase recovery (:func:`optic.dsp.carrierRecovery.cpr`)
           [default: alg = 'bps', N = 75, B = 64].
 
-    The blocks EDC, EQ and CPR are bypassed with ``param.<block>.enable = False``.
+    The blocks of electronic chromatic dispersion compensation (EDC), adaptive equalization (EQ)
+    and carrier phase recovery (CPR) are bypassed with ``param.<block>.enable = False``.
 
     Examples
     --------
@@ -332,9 +338,9 @@ def coherentWDMRx(sigWDM, symbTx, param=None):
     2. Matched filter (``MF``), which also selects the channel, followed by the
        decimation to ``SpSdsp`` samples per symbol.
     3. Chromatic dispersion compensation (``EDC``).
-    4. Adaptive MIMO equalization (``EQ``), which separates the polarizations,
-       compensates the residual dispersion and decimates the signal to one sample per
-       symbol.
+    4. Adaptive multiple-input multiple-output (MIMO) equalization (``EQ``), which separates the
+       polarizations, compensates the residual dispersion and decimates the signal to one sample
+       per symbol.
     5. Frequency offset and carrier phase recovery (``CPR``).
     6. Removal of the ambiguities of polarization, delay and phase left by the blind
        algorithms (see :func:`optic.dsp.synchronization.syncDataSequences`), and calculation of

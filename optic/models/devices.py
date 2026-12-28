@@ -198,12 +198,11 @@ def iqm(Ei, u, param=None):
 
     Notes
     -----
-    An in-phase/quadrature modulator (IQM) is a nested structure with one MZM in each
-    of its two arms, and a phase modulator that introduces a :math:`\pi/2` phase
-    difference between them. The input field is split equally between the arms; the
-    in-phase (I) MZM is driven by :math:`u_I(t) = \mathrm{Re}\{u(t)\}` and the
-    quadrature (Q) MZM by :math:`u_Q(t) = \mathrm{Im}\{u(t)\}`, and the two fields are
-    then recombined,
+    An in-phase/quadrature modulator (IQM) is a nested structure with one Mach-Zehnder modulator
+    (MZM) in each of its two arms, and a phase modulator that introduces a :math:`\pi/2` phase
+    difference between them. The input field is split equally between the arms; the in-phase (I)
+    MZM is driven by :math:`u_I(t) = \mathrm{Re}\{u(t)\}` and the quadrature (Q) MZM by
+    :math:`u_Q(t) = \mathrm{Im}\{u(t)\}`, and the two fields are then recombined,
 
     .. math::
         E_{out}(t) = E_I(t) + E_Q(t)\,e^{j\pi V_\phi/V_\pi}, \tag{1}
@@ -220,8 +219,8 @@ def iqm(Ei, u, param=None):
         + j\sin\left[\frac{\pi}{2}\frac{u_Q(t)}{V_\pi}\right]\right\}, \tag{2}
 
     which, for small drive signals, is proportional to the complex baseband signal
-    :math:`u(t) = u_I(t) + ju_Q(t)`. This is how complex constellations such as QAM
-    are imprinted on the optical carrier.
+    :math:`u(t) = u_I(t) + ju_Q(t)`. This is how complex constellations such as quadrature
+    amplitude modulation (QAM) are imprinted on the optical carrier.
 
     References
     ----------
@@ -393,8 +392,9 @@ def photodiode(E, param=None):
 
     Notes
     -----
-    A PIN photodiode converts the incident optical power into an electric current.
-    For an ideal photodiode, the photocurrent is proportional to the optical power,
+    A positive-intrinsic-negative (PIN) photodiode converts the incident optical power into an
+    electric current. For an ideal photodiode, the photocurrent is proportional to the optical
+    power,
 
     .. math::
         i_{pd}(t) = R\,|E(t)|^2 = R\,P(t), \tag{1}
@@ -687,8 +687,8 @@ def coherentReceiver(Es, Elo, paramFE=None, paramPD=None):
     noise of the photodetectors. For an LO with constant amplitude and a frequency and
     phase aligned to those of the signal carrier, :math:`s(t)` is proportional to the
     complex envelope of the optical field, i.e., both its amplitude and its phase are
-    recovered. Imperfections of the front-end (IQ imbalance and skew) are finally
-    added to :math:`s(t)` (see :func:`optic.dsp.core.iqMixing`).
+    recovered. Imperfections of the front-end (in-phase/quadrature (IQ) imbalance and skew) are
+    finally added to :math:`s(t)` (see :func:`optic.dsp.core.iqMixing`).
 
     With ideal photodiodes (``paramPD.ideal = True``), the terms :math:`|E_s|^2` and
     :math:`|E_{LO}|^2` are exactly canceled by the balanced detection. In this case,
@@ -786,8 +786,8 @@ def pdmCoherentReceiver(Es, Elo, paramFE, paramPD=None):
     A polarization-diversity coherent receiver detects the two orthogonal
     polarizations of the received field. The signal is split by a polarization beam
     splitter (PBS) into its components :math:`E_{s,x}` and :math:`E_{s,y}`, after a
-    rotation of its state of polarization by the angle ``polRotation``, while the LO,
-    launched at 45°, is split equally between the two polarizations (see
+    rotation of its state of polarization by the angle ``polRotation``, while the local
+    oscillator (LO), launched at 45°, is split equally between the two polarizations (see
     :func:`pbs`). Each pair of signal and LO components is then detected by a
     single-polarization coherent receiver (see :func:`coherentReceiver`),
 
@@ -1185,8 +1185,14 @@ def adc(sigIn, param):
     Notes
     -----
     - The input signal will be clipped to the range [Vmin, Vmax] before quantization.
-    - If the effective number of bits (ENOB) is less than nBits, additional noise will be added to the output signal to model the reduced resolution of the ADC. The noise power is calculated based on the difference between the ideal quantization noise power (corresponding to nBits) and the actual quantization noise power (corresponding to ENOB).
-    - If AAF is enabled, anti-aliasing filters will be applied to the input signal before resampling and to the output signal after quantization to mitigate aliasing effects.
+    - If the effective number of bits (ENOB) is less than nBits, additional noise will be added
+      to the output signal to model the reduced resolution of the analog-to-digital converter
+      (ADC). The noise power is calculated based on the difference between the ideal
+      quantization noise power (corresponding to nBits) and the actual quantization noise power
+      (corresponding to ENOB).
+    - If `AAF` is enabled, anti-aliasing filters (AAF) will be applied to the input signal
+      before resampling and to the output signal after quantization to mitigate aliasing
+      effects.
 
     The analog-to-digital conversion is modeled by the following sequence of
     operations:
@@ -1205,13 +1211,12 @@ def adc(sigIn, param):
 
     Steps 1 and 4 are skipped if the anti-aliasing filters are disabled (``AAF``).
     Real converters perform worse than an ideal quantizer with the same number of
-    bits. This is described by the effective number of bits (ENOB), i.e., the
-    resolution of an ideal quantizer with the same signal-to-noise-and-distortion
-    ratio, :math:`\mathrm{SINAD} = 6.02\,\mathrm{ENOB} + 1.76` dB for a full-scale
-    sinusoid. With the full-scale range :math:`V_{FS} = V_{max} - V_{min}`, the
-    quantization noise power of a :math:`b`-bit quantizer is approximately
-    :math:`V_{FS}^2 / (12 \cdot 2^{2b})`, and the degradation is modeled by adding a
-    Gaussian noise with power
+    bits. This is described by the ENOB, i.e., the resolution of an ideal quantizer with the
+    same signal-to-noise-and-distortion ratio,
+    :math:`\mathrm{SINAD} = 6.02\,\mathrm{ENOB} + 1.76` dB for a full-scale sinusoid. With the
+    full-scale range :math:`V_{FS} = V_{max} - V_{min}`, the quantization noise power of a
+    :math:`b`-bit quantizer is approximately :math:`V_{FS}^2 / (12 \cdot 2^{2b})`, and the
+    degradation is modeled by adding a Gaussian noise with power
 
     .. math::
         P_{extra} = \frac{V_{FS}^2}{12}\left(2^{-2\,\mathrm{ENOB}} - 2^{-2b}\right), \tag{1}
@@ -1334,7 +1339,8 @@ def dac(sigIn, param):
     Notes
     -----
     - The input signal will be clipped to the range [Vmin, Vmax] before quantization.
-    - If AIF is enabled, anti-imaging filters will be applied to the output signal after quantization to mitigate imaging effects.
+    - If `AIF` is enabled, anti-imaging filters (AIF) will be applied to the output signal after
+      quantization to mitigate imaging effects.
 
     The digital-to-analog conversion is modeled by the following sequence of
     operations:
@@ -1357,7 +1363,7 @@ def dac(sigIn, param):
 
     per real dimension of the signal (see :func:`adc`). Finally, the output is scaled
     so that the full-scale range corresponds to the peak-to-peak voltage
-    :math:`V_{pp}` of the DAC,
+    :math:`V_{pp}` of the digital-to-analog converter (DAC),
 
     .. math::
         y(t) \leftarrow \frac{V_{pp}}{V_{max} - V_{min}}\,y(t). \tag{2}

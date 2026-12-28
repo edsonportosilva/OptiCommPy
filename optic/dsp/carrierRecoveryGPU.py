@@ -177,11 +177,11 @@ def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
 
     Notes
     -----
-    This is the GPU (CuPy) implementation of the blind phase search algorithm (see
-    :func:`optic.dsp.carrierRecovery.bps`). The received symbols :math:`y` are rotated by
-    :math:`B` test phases, the squared distances to the closest constellation points are
-    summed over a window of :math:`2N+1` symbols, and the test phase with the smallest sum is
-    selected,
+    This is the graphics processing unit (GPU) implementation, with CuPy, of the blind phase
+    search algorithm (see :func:`optic.dsp.carrierRecovery.bps`). The received symbols :math:`y`
+    are rotated by :math:`B` test phases, the squared distances to the closest constellation
+    points are summed over a window of :math:`2N+1` symbols, and the test phase with the
+    smallest sum is selected,
 
     .. math::
         \theta[n] = \arg\min_{\varphi_b}\sum_{l=-N}^{N}\min_{x \in \mathcal{X}}
@@ -189,13 +189,15 @@ def bpsGPU(sigIn, N, constSymb, B, symmetry=4):
         \varphi_b = \frac{b}{B}\frac{2\pi}{K}, \quad b = 0, \ldots, B-1, \tag{1}
 
     where :math:`\mathcal{X}` is the constellation and :math:`K` is the order of its rotational
-    symmetry. If :math:`\mathcal{X}` is a rectangular grid, such as square QAM, the distances
-    are calculated independently for the real and imaginary parts.
+    symmetry. If :math:`\mathcal{X}` is a rectangular grid, such as square quadrature amplitude
+    modulation (QAM), the distances are calculated independently for the real and imaginary
+    parts.
 
     The signal is processed in blocks of fixed size, so that the memory used in the
     GPU for the distances does not depend on the length of the signal. The distances
     are calculated in single precision, hence the selected test phase may differ from
-    that of the CPU version if the sums of two test phases are almost equal.
+    that of the central processing unit (CPU) version if the sums of two test phases are almost
+    equal.
 
     References
     ----------

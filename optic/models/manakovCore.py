@@ -167,8 +167,8 @@ def lumpedAmplification(Ex, Ey, param, amplifier):
         E_{out} = \sqrt{l}\left(\sqrt{G}\sqrt{l}\,E_{in} + n\right), \qquad
         l = 10^{-A_{extra}/20}, \tag{1}
 
-    where :math:`G` is the power gain and :math:`n` is the ASE noise. According to
-    ``param.amp``:
+    where :math:`G` is the power gain and :math:`n` is the amplified spontaneous emission (ASE)
+    noise. According to ``param.amp``:
 
     - 'edfa' : the gain and the noise are given by the function `amplifier`.
     - 'ideal' : the gain compensates the fiber and the extra losses, and :math:`n = 0`.

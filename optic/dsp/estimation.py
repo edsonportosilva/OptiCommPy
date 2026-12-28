@@ -198,9 +198,9 @@ def estimateIQImbalanceWL(H, H_, param=None):
     :func:`optic.dsp.core.iqMixing`, so that ``iqMixing`` with ``ampImb[n]``,
     ``phaseImb[n]`` and ``timeSkew[n]`` reproduces the estimated front-end of mode `n`.
 
-    In the frequency domain, the IQ imbalance and skew of the receiver front-end of
-    mode :math:`n` (Eq. (2) of :func:`optic.dsp.core.iqMixing`, followed by the skew)
-    map the ideal received field :math:`r_n` to
+    In the frequency domain, the in-phase/quadrature (IQ) imbalance and skew of the receiver
+    front-end of mode :math:`n` (Eq. (2) of :func:`optic.dsp.core.iqMixing`, followed by the
+    skew) map the ideal received field :math:`r_n` to
 
     .. math::
         X_n(f) = K_{1,n}(f) R_n(f) + K_{2,n}(f) R_n^*(-f), \tag{1}
@@ -210,7 +210,8 @@ def estimateIQImbalanceWL(H, H_, param=None):
     :math:`\beta = (1+\epsilon)e^{-j\phi/2}`, :math:`D_I(f) = e^{j\pi f\tau}` and
     :math:`D_Q(f) = e^{-j\pi f\tau}`. Since this distortion acts separately on each
     received mode, the widely-linear equalizer that undoes it together with the linear
-    channel :math:`\mathbf{A}(f)` (polarization rotation, PMD, residual CD, ...) is
+    channel :math:`\mathbf{A}(f)` (polarization rotation, polarization mode dispersion (PMD),
+    residual chromatic dispersion (CD), ...) is
 
     .. math::
         \mathbf{W}_1(f) = \mathbf{A}(f)\,\mathrm{diag}\left(\frac{\tilde{K}_{1,n}(f)}{\Delta_n(f)}\right), \quad
@@ -232,10 +233,10 @@ def estimateIQImbalanceWL(H, H_, param=None):
     imbalance) and a straight line to its unwrapped phase (intercept: phase imbalance;
     slope: :math:`-2\pi\tau_n`).
 
-    If a static filter :math:`H_{pre}(f)` (e.g. EDC) is applied between the front-end
-    and the equalizer, the measured ratio becomes :math:`\rho_n(f)H_{pre}(f)/\tilde{H}_{pre}(f)`.
-    For EDC, :math:`\tilde{H}_{EDC} = 1/H_{EDC}` and the function removes the factor
-    :math:`H_{EDC}^2(f)` when ``param.L > 0``.
+    If a static filter :math:`H_{pre}(f)` (e.g. electronic chromatic dispersion compensation
+    (EDC)) is applied between the front-end and the equalizer, the measured ratio becomes
+    :math:`\rho_n(f)H_{pre}(f)/\tilde{H}_{pre}(f)`. For EDC, :math:`\tilde{H}_{EDC} = 1/H_{EDC}`
+    and the function removes the factor :math:`H_{EDC}^2(f)` when ``param.L > 0``.
 
     The estimate assumes that the transmitter IQ imbalance is negligible: transmitter
     IQ impairments act before the polarization mixing and break the per-column
@@ -386,8 +387,8 @@ def estimateIQImbalanceBlind(sigIn, param=None):
     :math:`C(f) = X(f) + \rho(f)X^*(-f)` (up to a linear filter), with
     :math:`\rho = (z-1)/(z+1)` and :math:`z(f) = \frac{1+\epsilon}{1-\epsilon}e^{j\phi}e^{-j2\pi f\tau}`.
     From the power spectrum :math:`S(f) = \mathbb{E}|X(f)|^2` and the pseudo-spectrum
-    :math:`P(f) = \mathbb{E}[X(f)X(-f)]` of the received signal (averaged over FFT
-    blocks of the whole record), the pseudo-spectrum of :math:`C` is
+    :math:`P(f) = \mathbb{E}[X(f)X(-f)]` of the received signal (averaged over fast Fourier
+    transform (FFT) blocks of the whole record), the pseudo-spectrum of :math:`C` is
 
     .. math::
         P_C(f) = P(f) + \rho(-f)S(f) + \rho(f)S(-f) + \rho(f)\rho(-f)P^*(f), \tag{1}
@@ -397,13 +398,13 @@ def estimateIQImbalanceBlind(sigIn, param=None):
     by :math:`\sqrt{S(f)S(-f)}` within :math:`|f| \leq` ``fitBand`` :math:`\times R_s`.
 
     The assumption holds when the transmitted polarizations are independent proper
-    signals (e.g. QAM), or when the phase between transmitter laser and local
-    oscillator varies along the record (frequency offset and/or phase noise). The
-    latter also averages out the impropriety created at the transmitter, so that, with
-    enough phase rotation, the estimates are insensitive both to transmitter IQ
-    imbalance and to polarizations that carry conjugate copies of the same symbols.
-    With conjugate polarizations and no phase rotation, the receiver impairments are
-    not identifiable by any method (see :func:`wlIdentifiabilityIndex`).
+    signals (e.g. quadrature amplitude modulation (QAM)), or when the phase between transmitter
+    laser and local oscillator varies along the record (frequency offset and/or phase noise).
+    The latter also averages out the impropriety created at the transmitter, so that, with
+    enough phase rotation, the estimates are insensitive both to transmitter in-phase/quadrature
+    (IQ) imbalance and to polarizations that carry conjugate copies of the same symbols. With
+    conjugate polarizations and no phase rotation, the receiver impairments are not identifiable
+    by any method (see :func:`wlIdentifiabilityIndex`).
 
     The IQ skew is only weakly observable from second-order statistics: if the
     spectrum of :math:`r` is symmetric, its I and Q components are uncorrelated at
@@ -568,8 +569,8 @@ def wlIdentifiabilityIndex(sigIn, param=None):
     transmitted modes are copies of each other up to complex conjugation (e.g.
     :math:`s_y = s_x^*`) and the phase does not rotate, :math:`\mathbf{v}` lives in an
     :math:`N`-dimensional subspace: the widely-linear equalizer is not unique and the
-    receiver IQ impairments cannot be told apart from the transmitted signal. The index is the ratio
-    between the extreme eigenvalues of this matrix,
+    receiver in-phase/quadrature (IQ) impairments cannot be told apart from the transmitted
+    signal. The index is the ratio between the extreme eigenvalues of this matrix,
 
     .. math::
         \rho = \frac{\lambda_{min}\left(\mathbb{E}[\mathbf{v}\mathbf{v}^H]\right)}
@@ -741,16 +742,16 @@ def estimateIQSkewRef(rx, tx, param=None):
 
     The terms :math:`|r|^2` do not depend on the carrier phase, and are correlated
     with the instantaneous power :math:`e_m(t) = |s_m(t)|^2` of the transmitted mode
-    that dominates :math:`r`. For QAM constellations, :math:`\mathbb{E}[s^2|s|^2] = 0`,
-    so the terms :math:`\mathrm{Re}\{r^2\}` are uncorrelated with :math:`e_m`. Hence,
-    the cross-correlations of :math:`r_I^2` and :math:`r_Q^2` with :math:`e_m` peak at
-    lags that differ exactly by the IQ skew :math:`\tau`, regardless of frequency
-    offset, phase noise and polarization rotation. Since :math:`r_I^2` and :math:`r_Q^2`
-    do not change when :math:`r` is conjugated, the estimate is also valid when the
-    received modes (or some of them) are conjugated versions of the transmitted
-    ones, e.g. due to swapped I/Q channels or spectral inversion. Note that the I and Q components
-    of the received signal alone do not carry this information, since the I and Q
-    components of square QAM symbols are independent.
+    that dominates :math:`r`. For quadrature amplitude modulation (QAM) constellations,
+    :math:`\mathbb{E}[s^2|s|^2] = 0`, so the terms :math:`\mathrm{Re}\{r^2\}` are uncorrelated
+    with :math:`e_m`. Hence, the cross-correlations of :math:`r_I^2` and :math:`r_Q^2` with
+    :math:`e_m` peak at lags that differ exactly by the in-phase/quadrature (IQ) skew
+    :math:`\tau`, regardless of frequency offset, phase noise and polarization rotation. Since
+    :math:`r_I^2` and :math:`r_Q^2` do not change when :math:`r` is conjugated, the estimate is
+    also valid when the received modes (or some of them) are conjugated versions of the
+    transmitted ones, e.g. due to swapped I/Q channels or spectral inversion. Note that the I
+    and Q components of the received signal alone do not carry this information, since the I and
+    Q components of square QAM symbols are independent.
 
     The skew is estimated in two steps:
 
@@ -765,12 +766,13 @@ def estimateIQSkewRef(rx, tx, param=None):
        :math:`-2\pi f\tau`, and :math:`\tau` is obtained from a weighted least-squares
        fit of its slope. Since squaring doubles the bandwidth, only frequencies free
        of aliasing, :math:`|f| < (SpS - 1 - \alpha)R_s`, are used: the fractional
-       estimate requires SpS ≥ 2 (with SpS = 1, only the integer part is estimated).
-       The estimate is refined iteratively.
+       estimate requires at least 2 samples per symbol (SpS) (with SpS = 1, only the integer
+       part is estimated). The estimate is refined iteratively.
 
     The method requires a reference with non-constant instantaneous power: QAM
     symbols, or the pulse-shaped waveform of any format. For constant-modulus symbol
-    references (e.g. QPSK), use the transmitted waveform as reference.
+    references (e.g. quadrature phase shift keying (QPSK)), use the transmitted waveform as
+    reference.
     """
     if param is None:
         param = []
@@ -877,9 +879,10 @@ def estimateNoiseVar(sigIn, constSymb, px, SNR=None):
 
     Notes
     -----
-    The SNR is estimated with the second- and fourth-order moments of the received symbols,
-    which do not depend on the phase noise. For a signal with power :math:`S` and kurtosis
-    :math:`\kappa = E[|x|^4]/E[|x|^2]^2`, and a Gaussian noise with power :math:`1 - S`,
+    The signal-to-noise ratio (SNR) is estimated with the second- and fourth-order moments of
+    the received symbols, which do not depend on the phase noise. For a signal with power
+    :math:`S` and kurtosis :math:`\kappa = E[|x|^4]/E[|x|^2]^2`, and a Gaussian noise with power
+    :math:`1 - S`,
 
     .. math::
         E[|y|^2] = 1, \qquad E[|y|^4] = \kappa S^2 + 4S(1-S) + 2(1-S)^2, \tag{1}
@@ -1196,8 +1199,8 @@ def carrierPeriodograms(sigIn, symbTx, Ts, fMin=2e6, nAvg=9, resolution=0.004):
 
     where :math:`g` normalizes the average amplitude. The phase is not stationary, but its
     increments are. The average increment, due to the frequency offset, is removed. From the
-    DFTs :math:`X_\phi` and :math:`X_\rho` of the increments and of :math:`\rho_n`, with a Hann
-    window,
+    discrete Fourier transforms (DFTs) :math:`X_\phi` and :math:`X_\rho` of the increments and
+    of :math:`\rho_n`, with a Hann window,
 
     .. math::
         I_\phi = |X_\phi|^2, \qquad I_\rho = |X_\rho|^2, \qquad I_{\phi\rho} = X_\phi X_\rho^*.
@@ -1264,9 +1267,9 @@ def whittleCost(theta, f, count, Iphi, Irho, Icross, Ts):
 
     Notes
     -----
-    For a long sequence, the DFTs of the increments of the phase and of the amplitude at each
-    frequency are approximately Gaussian and independent of the ones at the other frequencies,
-    with covariance
+    For a long sequence, the discrete Fourier transforms (DFTs) of the increments of the phase
+    and of the amplitude at each frequency are approximately Gaussian and independent of the
+    ones at the other frequencies, with covariance
 
     .. math::
         :nowrap:

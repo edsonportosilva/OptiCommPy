@@ -14,7 +14,7 @@ First steps
 IM-DD systems
 -------------
 
-Intensity modulation with direct detection.
+Intensity modulation with direct detection (IM-DD).
 
 .. nbgallery::
 
@@ -26,7 +26,7 @@ Intensity modulation with direct detection.
 Coherent WDM systems
 --------------------
 
-Fiber propagation, amplification and nonlinearity.
+Fiber propagation, amplification and nonlinearity in wavelength division multiplexing (WDM) systems.
 
 .. nbgallery::
 

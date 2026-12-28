@@ -68,16 +68,17 @@ def par2gen(H):
     portion can be isolated on the right via column permutations.
 
     **Theory.** A linear block code :math:`\mathcal{C}` with parameters :math:`(n, k)` is the
-    null space of its parity-check matrix :math:`H` (:math:`m = n-k` rows) over GF(2):
+    null space of its parity-check matrix :math:`H` (:math:`m = n-k` rows) over the Galois field
+    GF(2):
 
     .. math::
         \mathcal{C} = \{\mathbf{c} \in \mathrm{GF}(2)^n : H\mathbf{c}^T = \mathbf{0}\}.
 
     The same code is the row space of a generator matrix :math:`G` (:math:`k \times n`),
     i.e., :math:`\mathbf{c} = \mathbf{u}G` for every message :math:`\mathbf{u}`, so that
-    :math:`HG^T = 0`. Gaussian elimination over GF(2) (row additions are XORs) does not change
-    the null space of :math:`H`, and brings it to the form (after a column permutation
-    :math:`\Pi`)
+    :math:`HG^T = 0`. Gaussian elimination over GF(2) (row additions are exclusive OR (XOR)
+    operations) does not change the null space of :math:`H`, and brings it to the form (after a
+    column permutation :math:`\Pi`)
 
     .. math::
         H\Pi = [P^T \,|\, I_{n-k}].
@@ -144,15 +145,14 @@ def gaussElim(M):
 
     Notes
     -----
-    Over GF(2), addition is the XOR operation and multiplication is the AND operation, so
-    the only nonzero scalar is 1 and no division is needed. For each pivot column the
-    routine (i) finds a row with a 1 in that column, (ii) swaps it to the pivot row and
-    (iii) XORs the pivot row into every other row having a 1 in that column. The result is
-    the reduced row echelon form, with each pivot column containing a single 1. These
-    elementary row operations are invertible and therefore preserve the row space (and the
-    null space) of :math:`M`; in particular, the code defined by a parity-check matrix
-    :math:`H` is unchanged. The cost is :math:`O(m^2 n)` bit operations for an
-    :math:`m \times n` matrix.
+    Over the Galois field GF(2), addition is the exclusive OR (XOR) operation and multiplication
+    is the AND operation, so the only nonzero scalar is 1 and no division is needed. For each
+    pivot column the routine (i) finds a row with a 1 in that column, (ii) swaps it to the pivot
+    row and (iii) XORs the pivot row into every other row having a 1 in that column. The result
+    is the reduced row echelon form, with each pivot column containing a single 1. These
+    elementary row operations are invertible and therefore preserve the row space (and the null
+    space) of :math:`M`; in particular, the code defined by a parity-check matrix :math:`H` is
+    unchanged. The cost is :math:`O(m^2 n)` bit operations for an :math:`m \times n` matrix.
     """
     rowCount, columnCount = M.shape
     lead = 0
@@ -218,19 +218,19 @@ def encodeLDPC(bits, param):
 
     Notes
     -----
-    **LDPC codes.** A low-density parity-check (LDPC) code is a linear block code defined by a
+    **Low-density parity-check (LDPC) codes.** An LDPC code is a linear block code defined by a
     *sparse* parity-check matrix :math:`H` of size :math:`m \times n`, where :math:`m = n-k`
     (for a full-rank :math:`H`). A word :math:`\mathbf{c}` is a codeword if and only if
 
     .. math::
         H\mathbf{c}^T = \mathbf{0} \pmod 2,
 
-    i.e., each row of :math:`H` is a *parity-check equation* (the XOR of the bits it selects
-    must be zero). The code rate is :math:`R = k/n = 1 - m/n`. :math:`H` is represented by a
-    Tanner graph, a bipartite graph with :math:`n` variable nodes (code bits), :math:`m` check
-    nodes (parity equations) and an edge between variable node :math:`j` and check node
-    :math:`i` whenever :math:`H_{ij}=1`. Sparsity (few edges per node) is what makes the
-    iterative decoding in :func:`decodeLDPC` low-complexity.
+    i.e., each row of :math:`H` is a *parity-check equation* (the exclusive OR (XOR) of the bits
+    it selects must be zero). The code rate is :math:`R = k/n = 1 - m/n`. :math:`H` is
+    represented by a Tanner graph, a bipartite graph with :math:`n` variable nodes (code bits),
+    :math:`m` check nodes (parity equations) and an edge between variable node :math:`j` and
+    check node :math:`i` whenever :math:`H_{ij}=1`. Sparsity (few edges per node) is what makes
+    the iterative decoding in :func:`decodeLDPC` low-complexity.
 
     **Encoding.** Encoding means finding :math:`\mathbf{c}` such that :math:`H\mathbf{c}^T=0`
     and :math:`\mathbf{c}` contains the :math:`k` message bits :math:`\mathbf{u}`. Writing a
@@ -352,9 +352,10 @@ def encodeDVBS2(bits, A):
 
     Notes
     -----
-    DVB-S2 LDPC codes are irregular repeat-accumulate (IRA) codes. Their parity-check matrix
-    has the form :math:`H = [A \,|\, B]`, where :math:`A` is sparse (:math:`m \times k`) and
-    :math:`B` is the :math:`m \times m` dual-diagonal matrix
+    Second-generation digital video broadcasting by satellite (DVB-S2) low-density parity-check
+    (LDPC) codes are irregular repeat-accumulate (IRA) codes. Their parity-check matrix has the
+    form :math:`H = [A \,|\, B]`, where :math:`A` is sparse (:math:`m \times k`) and :math:`B`
+    is the :math:`m \times m` dual-diagonal matrix
 
     .. math::
         B = \begin{bmatrix}
@@ -373,9 +374,9 @@ def encodeDVBS2(bits, A):
         p_0 = (A\mathbf{u}^T)_0, \qquad
         p_i = p_{i-1} \oplus (A\mathbf{u}^T)_i, \quad i = 1, \dots, m-1,
 
-    where :math:`\oplus` is the XOR operation. Thus, the parity bits are the running XOR
-    (prefix sum mod 2) of the "intermediate parities" :math:`A\mathbf{u}^T`. No matrix
-    inversion is required and the cost is dominated by the sparse product
+    where :math:`\oplus` is the exclusive OR (XOR) operation. Thus, the parity bits are the
+    running XOR (prefix sum mod 2) of the "intermediate parities" :math:`A\mathbf{u}^T`. No
+    matrix inversion is required and the cost is dominated by the sparse product
     :math:`A\mathbf{u}^T`. Codewords are processed in parallel.
     """
     A = A.astype(np.uint8)
@@ -432,7 +433,7 @@ def encoder(G, bits, systematic=True):
     Notes
     -----
     A linear block code with :math:`k` information bits and block length :math:`n` is the
-    set of all GF(2) linear combinations of the :math:`k` rows of :math:`G`:
+    set of all linear combinations over the Galois field GF(2) of the :math:`k` rows of :math:`G`:
 
     .. math::
         \mathbf{c} = \mathbf{u}G \pmod 2, \qquad c_j = \bigoplus_{i=1}^{k} u_i G_{ij}.
@@ -440,8 +441,8 @@ def encoder(G, bits, systematic=True):
     In the systematic case, :math:`G = [I_k \,|\, P]`, so the first :math:`k` bits of the
     codeword are the message itself, :math:`\mathbf{c} = [\mathbf{u} \,|\, \mathbf{u}P]`,
     and only the :math:`n-k` parity bits need to be computed. Products and sums are
-    replaced by AND and XOR, respectively, as they are over GF(2). The generator matrix
-    is consistent with the parity-check matrix, :math:`HG^T = 0`.
+    replaced by AND and exclusive OR (XOR), respectively, as they are over GF(2). The generator
+    matrix is consistent with the parity-check matrix, :math:`HG^T = 0`.
     """
     G = G.T
     n, k = G.shape
@@ -506,18 +507,20 @@ def sumProductAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
         L_v = \ln\frac{P(c_v=0 \mid y_v)}{P(c_v=1 \mid y_v)},
 
     so that :math:`\mathrm{sign}(L_v)` is the hard decision (:math:`L_v<0 \Rightarrow c_v=1`)
-    and :math:`|L_v|` is its reliability. For BPSK over an AWGN channel with noise variance
-    :math:`\sigma^2`, :math:`L_v = 2y_v/\sigma^2`.
+    and :math:`|L_v|` is its reliability. For binary phase shift keying (BPSK) over an additive
+    white Gaussian noise (AWGN) channel with noise variance :math:`\sigma^2`,
+    :math:`L_v = 2y_v/\sigma^2`.
 
     **Message passing on the Tanner graph.** Let :math:`\mathcal{N}(c)` be the variable nodes
     connected to check node :math:`c` and :math:`\mathcal{N}(v)` the check nodes connected to
-    variable node :math:`v`. Belief propagation (BP) approximates the bitwise MAP decision by
-    exchanging *extrinsic* messages along the edges, which is exact if the graph has no
-    cycles and a very good approximation for long sparse codes. Each iteration performs:
+    variable node :math:`v`. Belief propagation (BP) approximates the bitwise maximum a
+    posteriori (MAP) decision by exchanging *extrinsic* messages along the edges, which is exact
+    if the graph has no cycles and a very good approximation for long sparse codes. Each
+    iteration performs:
 
     1. *Check-to-variable update.* The message from check :math:`c` to variable :math:`v` is
        the LLR of the event "the parity of the other bits in :math:`c` is consistent with
-       :math:`c_v`". Since the XOR of independent bits has
+       :math:`c_v`". Since the exclusive OR (XOR) of independent bits has
        :math:`\tanh(L/2) = \prod \tanh(L_i/2)`, we have
 
        .. math::
@@ -546,10 +549,11 @@ def sumProductAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
        continue until ``maxIter`` is reached, and the frame is flagged as failed.
 
     The variable-to-check messages are initialized with the channel LLRs
-    (:math:`m_{v\to c}=L_v`). Messages are stored per edge in flat arrays (CSR-like offsets),
-    and the complexity per iteration is :math:`O(E\,d_c)` with :math:`E` the number of edges
-    and :math:`d_c` the check-node degree. This is the optimal BP check update, at the cost
-    of transcendental functions; see :func:`minSumAlgorithm` for a cheaper approximation.
+    (:math:`m_{v\to c}=L_v`). Messages are stored per edge in flat arrays with offsets as in the
+    compressed sparse row (CSR) format, and the complexity per iteration is :math:`O(E\,d_c)`
+    with :math:`E` the number of edges and :math:`d_c` the check-node degree. This is the
+    optimal BP check update, at the cost of transcendental functions; see
+    :func:`minSumAlgorithm` for a cheaper approximation.
 
     References
     ----------
@@ -712,13 +716,13 @@ def minSumAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
     Notes
     -----
     The min-sum algorithm follows the same message-passing schedule as
-    :func:`sumProductAlgorithm` (see its notes for the LLR definition, the variable-node
-    update, the a posteriori LLR and the syndrome-based stopping criterion), but replaces
-    the costly check-node update by an approximation. Writing
-    :math:`m_{v'\to c} = \mathrm{sign}(m_{v'\to c})\,|m_{v'\to c}|`, the sum-product rule
-    is dominated by the least reliable input, because
-    :math:`2\,\mathrm{atanh}\left(\prod_i \tanh(x_i/2)\right) \approx
-    \prod_i \mathrm{sign}(x_i)\,\min_i |x_i|`. The check update becomes
+    :func:`sumProductAlgorithm` (see its notes for the log-likelihood ratio (LLR) definition,
+    the variable-node update, the a posteriori LLR and the syndrome-based stopping criterion),
+    but replaces the costly check-node update by an approximation. Writing
+    :math:`m_{v'\to c} = \mathrm{sign}(m_{v'\to c})\,|m_{v'\to c}|`, the sum-product rule is
+    dominated by the least reliable input, because
+    :math:`2\,\mathrm{atanh}\left(\prod_i \tanh(x_i/2)\right) \approx \prod_i \mathrm{sign}(x_i)\,\min_i |x_i|`.
+    The check update becomes
 
     .. math::
         m_{c\to v} = \left(\prod_{v'\in\mathcal{N}(c)\setminus v}
@@ -918,13 +922,13 @@ def decodeLDPC(llrs, param):
 
     Notes
     -----
-    **Decoding problem.** Given the channel LLRs :math:`L_v = \ln\frac{P(c_v=0|y_v)}{P(c_v=1|y_v)}`,
-    the optimal bitwise (MAP) decoder computes, for each bit,
-    :math:`P(c_v \mid \mathbf{y})` marginalized over all codewords satisfying
-    :math:`H\mathbf{c}^T=0`. This is intractable for long codes. LDPC decoding instead uses
-    belief propagation (BP) on the Tanner graph of :math:`H`: variable nodes (bits) and check
-    nodes (parity equations) iteratively exchange extrinsic LLR messages. The probability
-    factorizes as
+    **Decoding problem.** Given the channel log-likelihood ratios (LLRs)
+    :math:`L_v = \ln\frac{P(c_v=0|y_v)}{P(c_v=1|y_v)}`, the optimal bitwise maximum a posteriori
+    (MAP) decoder computes, for each bit, :math:`P(c_v \mid \mathbf{y})` marginalized over all
+    codewords satisfying :math:`H\mathbf{c}^T=0`. This is intractable for long codes.
+    Low-density parity-check (LDPC) decoding instead uses belief propagation (BP) on the Tanner
+    graph of :math:`H`: variable nodes (bits) and check nodes (parity equations) iteratively
+    exchange extrinsic LLR messages. The probability factorizes as
 
     .. math::
         P(\mathbf{c}\mid\mathbf{y}) \propto \prod_{v=1}^{n} P(y_v\mid c_v)
@@ -1109,8 +1113,9 @@ def inverseMatrixGF2(A):
 
     Notes
     -----
-    The matrix is augmented with the identity, and elementary row operations over GF(2) (row
-    swaps and XORs) are applied to both until the first block is reduced to the identity,
+    The matrix is augmented with the identity, and elementary row operations over the Galois
+    field GF(2) (row swaps and exclusive OR (XOR) operations) are applied to both until the
+    first block is reduced to the identity,
 
     .. math::
         \left[A \,|\, I\right] \rightarrow \left[I \,|\, A^{-1}\right], \qquad
@@ -1177,9 +1182,9 @@ def triangularize(H):
     -----
     For each :math:`i = 1, \ldots, m`, a nonzero element among the remaining rows and columns is
     moved to the position :math:`(i, i)` by swapping rows and columns, and the row :math:`i` is
-    added (XOR) to the rows below it that have a 1 in the column :math:`i`. As a result, the
-    first :math:`m` columns form an upper-triangular matrix, i.e. :math:`H'_{ri} = 0` for
-    :math:`r > i`.
+    added, with the exclusive OR (XOR) operation, to the rows below it that have a 1 in the
+    column :math:`i`. As a result, the first :math:`m` columns form an upper-triangular matrix,
+    i.e. :math:`H'_{ri} = 0` for :math:`r > i`.
 
     The row operations do not change the code defined by :math:`H`, while the permutation of the
     columns, given by `colPerm`, reorders the bits of the codewords.
@@ -1269,7 +1274,7 @@ def triangP1P2(H):
 
     Solving the first for :math:`\mathbf{p}_2^T = T^{-1}(A\mathbf{u}^T + B\mathbf{p}_1^T)` and
     substituting into the second (multiplying the first equation by :math:`ET^{-1}` and
-    adding, as all arithmetic is over GF(2)):
+    adding, as all arithmetic is over the Galois field GF(2)):
 
     .. math::
         \underbrace{(ET^{-1}B + D)}_{\tilde{D}}\,\mathbf{p}_1^T =
@@ -1361,9 +1366,9 @@ def encodeTriang(bits, P1, P2):
         \mathbf{p}_1^T = P_1\mathbf{u}^T, \quad \mathbf{p}_2^T = P_2\mathbf{u}^T
         \pmod 2,
 
-    which satisfies :math:`H\mathbf{c}^T=0`. Matrix-vector products over GF(2) use AND for
-    multiplication and XOR for accumulation. The codeword is returned in the column order
-    of the triangularized :math:`H` produced by :func:`triangP1P2`.
+    which satisfies :math:`H\mathbf{c}^T=0`. Matrix-vector products over the Galois field GF(2)
+    use AND for multiplication and exclusive OR (XOR) for accumulation. The codeword is returned
+    in the column order of the triangularized :math:`H` produced by :func:`triangP1P2`.
 
     References
     ----------

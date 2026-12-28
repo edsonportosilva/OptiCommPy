@@ -58,13 +58,12 @@ def GNmodelNyquistWDM(Ptx, param):
     Notes
     -----
     The number of spans is :math:`N_s = \lfloor L_{total}/L_s\rfloor`. If ``param.Ltotal`` is an array, the
-    NLI is calculated for each length of the link.
+    nonlinear interference (NLI) is calculated for each length of the link.
 
-    In uncompensated links, the nonlinear interference (NLI) behaves approximately as additive
-    Gaussian noise. For :math:`N_{ch}` channels with rectangular spectra of bandwidth
-    :math:`B_{ch}`, launch power :math:`P` and spacing :math:`\Delta f`, the power of the NLI
-    generated in one span, in the center channel and in the bandwidth :math:`B_{ref}`, is
-    ([1], Eqs. (26) and (39))
+    In uncompensated links, the NLI behaves approximately as additive Gaussian noise. For
+    :math:`N_{ch}` channels with rectangular spectra of bandwidth :math:`B_{ch}`, launch power
+    :math:`P` and spacing :math:`\Delta f`, the power of the NLI generated in one span, in the
+    center channel and in the bandwidth :math:`B_{ref}`, is ([1], Eqs. (26) and (39))
 
     .. math::
         P_{NLI}^{(1)} = \frac{8}{27}\gamma^2L_{eff}^2\left(\frac{P}{B_{ch}}\right)^3
@@ -90,14 +89,15 @@ def GNmodelNyquistWDM(Ptx, param):
     where the exponent :math:`\epsilon` takes into account the partially coherent accumulation of
     the NLI generated in the different spans.
 
-    These closed-form expressions approximate the integral of the GN model for identical spans,
-    whose loss is exactly compensated by EDFAs, and channels with :math:`B_{ch}` above 25 GHz.
-    The loss of the spans should be greater than about 10 dB and the dispersion should not be
-    very low. The NLI is evaluated at the center of the channel and assumed to be white within
-    it. Compared with the numerical integration of [1], Eq. (2), the error is below 0.4 dB for
-    spans of 80 and 100 km, and the NLI is underestimated by about 0.6 dB for spans of 50 km
-    with 0.2 dB/km. The model assumes signals with Gaussian statistics, and overestimates the
-    NLI of the QAM formats, mainly in the first spans. The EGN model
+    These closed-form expressions approximate the integral of the Gaussian noise (GN) model for
+    identical spans, whose loss is exactly compensated by erbium-doped fiber amplifiers (EDFAs),
+    and channels with :math:`B_{ch}` above 25 GHz. The loss of the spans should be greater than
+    about 10 dB and the dispersion should not be very low. The NLI is evaluated at the center of
+    the channel and assumed to be white within it. Compared with the numerical integration of
+    [1], Eq. (2), the error is below 0.4 dB for spans of 80 and 100 km, and the NLI is
+    underestimated by about 0.6 dB for spans of 50 km with 0.2 dB/km. The model assumes signals
+    with Gaussian statistics, and overestimates the NLI of the quadrature amplitude modulation
+    (QAM) formats, mainly in the first spans. The enhanced Gaussian noise (EGN) model
     (:func:`EGNmodelNyquistWDM`) removes this assumption.
 
     Examples
@@ -205,10 +205,11 @@ def EGNmodelNyquistWDM(Ptx, param):
 
     Notes
     -----
-    The GN model assumes that the signal has Gaussian statistics, and overestimates the nonlinear
-    interference (NLI) of the QAM formats. The enhanced GN (EGN) model removes this assumption
-    with a correction that depends on the constellation ([1], Eqs. (1) and (5)). For channels with
-    launch power :math:`P`, the power of the NLI in the center channel is
+    The Gaussian noise (GN) model assumes that the signal has Gaussian statistics, and
+    overestimates the nonlinear interference (NLI) of the quadrature amplitude modulation (QAM)
+    formats. The enhanced Gaussian noise (EGN) model removes this assumption with a correction
+    that depends on the constellation ([1], Eqs. (1) and (5)). For channels with launch power
+    :math:`P`, the power of the NLI in the center channel is
 
     .. math::
         P_{NLI} = P^3\frac{B_{ref}}{B_{ch}}\int_{-B_{ch}/2}^{B_{ch}/2}\left[\kappa_{GN}(f)
@@ -222,11 +223,12 @@ def EGNmodelNyquistWDM(Ptx, param):
     density at the center of the channel, the NLI is averaged over the bandwidth of the channel, as it is
     by a matched filter. With ``param.constType = 'gaussian'``, the result is the numerical integration of the GN model.
 
-    The model assumes identical spans, whose loss is exactly compensated by EDFAs, two
-    polarizations with independent symbols and channels with rectangular spectra, equal powers and equal modulation
-    formats. The accuracy is lower in the first spans. The power of the NLI includes the nonlinear
-    phase noise, part of which can be compensated by the carrier phase recovery of the receiver. In
-    this case, the NLI after the DSP is lower than the prediction (by less than 1 dB in
+    The model assumes identical spans, whose loss is exactly compensated by erbium-doped fiber
+    amplifiers (EDFAs), two polarizations with independent symbols and channels with rectangular
+    spectra, equal powers and equal modulation formats. The accuracy is lower in the first
+    spans. The power of the NLI includes the nonlinear phase noise, part of which can be
+    compensated by the carrier phase recovery of the receiver. In this case, the NLI after the
+    digital signal processing (DSP) is lower than the prediction (by less than 1 dB in
     simulations of the link of the example below with 16-QAM).
 
     Examples
@@ -387,8 +389,8 @@ def GNmodelOSNR(Ptx, param=None):
     Notes
     -----
     The amplified spontaneous emission (ASE) and the nonlinear interference (NLI) are treated
-    as independent additive Gaussian noise sources ([1], Eq. (22)). The OSNR at the output of the last
-    amplifier is
+    as independent additive Gaussian noise sources ([1], Eq. (22)). The optical signal-to-noise
+    ratio (OSNR) at the output of the last amplifier is
 
     .. math::
         \mathrm{OSNR} = \frac{A_{out}P}{A_{out}P_{NLI} + P_{ASE}
@@ -402,7 +404,7 @@ def GNmodelOSNR(Ptx, param=None):
     ([1], Eq. (29)), if the noise at the input of the link is negligible or proportional to the
     launch power.
 
-    The SNR of the symbols after a matched filter, in dB, is
+    The signal-to-noise ratio (SNR) of the symbols after a matched filter, in dB, is
     :math:`\mathrm{SNR} = \mathrm{OSNR} - 10\log_{10}(B_{ch}/B_{ref})`.
 
     Examples
@@ -503,7 +505,7 @@ def EGNmodelSpectrum(f, param):
 
     where :math:`\Phi` and :math:`\Psi` depend on the constellation
     (see :func:`optic.comm.modulation.excessMoments`) and are zero for Gaussian symbols, for
-    which the EGN model is reduced to the GN model.
+    which the enhanced Gaussian noise (EGN) model is reduced to the Gaussian noise (GN) model.
 
     The NLI at the frequency :math:`f` is the sum of the beatings of the frequencies
     :math:`f_1`, :math:`f_2` and :math:`f_3 = f_1 + f_2 - f`. With

@@ -581,8 +581,8 @@ def getDecodingKernel(name, prec, alg="MSA", degree=1):
     Notes
     -----
     The kernel of the check nodes is compiled for each degree, so that its loops are unrolled
-    and the messages of a check node are kept in the registers of the GPU. The compiled
-    kernels are reused in the next calls.
+    and the messages of a check node are kept in the registers of the graphics processing unit
+    (GPU). The compiled kernels are reused in the next calls.
     """
     options = PRECISION_OPTIONS[prec]
     if name == "checkUpdate":
@@ -708,13 +708,14 @@ def gaussElim(M):
 
     Notes
     -----
-    This is the GPU version of :func:`optic.comm.fec.gaussElim`. As the reduced row echelon
-    form of a matrix is unique, both versions give the same result.
+    This is the graphics processing unit (GPU) version of :func:`optic.comm.fec.gaussElim`. As
+    the reduced row echelon form of a matrix is unique, both versions give the same result.
 
-    The columns are packed in 32-bit words, so that the XOR of two rows is calculated with
-    :math:`n/32` operations. For each column, the kernels find the pivot, swap the rows and
-    add the row of the pivot to all rows with a 1 in the column, in parallel. The position of
-    the pivot is kept in the GPU, which avoids the synchronization with the CPU at each step.
+    The columns are packed in 32-bit words, so that the exclusive OR (XOR) of two rows is
+    calculated with :math:`n/32` operations. For each column, the kernels find the pivot, swap
+    the rows and add the row of the pivot to all rows with a 1 in the column, in parallel. The
+    position of the pivot is kept in the GPU, which avoids the synchronization with the central
+    processing unit (CPU) at each step.
     """
     packed = packBits(M)
     m, n = M.shape
@@ -769,9 +770,9 @@ def par2gen(H):
 
     Notes
     -----
-    This is the GPU version of :func:`optic.comm.fec.par2gen`, where the relation between
-    :math:`G` and :math:`H` is derived. The Gaussian elimination, which has a cost of
-    :math:`\mathcal{O}(m^2n)` for :math:`m = n-k`, is performed in the GPU with
+    This is the graphics processing unit (GPU) version of :func:`optic.comm.fec.par2gen`, where
+    the relation between :math:`G` and :math:`H` is derived. The Gaussian elimination, which has
+    a cost of :math:`\mathcal{O}(m^2n)` for :math:`m = n-k`, is performed in the GPU with
     :func:`gaussElim`.
     """
     if issparse(H):
@@ -814,7 +815,7 @@ def parityProduct(bits, P):
     -----
     Both matrices are packed along the dimension of size :math:`k`. Each element of the
     product is the parity of the number of ones of a bitwise AND, which is accumulated over
-    the :math:`k/32` words with XOR operations,
+    the :math:`k/32` words with exclusive OR (XOR) operations,
 
     .. math::
         (PU)_{ij} = \mathrm{popcount}\left(\bigoplus_{w}
@@ -914,8 +915,8 @@ def encoder(G, bits, systematic=True):
 
     Notes
     -----
-    This is the GPU version of :func:`optic.comm.fec.encoder`. All codewords
-    :math:`\mathbf{c} = \mathbf{u}G \pmod 2` are calculated in parallel by
+    This is the graphics processing unit (GPU) version of :func:`optic.comm.fec.encoder`. All
+    codewords :math:`\mathbf{c} = \mathbf{u}G \pmod 2` are calculated in parallel by
     :func:`parityProduct`, with 32 bits processed per operation. In the systematic case,
     :math:`G = [I_k \,|\, P]`, only the parity bits are calculated.
     """
@@ -947,8 +948,9 @@ def encodeTriang(bits, P1, P2):
 
     Notes
     -----
-    This is the GPU version of :func:`optic.comm.fec.encodeTriang`. With the matrices
-    :math:`P_1` and :math:`P_2` obtained by :func:`optic.comm.fec.triangP1P2`, the codewords are
+    This is the graphics processing unit (GPU) version of :func:`optic.comm.fec.encodeTriang`.
+    With the matrices :math:`P_1` and :math:`P_2` obtained by :func:`optic.comm.fec.triangP1P2`,
+    the codewords are
 
     .. math::
         :nowrap:
@@ -1024,14 +1026,14 @@ def encodeDVBS2(bits, A):
 
     Notes
     -----
-    This is the GPU version of :func:`optic.comm.fec.encodeDVBS2`. The parity bits are given by
-    the recursion
+    This is the graphics processing unit (GPU) version of :func:`optic.comm.fec.encodeDVBS2`.
+    The parity bits are given by the recursion
 
     .. math::
         p_i = p_{i-1} \oplus (A\mathbf{u}^T)_i, \quad i = 0, \dots, m-1, \quad p_{-1} = 0. \tag{1}
 
     - Each word stores the same bit of 32 codewords, which are encoded simultaneously by
-      bitwise XOR operations.
+      bitwise exclusive OR (XOR) operations.
     - Only the nonzero elements of the sparse matrix :math:`A` are used.
     - The recursion is parallelized by splitting the parity bits into segments. Each thread
       runs (1) within a segment starting from zero, and then adds the last parity bit
@@ -1112,9 +1114,9 @@ def encodeLDPC(bits, param):
 
     Notes
     -----
-    This is the GPU version of :func:`optic.comm.fec.encodeLDPC`, with the same parameters and
-    results. All codewords are encoded in parallel, with the method that corresponds to
-    the ``mode``:
+    This is the graphics processing unit (GPU) version of :func:`optic.comm.fec.encodeLDPC`,
+    with the same parameters and results. All codewords are encoded in parallel, with the method
+    that corresponds to the ``mode``:
 
     - ``'DVBS2'``: sparse product and parallel accumulator, see :func:`encodeDVBS2`.
     - ``'IEEE_802.11nD2'``: product by the parity matrices :math:`P_1` and :math:`P_2` (see
@@ -1122,10 +1124,10 @@ def encodeLDPC(bits, param):
     - ``'AR4JA'``: product by the generator matrix obtained with :func:`par2gen`, see
       :func:`encoder`.
 
-    As in the CPU version, the matrices computed in the first call are stored in ``param``
-    (``H``, ``G``, ``P1``, ``P2``), with the columns of ``param.H`` permuted to the order of
-    the bits of the codewords, and reused in the next calls and by :func:`decodeLDPC`. The
-    packed matrix used by the GPU is also stored (``parityGPU``).
+    As in the central processing unit (CPU) version, the matrices computed in the first call are
+    stored in ``param`` (``H``, ``G``, ``P1``, ``P2``), with the columns of ``param.H`` permuted
+    to the order of the bits of the codewords, and reused in the next calls and by
+    :func:`decodeLDPC`. The packed matrix used by the GPU is also stored (``parityGPU``).
 
     The GPU is used efficiently if many codewords are encoded per call. If `bits` is a CuPy
     array, the codewords are kept in the GPU and there are no transfers to the CPU.
@@ -1209,9 +1211,10 @@ def encodeHamming(bits, param):
 
     Notes
     -----
-    This is the GPU version of :func:`optic.comm.fec.encodeHamming`. The attributes ``param.H``
-    (parity-check matrix in the column order of the codewords), ``param.n`` (code length) and
-    ``param.R`` (code rate) are added to `param`, to be used by :func:`decodeLDPC`.
+    This is the graphics processing unit (GPU) version of :func:`optic.comm.fec.encodeHamming`.
+    The attributes ``param.H`` (parity-check matrix in the column order of the codewords),
+    ``param.n`` (code length) and ``param.R`` (code rate) are added to `param`, to be used by
+    :func:`decodeLDPC`.
 
     References
     ----------
@@ -1327,8 +1330,9 @@ def beliefPropagation(llrs, graph, maxIter, alg="SPA"):
     all codewords are updated in parallel, with one thread per pair of node and codeword. In
     the iteration :math:`t`:
 
-    1. *Check nodes.* Only the messages :math:`m_{c\to v}` and the a posteriori LLRs
-       :math:`\tilde{L}_v` are stored. The variable-to-check messages are recovered from them,
+    1. *Check nodes.* Only the messages :math:`m_{c\to v}` and the a posteriori log-likelihood
+       ratios (LLRs) :math:`\tilde{L}_v` are stored. The variable-to-check messages are
+       recovered from them,
 
        .. math::
            m_{v\to c}^{(t)} = \tilde{L}_v^{(t-1)} - m_{c\to v}^{(t-1)}, \qquad
@@ -1486,9 +1490,10 @@ def decodeLDPC(llrs, param):
 
     Notes
     -----
-    This is the GPU version of :func:`optic.comm.fec.decodeLDPC`, where the decoding problem and
-    the algorithms are discussed. The parameters are the same, and the results are equal
-    except for rounding errors. The outputs are in the same memory (CPU or GPU) as `llrs`.
+    This is the graphics processing unit (GPU) version of :func:`optic.comm.fec.decodeLDPC`,
+    where the decoding problem and the algorithms are discussed. The parameters are the same,
+    and the results are equal except for rounding errors. The outputs are in the same memory as
+    `llrs`, the one of the central processing unit (CPU) or the one of the GPU.
 
     **Parallel processing.** The codewords are decoded simultaneously by
     :func:`beliefPropagation`, in batches limited by ``param.batchSize`` to bound the memory used
@@ -1500,8 +1505,8 @@ def decodeLDPC(llrs, param):
     **Precision.** With ``param.prec = np.float16`` the messages are stored in half precision
     and the calculations are performed in single precision. The speed of the decoder is limited
     by the bandwidth of the memory of the GPU, hence this option makes it faster, at
-    the cost of rounding the messages to 11 significant bits. The LLRs returned are
-    also in half precision.
+    the cost of rounding the messages to 11 significant bits. The log-likelihood ratios (LLRs)
+    returned are also in half precision.
 
     **Practical aspects.** As in the CPU version, the input LLRs are clipped to
     :math:`[-200, 200]`, and the positions missing in punctured codes are filled with
