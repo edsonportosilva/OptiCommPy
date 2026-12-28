@@ -762,17 +762,13 @@ def calcMI(rx, tx, sigma2, constSymb, pX):
     isReal = not (np.iscomplexobj(rx) or np.iscomplexobj(constSymb))
     varScale = 2.0 * sigma2 if isReal else sigma2
 
-    for k in prange(N):
-        # Index of the actually transmitted symbol
-        indSymb = 0
-        minDist = np.inf
-        for m in range(len(constSymb)):
-            dist = squaredDistance(tx[k], constSymb[m])
-            if dist < minDist:
-                indSymb, minDist = m, dist
+    # Indexes of the actually transmitted symbols. They are found before the parallel loop, since
+    # some versions of Numba fail to compile it if it includes the search
+    indTx = minEuclid(tx, constSymb)
 
+    for k in prange(N):
         # squared distance to the transmitted symbol
-        distTx = squaredDistance(rx[k], constSymb[indSymb])
+        distTx = squaredDistance(rx[k], constSymb[indTx[k]])
 
         # sum_x( p(Y|X=x)*p(X=x) ) / ( p(Y|X)*p(X) ) = 1/p(X|Y) for the transmitted symbol.
         # The exponents are relative to the one of p(Y|X), which prevents a division 0/0
@@ -782,7 +778,7 @@ def calcMI(rx, tx, sigma2, constSymb, pX):
             total += np.exp((distTx - dist) / varScale) * pX[m]
 
         # H(X|Y) accumulation: -log2( p(X|Y) ) >= 0
-        HXgY += np.log2(total / pX[indSymb])
+        HXgY += np.log2(total / pX[indTx[k]])
 
     HXgY = HXgY / N
 
