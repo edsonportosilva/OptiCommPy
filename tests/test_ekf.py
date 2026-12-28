@@ -170,7 +170,7 @@ def test_ekf_recovers_the_resonance_peak_of_the_frequency_noise():
         _, phaseEst = cpr(sig, ekfParam(alg=alg, **laser))
         f, psd = welch(np.diff(phaseEst, axis=0) * Rs / (2 * np.pi), Rs, nperseg=2**12, axis=0)
         band = (f > 0.95e9) & (f < 1.05e9)
-        theory = np.mean(laserNoiseSpectra(f[band], **laser)[0])
+        theory = np.mean(laserNoiseSpectra(f[band], params(**laser))[0])
         peak[alg] = np.mean(psd[band]) / theory
 
     assert peak["ekf"] == pytest.approx(1, abs=0.25)

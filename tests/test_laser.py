@@ -13,6 +13,7 @@ from optic.models.devices import (
     semiconductorLaser,
 )
 from optic.models.laserDynamics import (
+    covarianceSqrt,
     discretizeStateSpace,
     laserNoiseSpectra,
     laserStateSpace,
@@ -32,6 +33,14 @@ def laserParam(**kwargs):
     return param
 
 
+def rateEquationsParam(**kwargs):
+    """Parameters of the rate equations of the laser."""
+    param = parameters()
+    for name, value in {**LASER, **kwargs}.items():
+        setattr(param, name, value)
+    return param
+
+
 def frequencyNoise(E, Fs):
     """Samples of the instantaneous frequency [Hz]."""
     return np.angle(E[1:] * np.conj(E[:-1])) * Fs / (2 * np.pi)
@@ -42,7 +51,7 @@ def frequencyNoise(E, Fs):
 
 @pytest.mark.parametrize("gammaI", [0, 2e7])
 def test_state_space_follows_the_definitions_of_fR_and_K(gammaI):
-    F, _ = laserStateSpace(**LASER, gammaI=gammaI)
+    F, _ = laserStateSpace(rateEquationsParam(gammaI=gammaI))
     relaxation = F[2:, 2:]
 
     # Eqs. (6) and (7): determinant and trace of the matrix of rho and N
@@ -53,7 +62,7 @@ def test_state_space_follows_the_definitions_of_fR_and_K(gammaI):
 @pytest.mark.parametrize("fR, K", [(1e9, 0.1e-9), (2e9, 1.2e-9), (1e9, 15e-9)])
 def test_eigenvalues_of_the_euler_discretization(fR, K):
     Ts = 1 / 28e9
-    F, S = laserStateSpace(500e3, 3, fR, K)
+    F, S = laserStateSpace(rateEquationsParam(fR=fR, K=K))
     A, _ = discretizeStateSpace(F, S, Ts, "euler")
 
     # Eq. (11)
@@ -73,14 +82,14 @@ def test_smallest_stable_damping_at_28GBd():
     assert minStableDamping(5e9, Ts, 1) == pytest.approx(1.41e-9, rel=1e-3)
 
     # with the margin of the article, the largest eigenvalue has magnitude 0.999
-    F, S = laserStateSpace(500e3, 3, 1e9, minStableDamping(1e9, Ts))
+    F, S = laserStateSpace(rateEquationsParam(K=minStableDamping(1e9, Ts)))
     A, _ = discretizeStateSpace(F, S, Ts, "euler")
     np.testing.assert_allclose(np.abs(np.linalg.eigvals(A[2:, 2:])), 0.999)
 
 
 @pytest.mark.parametrize("Ts", [1e-13, 3e-11, 1e-9, 1e-7])
 def test_exact_discretization(Ts):
-    F, S = laserStateSpace(**LASER, fCross=1e6)
+    F, S = laserStateSpace(rateEquationsParam(fCross=1e6))
     A, Q = discretizeStateSpace(F, S, Ts)
 
     np.testing.assert_allclose(A[2:, 2:], expm(F * Ts)[2:, 2:], atol=1e-9)
@@ -96,7 +105,7 @@ def test_exact_discretization(Ts):
 
 
 def test_euler_discretization_converges_to_the_exact_one():
-    F, S = laserStateSpace(**LASER)
+    F, S = laserStateSpace(rateEquationsParam())
     errors = []
     for Ts in (1e-13, 1e-14):
         A, Q = discretizeStateSpace(F, S, Ts)
@@ -113,8 +122,9 @@ def test_euler_discretization_converges_to_the_exact_one():
 @pytest.mark.parametrize("gammaI, fCross", [(0, 0), (3e7, 0), (0, 10e6), (3e7, 10e6)])
 def test_spectra_agree_with_the_state_space_model(gammaI, fCross):
     f = np.geomspace(1e5, 20e9, 200)
-    F, S = laserStateSpace(**LASER, gammaI=gammaI, fCross=fCross)
-    Sf, RIN = laserNoiseSpectra(f, **LASER, gammaI=gammaI, fCross=fCross)
+    param = rateEquationsParam(gammaI=gammaI, fCross=fCross)
+    F, S = laserStateSpace(param)
+    Sf, RIN = laserNoiseSpectra(f, param)
 
     # transfer matrix of the linear system from the noise terms to the state
     H = np.linalg.inv(2j * np.pi * f[:, None, None] * np.eye(4) - F)
@@ -127,7 +137,7 @@ def test_spectra_agree_with_the_state_space_model(gammaI, fCross):
 def test_frequency_noise_has_the_shape_of_the_article():
     lw, alpha, fR, K = LASER.values()
     f = np.geomspace(1e5, 100e9, 2000)
-    Sf, _ = laserNoiseSpectra(f, **LASER)
+    Sf, _ = laserNoiseSpectra(f, rateEquationsParam())
 
     # term between brackets in Eq. (13)
     D = (fR**2 - f**2) ** 2 + (K / (2 * np.pi) * fR**2) ** 2 * f**2
@@ -139,7 +149,7 @@ def test_frequency_noise_has_the_shape_of_the_article():
     assert f[np.argmax(Sf)] == pytest.approx(fR, rel=0.01)
 
     # the two noise processes have the same spectral density at fCross
-    total, _ = laserNoiseSpectra(np.array([1e6]), **LASER, fCross=1e6)
+    total, _ = laserNoiseSpectra(np.array([1e6]), rateEquationsParam(fCross=1e6))
     assert total[0] == pytest.approx(2 * lw / np.pi, rel=1e-4)
 
 
@@ -157,9 +167,6 @@ def test_simulated_spectra_agree_with_theory(laser):
     param = laserParam(Ns=2**21, Fs=64e9, **laser)
     E = semiconductorLaser(param)
 
-    names = ("lw", "alpha", "fR", "K", "fCross", "gammaI")
-    args = {n: getattr(param, n) for n in names if hasattr(param, n)}
-
     # bands around the plateau, the resonance and the region above it
     bands = [(20e6, 100e6), (0.8e9, 1.2e9), (3e9, 6e9)]
     intensity = np.abs(E) ** 2
@@ -168,7 +175,7 @@ def test_simulated_spectra_agree_with_theory(laser):
     for ind, signal in enumerate(signals):
         f, psd = welch(signal, param.Fs, nperseg=2**14)
         # the bins close to DC are affected by the subtraction of the mean
-        theory = laserNoiseSpectra(np.maximum(f, 1), **args)[ind]
+        theory = laserNoiseSpectra(np.maximum(f, 1), param)[ind]
         for fMin, fMax in bands:
             band = (f >= fMin) & (f <= fMax)
             assert np.mean(psd[band]) == pytest.approx(np.mean(theory[band]), rel=0.12)
@@ -299,10 +306,19 @@ def test_invalid_parameters(values, message, caplog):
     assert message in caplog.text
 
 
+def test_covariance_sqrt_of_a_singular_matrix():
+    # variables with very different magnitudes, one of them without noise
+    L = np.array([[1e6, 0.0, 0.0], [1e-3, 2e-3, 0.0], [0.0, 0.0, 0.0]])
+    C = L @ L.T
+    root = covarianceSqrt(C)
+    std = np.array([1e6, np.sqrt(5) * 1e-3, 1])
+    np.testing.assert_allclose((root @ root.T - C) / np.outer(std, std), 0, atol=1e-12)
+
+
 def test_missing_parameters_and_unknown_method(caplog):
     assert semiconductorLaser() is None
     assert discretizeStateSpace(np.eye(2), np.eye(2), 1, "rk4") == (None, None)
-    assert laserNoiseSpectra(np.ones(1), 1, 1, 0, 1) == (None, None)
+    assert laserNoiseSpectra(np.ones(1), rateEquationsParam(fR=0)) == (None, None)
     assert "Fs" in caplog.text and "discretization" in caplog.text
 
 

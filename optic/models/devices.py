@@ -1120,18 +1120,13 @@ def semiconductorLaser(param=None):
         return None
 
     P = getattr(param, "P", 10)  # Laser power in dBm
-    lw = getattr(param, "lw", 500e3)  # Linewidth in Hz
-    alpha = getattr(param, "alpha", 3)  # Linewidth enhancement factor
-    fR = getattr(param, "fR", 1e9)  # Relaxation resonance frequency in Hz
-    K = getattr(param, "K", 0.1e-9)  # K factor in s
-    fCross = getattr(param, "fCross", 0)  # Crossing frequency of the noises in Hz
-    gammaI = getattr(param, "gammaI", 0)  # Damping rate of the intensity in 1/s
     Ns = int(getattr(param, "Ns", 1000))  # Number of samples of the signal
     seed = getattr(param, "seed", None)  # Seed for the random number generator
     freqShift = getattr(param, "freqShift", 0)  # Frequency shift in Hz
 
-    # State-space model of the laser, with the state [Omega, phi, rho, N]
-    F, S = laserStateSpace(lw, alpha, fR, K, fCross, gammaI)
+    # State-space model of the laser, with the state [Omega, phi, rho, N], given by the
+    # parameters lw, alpha, fR, K, fCross and gammaI
+    F, S = laserStateSpace(param)
     if F is None:
         return None
     A, Q = discretizeStateSpace(F, S, 1 / Fs)

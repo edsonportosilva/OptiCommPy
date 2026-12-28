@@ -24,28 +24,24 @@ import numpy as np
 from numba import njit
 from scipy.linalg import expm, solve_discrete_lyapunov
 
+from optic.utils import parameters
 
-def laserStateSpace(lw, alpha, fR, K, fCross=0, gammaI=0):
+
+def laserStateSpace(param):
     r"""
     Continuous-time state-space model given by the rate equations of a semiconductor laser.
 
     Parameters
     ----------
-    lw : float
-        Lorentzian linewidth :math:`\Delta\nu` [Hz], which includes the enhancement by
-        :math:`\alpha`.
-    alpha : float
-        Linewidth enhancement factor :math:`\alpha`. If zero, the phase noise is the one of
-        a laser with Lorentzian lineshape.
-    fR : float
-        Relaxation resonance frequency :math:`f_R` [Hz].
-    K : float
-        K factor [s], which gives the damping of the relaxation oscillations.
-    fCross : float, optional
-        Frequency :math:`f_{cross}` [Hz] below which the low-frequency noise is larger than
-        the one of the Lorentzian linewidth. [default: 0 Hz, i.e. no low-frequency noise]
-    gammaI : float, optional
-        Damping rate of the intensity :math:`\Gamma_I` [1/s]. [default: 0]
+    param : optic.utils.parameters object
+        Parameters of the laser.
+
+        - param.lw : Lorentzian linewidth :math:`\Delta\nu`, which includes the enhancement by :math:`\alpha` [Hz]. [default: 500 kHz]
+        - param.alpha : linewidth enhancement factor :math:`\alpha`. If zero, the phase noise is the one of a laser with Lorentzian lineshape. [default: 3]
+        - param.fR : relaxation resonance frequency :math:`f_R` [Hz]. [default: 1 GHz]
+        - param.K : K factor, which gives the damping of the relaxation oscillations [s]. [default: 0.1 ns]
+        - param.fCross : frequency :math:`f_{cross}` below which the low-frequency noise is larger than the one of the Lorentzian linewidth [Hz]. [default: 0 Hz, i.e. no low-frequency noise]
+        - param.gammaI : damping rate of the intensity :math:`\Gamma_I` [1/s]. [default: 0]
 
     Returns
     -------
@@ -124,6 +120,14 @@ def laserStateSpace(lw, alpha, fR, K, fCross=0, gammaI=0):
 
     [2] C. Henry, "Phase noise in semiconductor lasers," Journal of Lightwave Technology, vol. 4, no. 3, pp. 298-311, 1986, doi: 10.1109/JLT.1986.1074721.
     """
+    # check input parameters
+    lw = getattr(param, "lw", 500e3)
+    alpha = getattr(param, "alpha", 3)
+    fR = getattr(param, "fR", 1e9)
+    K = getattr(param, "K", 0.1e-9)
+    fCross = getattr(param, "fCross", 0)
+    gammaI = getattr(param, "gammaI", 0)
+
     if lw < 0 or fCross < 0:
         logg.error("The laser linewidth and fCross must not be negative.")
         return None, None
@@ -297,7 +301,7 @@ def minStableDamping(fR, Ts, maxRadius=0.999):
     return (2 * np.pi) ** 2 * Ts + (1 - maxRadius**2) / (Ts * fR**2)
 
 
-def laserNoiseSpectra(f, lw, alpha, fR, K, fCross=0, gammaI=0):
+def laserNoiseSpectra(f, param):
     r"""
     Theoretical spectra of the frequency and intensity noise of a semiconductor laser.
 
@@ -305,8 +309,9 @@ def laserNoiseSpectra(f, lw, alpha, fR, K, fCross=0, gammaI=0):
     ----------
     f : np.array
         Frequencies [Hz], larger than zero.
-    lw, alpha, fR, K, fCross, gammaI : float
-        Parameters of the laser (see :func:`laserStateSpace`).
+    param : optic.utils.parameters object
+        Parameters of the laser: param.lw, param.alpha, param.fR, param.K, param.fCross and
+        param.gammaI (see :func:`laserStateSpace`).
 
     Returns
     -------
@@ -341,9 +346,16 @@ def laserNoiseSpectra(f, lw, alpha, fR, K, fCross=0, gammaI=0):
     ----------
     [1] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
     """
-    F, S = laserStateSpace(lw, alpha, fR, K, fCross, gammaI)
+    F, S = laserStateSpace(param)
     if F is None:
         return None, None
+
+    # parameters, with the same default values of laserStateSpace
+    lw = getattr(param, "lw", 500e3)
+    alpha = getattr(param, "alpha", 3)
+    fR = getattr(param, "fR", 1e9)
+    K = getattr(param, "K", 0.1e-9)
+    fCross = getattr(param, "fCross", 0)
 
     omega = 2 * np.pi * np.asarray(f, dtype=float)
     omegaR = 2 * np.pi * fR
@@ -357,6 +369,55 @@ def laserNoiseSpectra(f, lw, alpha, fR, K, fCross=0, gammaI=0):
     RIN = 16 * np.pi * lwST * (omega**2 + gammaN**2) / D2
 
     return Sf, RIN
+
+
+@njit(cache=True)
+def _sumLaserSpectra(f, lw0, lw, alpha, fR, K, Ts):
+    """
+    Add the spectra of the lasers of the model of :func:`carrierNoiseSpectra`.
+
+    Parameters
+    ----------
+    f : np.array
+        Frequencies [Hz], larger than zero.
+    lw0 : float
+        Linewidth of the phase noise that is a random walk [Hz].
+    lw, alpha, fR, K : np.array
+        Parameters of each laser with relaxation oscillations.
+    Ts : float
+        Symbol period [s].
+
+    Returns
+    -------
+    Sphi, Srho, Scross : np.array
+        Spectra given by Eqs. (3) and (4) of :func:`carrierNoiseSpectra`.
+    """
+    Sphi, Srho = np.empty(len(f)), np.empty(len(f))
+    Scross = np.empty(len(f), dtype=np.complex128)
+
+    D = 2 * np.pi * lw / (1 + alpha**2)  # spectral density of the noise of each laser
+    omegaR, gamma = 2 * np.pi * fR, K * fR**2
+
+    for n in range(len(f)):
+        omega = 2 * np.pi * f[n]
+        B = (np.exp(1j * omega * Ts) - 1) / (1j * omega)  # increment of the phase
+
+        sumPhi, sumRho, sumCross = 2 * np.pi * lw0, 0.0, 0j
+        for i in range(len(lw)):
+            # transfer functions of the laser i, Eq. (2)
+            den = omegaR[i] ** 2 - omega**2 + 1j * omega * gamma[i]
+            Hphi = -alpha[i] * omegaR[i] ** 2 / den
+            Hrho = (1j * omega + gamma[i]) / den
+
+            sumPhi += D[i] * (1 + np.abs(Hphi) ** 2)
+            sumRho += D[i] * np.abs(Hrho) ** 2
+            sumCross += D[i] * Hphi * np.conj(Hrho)
+
+        Sphi[n] = np.abs(B) ** 2 * sumPhi / Ts
+        Srho[n] = sumRho / Ts
+        Scross[n] = B * sumCross / Ts
+
+    return Sphi, Srho, Scross
 
 
 def carrierNoiseSpectra(f, model, Ts):
@@ -420,29 +481,15 @@ def carrierNoiseSpectra(f, model, Ts):
     ----------
     [1] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
     """
-    omega = 2 * np.pi * f
-    increment = np.exp(1j * omega * Ts) - 1
-    B = increment / (1j * omega)
+    laserParams = (
+        np.array(values, dtype=np.float64)
+        for values in (model.lw, model.alpha, model.fR, model.K)
+    )
 
-    Sphi = np.full(f.shape, 2 * np.pi * model.lw0)
-    Srho = np.zeros(f.shape)
-    Scross = np.zeros(f.shape, dtype=complex)
-
-    for lw, alpha, fR, K in zip(model.lw, model.alpha, model.fR, model.K):
-        D = 2 * np.pi * lw / (1 + alpha**2)
-        omegaR, gamma = 2 * np.pi * fR, K * fR**2
-        den = omegaR**2 - omega**2 + 1j * omega * gamma
-        Hphi = -alpha * omegaR**2 / den
-        Hrho = (1j * omega + gamma) / den
-
-        Sphi += D * (1 + np.abs(Hphi) ** 2)
-        Srho += D * np.abs(Hrho) ** 2
-        Scross += D * Hphi * np.conj(Hrho)
-
-    return np.abs(B) ** 2 * Sphi / Ts, Srho / Ts, B * Scross / Ts
+    return _sumLaserSpectra(f, float(model.lw0), *laserParams, float(Ts))
 
 
-def equivalentLaserModel(model, Ts, ambiguity, fCross=100e3, foStd=10e6):
+def equivalentLaserModel(model, Ts, ambiguity, param=None):
     r"""
     Calculate the matrices of the model of a carrier affected by several lasers.
 
@@ -454,10 +501,11 @@ def equivalentLaserModel(model, Ts, ambiguity, fCross=100e3, foStd=10e6):
         Symbol period [s].
     ambiguity : float
         Phase ambiguity of the constellation [rad].
-    fCross : float, optional
-        Crossing frequency of the low-frequency noise [Hz]. [default: 100 kHz]
-    foStd : float, optional
-        Standard deviation of the initial frequency offset [Hz]. [default: 10 MHz]
+    param : optic.utils.parameters object, optional
+        Parameters of the EKF (see :func:`optic.dsp.carrierRecovery.cpr`).
+
+        - param.fCross : crossing frequency of the low-frequency noise [Hz]. [default: 100 kHz]
+        - param.foStd : standard deviation of the initial frequency offset [Hz]. [default: 10 MHz]
 
     Returns
     -------
@@ -489,6 +537,9 @@ def equivalentLaserModel(model, Ts, ambiguity, fCross=100e3, foStd=10e6):
     ----------
     [1] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
     """
+    fCross = getattr(param, "fCross", 100e3)
+    foStd = getattr(param, "foStd", 10e6)
+
     nStates = 2 + 2 * len(model.lw)
     lwTotal = model.lw0 + np.sum(model.lw)
 
@@ -498,8 +549,11 @@ def equivalentLaserModel(model, Ts, ambiguity, fCross=100e3, foStd=10e6):
     S[0, 0] = (2 * np.pi) ** 3 * lwTotal * fCross**2
     S[1, 1] = 2 * np.pi * model.lw0
 
-    for i, laser in enumerate(zip(model.lw, model.alpha, model.fR, model.K)):
-        Fi, Si = laserStateSpace(*laser)
+    laser = parameters()  # the low-frequency noise is common to all lasers
+    for i in range(len(model.lw)):
+        laser.lw, laser.alpha = model.lw[i], model.alpha[i]
+        laser.fR, laser.K = model.fR[i], model.K[i]
+        Fi, Si = laserStateSpace(laser)
         if Fi is None:
             return None
         ind = slice(2 + 2 * i, 4 + 2 * i)  # positions of rho_i and N_i
@@ -519,6 +573,7 @@ def equivalentLaserModel(model, Ts, ambiguity, fCross=100e3, foStd=10e6):
     return np.ascontiguousarray(A), np.ascontiguousarray(Q), P0
 
 
+@njit(cache=True)
 def covarianceSqrt(C):
     r"""
     Calculate a square root of a covariance matrix, which can be singular.
@@ -542,7 +597,7 @@ def covarianceSqrt(C):
     eigVal, eigVec = np.linalg.eigh(C / np.outer(scale, scale))
 
     # rounding errors can give small negative eigenvalues
-    return scale[:, None] * eigVec * np.sqrt(np.maximum(eigVal, 0))
+    return scale.reshape(-1, 1) * eigVec * np.sqrt(np.maximum(eigVal, 0))
 
 
 @njit(cache=True)
@@ -640,7 +695,11 @@ def kalmanLaserModel(param, Ts, ambiguity):
             logg.info(f"K factor increased to {Kmin*1e9:.2f} ns to have a stable EKF.")
             K = Kmin
 
-    F, S = laserStateSpace(lw, alpha, fR, K, fCross)
+    # the K factor and the defaults of the filter can differ from the ones of the laser
+    laser = parameters()
+    laser.lw, laser.alpha, laser.fR, laser.K, laser.fCross = lw, alpha, fR, K, fCross
+
+    F, S = laserStateSpace(laser)
     if F is None:
         return None
     A, Q = discretizeStateSpace(F, S, Ts, method)

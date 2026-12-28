@@ -239,6 +239,19 @@ def noiseOnlyLink(channel, nSpans, nModes):
     return channel(Ei if nModes > 1 else Ei[:, 0], param)
 
 
+@pytest.mark.parametrize("device", ["CPU", "GPU"])
+def test_ssfm_does_not_lose_a_span_due_to_rounding_errors(device):
+    channel = ssfm
+    if device == "GPU":
+        pytest.importorskip("cupy", reason="CuPy is not installed")
+        from optic.models.modelsGPU import ssfm as channel
+
+    Ei = np.full(1024, 1e-2, dtype=complex)
+    param = manakovParams(Lspan=83.7, Ltotal=7 * 83.7, hz=83.7 / 2, amp=None)
+    loss = -10 * np.log10(signalPower(channel(Ei, param)) / signalPower(Ei))
+    assert loss == pytest.approx(7 * 83.7 * 0.2, abs=1e-6)
+
+
 class TestSeededAmplifierNoise:
     # regression tests: the same noise realization used to be added to both
     # polarizations and to all spans when a seed was given
@@ -336,6 +349,19 @@ class TestManakovModels:
             assert np.allclose(
                 Eo[:, [4 + c for c in cols]], ref[:, 2:], atol=1e-6 * np.abs(Ei).max()
             )
+
+    @pytest.mark.parametrize("model", ["SSF", "DBP"])
+    def test_no_span_is_lost_due_to_rounding_errors(self, device, model):
+        channel = dict(zip(["SSF", "DBP"], manakovModels(device)))[model]
+        Ei = randomField(2)
+        # 7 spans, with lengths whose ratio is rounded to less than 7 by / or by //
+        for Lspan, Ltotal in [(83.7, 7 * 83.7), (0.1, 0.7)]:
+            assert Ltotal // Lspan < 7
+            link = {"Lspan": Lspan, "hz": Lspan / 2, "amp": "ideal"}
+            Eo = channel(Ei, manakovParams(Ltotal=Ltotal, **link))
+            ref = channel(Ei, manakovParams(Ltotal=7.5 * Lspan, saveSpanN=[7], **link))
+            assert np.any(Eo)
+            assert np.array_equal(Eo, ref)
 
     def test_dbp_inverts_the_propagation(self, device):
         ssf, dbp = manakovModels(device)

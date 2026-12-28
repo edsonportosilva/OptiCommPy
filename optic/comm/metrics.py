@@ -1620,48 +1620,32 @@ def condEntropyBit1D(y, const, bitMap, pX, i, sigma):
     return _condEntropyBit(y, 0.0, const, bitMap, pX, i, sigma, 1)
 
 
-def calcLinOSNR(
-    Ns,
-    Pin,
-    alpha,
-    Ls,
-    OSNRin,
-    NF=4.5,
-    Fc=193.1e12,
-    Bref=12.5e9,
-    lossIn=0,
-    lossOut=0,
-):
+def calcLinOSNR(Ptx, param=None):
     r"""
     Calculate the OSNR evolution in a multi-span fiber transmission system.
 
     Parameters
     ----------
-    Ns : int
-        Number of spans of fiber + EDFA.
-    Pin : scalar
-        Fiber launch power [dBm].
-    alpha : scalar
-        Fiber attenuation coefficient in dB/km.
-    Ls : scalar
-        Length of fiber spans in km.
-    OSNRin : scalar
-        OSNR at the input of the first span [dB].
-    NF : scalar, optional
-        Noise figure of the EDFA amplifiers [dB]. The default is 4.5.
-    Fc : scalar, optional
-        Optical central frequency. The default is 193.1e12.
-    Bref : scalar, optional
-        Reference bandwidth for OSNR measurement. The default is 12.5e9.
-    lossIn : scalar, optional
-        Extra loss before each EDFA in dB. The default is 0.
-    lossOut : scalar, optional
-        Extra loss after each EDFA in dB. The default is 0.
+    Ptx : scalar
+        Launch power per channel [dBm].
+    param : optic.utils.parameters object, optional
+        Parameters of the link, with the same names of :func:`optic.models.fiberGNmodels.GNmodelOSNR`:
+
+        - param.Ltotal : total link length [km][default: 800 km]
+        - param.Lspan : span length [km][default: 50 km]
+        - param.alpha : fiber attenuation parameter [dB/km][default: 0.2 dB/km]
+        - param.NF : amplifier noise figure [dB][default: 4.5 dB]
+        - param.Fc : central optical frequency [Hz][default: 193.1e12 Hz]
+        - param.Bref : reference bandwidth of the OSNR [Hz][default: 12.5e9 Hz]
+        - param.OSNRstart : OSNR at the input of the link [dB][default: np.inf, noiseless input]
+        - param.lossIn : extra loss before each EDFA [dB][default: 0 dB]
+        - param.lossOut : extra loss after each EDFA [dB][default: 0 dB]
 
     Returns
     -------
     OSNR : np.array
-        OSNR values in dB at the input of the link and after each span (Ns + 1 values).
+        OSNR values in dB at the input of the link and after each span (:math:`N_s + 1` values,
+        with :math:`N_s = \lfloor L_{total}/L_s\rfloor`).
 
     Notes
     -----
@@ -1700,6 +1684,15 @@ def calcLinOSNR(
     For a negligible input noise, the OSNR decreases by 3 dB each time the number of
     spans doubles.
 
+    Examples
+    --------
+    OSNR at the input of a link with 4 spans of 80 km, and after each one of them:
+
+    >>> param = parameters()
+    >>> param.Ltotal, param.Lspan, param.OSNRstart = 320, 80, 35
+    >>> np.round(calcLinOSNR(0, param), 1)
+    array([35. , 33.1, 31.7, 30.7, 29.9])
+
     References
     ----------
     [1] J. G. Proakis; M. Salehi, Communication Systems Engineering, 2nd Edition. Pearson, 2002.
@@ -1709,18 +1702,28 @@ def calcLinOSNR(
     [3] R. Schober, P. Bayvel, e F. D. Pasquale, “Analytical model for the calculation of the optical signal-to-noise ratio (SNR) of WDM EDFA chains”, Optical and Quantum Electronics, vol. 31, no 3, p. 237–241. 1999, doi: 10.1023/A:1006948826091.
 
     """
-    Psig = dBm2W(Pin)
-    PnoiseIn = Psig / dB2lin(OSNRin)  # noise at the input of the link
+    if param is None:
+        param = parameters()
+
+    # check input parameters
+    Ltotal = getattr(param, "Ltotal", 800)
+    Ls = getattr(param, "Lspan", 50)
+    OSNRstart = getattr(param, "OSNRstart", np.inf)
+    lossOut = getattr(param, "lossOut", 0)
+
+    # number of spans (the tolerance avoids the loss of a span due to rounding errors)
+    Ns = int(np.floor(Ltotal / Ls + 1e-9))
+
+    Psig = dBm2W(Ptx)
+    PnoiseIn = Psig / dB2lin(OSNRstart)  # noise at the input of the link
 
     # ASE noise accumulated after each span, referred to the input of the fiber
-    param = parameters()
-    param.Ltotal, param.Lspan, param.alpha = Ls, Ls, alpha  # link with a single span
-    param.NF, param.Fc, param.Bref = NF, Fc, Bref
-    param.lossIn, param.lossOut = lossIn, lossOut
-    Pase = np.arange(1, Ns + 1) * aseNyquistWDM(param) / dB2lin(lossOut)
+    paramSpan = param.copy()
+    paramSpan.Ltotal = paramSpan.Lspan = Ls  # link with a single span
+    Pase = np.arange(1, Ns + 1) * aseNyquistWDM(paramSpan) / dB2lin(lossOut)
 
     OSNR = np.zeros(Ns + 1)
-    OSNR[0] = OSNRin
+    OSNR[0] = OSNRstart
     OSNR[1:] = lin2dB(Psig / (PnoiseIn + Pase))  # Eq. (3)
 
     return OSNR

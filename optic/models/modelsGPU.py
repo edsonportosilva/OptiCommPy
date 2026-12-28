@@ -218,7 +218,9 @@ def ssfm(Ei, param):
     param.NF = getattr(param, "NF", 4.5)
     param.seed = getattr(param, "seed", None)
     param.prgsBar = getattr(param, "prgsBar", True)
-    param.saveSpanN = getattr(param, "saveSpanN", [param.Ltotal // param.Lspan])
+    # last span (the tolerance avoids the loss of a span due to rounding errors)
+    lastSpan = int(np.floor(param.Ltotal / param.Lspan + 1e-9))
+    param.saveSpanN = getattr(param, "saveSpanN", [lastSpan])
     param.returnParameters = getattr(param, "returnParameters", False)
 
     Ltotal = param.Ltotal
@@ -236,7 +238,8 @@ def ssfm(Ei, param):
     saveSpanN = param.saveSpanN
     returnParameters = param.returnParameters
 
-    Nspans = int(np.floor(Ltotal / Lspan))
+    # number of spans (the tolerance avoids the loss of a span due to rounding errors)
+    Nspans = int(np.floor(Ltotal / Lspan + 1e-9))
     Nsteps = int(np.floor(Lspan / hz))
 
     # channel parameters
