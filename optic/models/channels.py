@@ -267,7 +267,8 @@ def ssfm(Ei, param=None):
     Nfft = len(Ei)
     omega = 2 * np.pi * Fs * fftfreq(Nfft)
 
-    Nspans = int(np.floor(Ltotal / Lspan))
+    # number of spans (the tolerance avoids the loss of a span due to rounding errors)
+    Nspans = int(np.floor(Ltotal / Lspan + 1e-9))
 
     # independent noise seeds for each span
     if seed is not None:
@@ -411,7 +412,7 @@ def manakovSSF(Ei, param):
     # independent noise seeds for each span and polarization
     seeds = None
     if param.seed is not None:
-        Nspans = int(np.floor(param.Ltotal / param.Lspan))
+        Nspans = int(np.floor(param.Ltotal / param.Lspan + 1e-9))
         seeds = iter(np.random.SeedSequence(param.seed).generate_state(2 * Nspans))
 
     amplifier = partial(_amplifyPolarization, paramAmp=paramAmp, seeds=seeds)

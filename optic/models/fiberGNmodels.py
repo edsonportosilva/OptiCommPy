@@ -130,7 +130,8 @@ def GNmodelNyquistWDM(Ptx, param):
     Fc = getattr(param, "Fc", 193.1e12)
     Bref = getattr(param, "Bref", 12.5e9)
 
-    Ns = np.floor(np.divide(Ltotal, Ls))  # number of spans
+    # number of spans (the tolerance avoids the loss of a span due to rounding errors)
+    Ns = np.floor(np.divide(Ltotal, Ls) + 1e-9)
 
     # The lengths are in km and the frequencies in Hz. With the wavelength in km and c in
     # km/s, the value of D in ps/nm/km is the same in s/km², so that beta2 is given in s²/km.
@@ -330,7 +331,8 @@ def aseNyquistWDM(param):
     lossIn = getattr(param, "lossIn", 0)
     lossOut = getattr(param, "lossOut", 0)
 
-    Ns = np.floor(np.divide(Ltotal, Ls))  # number of spans
+    # number of spans (the tolerance avoids the loss of a span due to rounding errors)
+    Ns = np.floor(np.divide(Ltotal, Ls) + 1e-9)
 
     G = dB2lin(alpha * Ls + lossIn + lossOut)  # gain of the amplifiers (linear)
     nsp = (G * dB2lin(NF) - 1) / (2 * (G - 1))  # spontaneous emission factor
@@ -557,7 +559,8 @@ def EGNmodelSpectrum(f, param):
     gridDensity = getattr(param, "gridDensity", 1)
 
     f = np.atleast_1d(np.asarray(f, dtype=np.float64))
-    Ns = int(np.floor(Ltotal / Ls))  # number of spans
+    # number of spans (the tolerance avoids the loss of a span due to rounding errors)
+    Ns = int(np.floor(Ltotal / Ls + 1e-9))
 
     # with the wavelength in km and c in km/s, beta2 is given in s²/km
     c_kms = const.c / 1e3  # speed of light (vacuum) in km/s

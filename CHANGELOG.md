@@ -55,6 +55,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- **Channel models:** `ssfm`, `manakovSSF` and `manakovDBP` (CPU and GPU) and the GN and EGN models no longer lose a span because of rounding errors in `Ltotal/Lspan`, e.g. with 7 spans of 83.7 km.
 - **Metrics:** `monteCarloMI` and `monteCarloGMI` underestimated the MI and the GMI for low SNR (e.g. by 0.02 bits for 16-QAM with an SNR of 8 dB), since the received symbols, including the noise, were normalized to unit power.
 - **Metrics:** the MI estimated by `monteCarloMI` and `calcMI` could be larger than the entropy of the constellation at high SNR (e.g. 4.001 bits for 16-QAM), since the normalized transmitted symbols were slightly different from the ones of the constellation.
 - **Metrics:** the SNR estimated by `fastBERcalc` was too high for low SNR (e.g. by 0.3 dB for an SNR of 10 dB and by 0.7 dB for 6 dB), since the received symbols, including the noise, were normalized to unit power. Now the gain is estimated by the least squares method, and the SNR does not depend on a constant gain or phase rotation. The BER and the SER do not change.
