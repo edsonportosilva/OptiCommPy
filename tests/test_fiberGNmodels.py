@@ -34,7 +34,7 @@ class TestGNmodel:
     @pytest.mark.parametrize("model", ["GN", "EGN"])
     def test_osnr_is_ase_limited_at_low_power(self, model):
         OSNR, _, _ = GNmodelOSNR(np.array([-20.0]), linkParam(Nch=11, model=model))
-        expected = calcLinOSNR(10, -20, 0.2, 80, np.inf)[-1]
+        expected = calcLinOSNR(-20, linkParam())[-1]
         assert 10 * np.log10(OSNR[0]) == pytest.approx(expected, abs=0.01)
 
     @pytest.mark.parametrize(

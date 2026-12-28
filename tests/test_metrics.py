@@ -33,6 +33,7 @@ from optic.comm.metrics import (
 from optic.comm.modulation import grayMapping, modulateGray
 from optic.dsp.core import firFilter, lowPassFIR, pnorm
 from optic.models.channels import awgn
+from optic.models.fiberGNmodels import GNmodelOSNR
 from optic.utils import dec2bitarray, parameters
 
 
@@ -537,19 +538,44 @@ class TestCalcTDECQ:
 
 
 class TestOSNR:
-    def test_calcLinOSNR_accepts_positional_frequency_and_bandwidth(self):
-        # regression test: the extra losses must not shift NF, Fc and Bref
-        OSNR = calcLinOSNR(10, 0, 0.2, 80, 35, 4.5, 193.1e12, 12.5e9)
-        assert np.allclose(OSNR, calcLinOSNR(10, 0, 0.2, 80, 35))
+    def linkParam(self, **kwargs):
+        """Parameters of a link with 10 spans of 80 km."""
+        param = parameters()
+        param.Ltotal, param.Lspan, param.OSNRstart = 800, 80, 35
+        for name, value in kwargs.items():
+            setattr(param, name, value)
+        return param
+
+    def test_calcLinOSNR_default_parameters(self):
+        param = self.linkParam(Lspan=50, OSNRstart=np.inf, alpha=0.2, NF=4.5)
+        param.Fc, param.Bref = 193.1e12, 12.5e9
+        OSNR = calcLinOSNR(0)
+        assert len(OSNR) == 17  # input of the link and 16 spans
+        assert np.array_equal(OSNR, calcLinOSNR(0, param))
+
+    def test_calcLinOSNR_agrees_with_the_model_of_the_link(self):
+        # without nonlinearity, GNmodelOSNR gives the OSNR after the last span
+        param = self.linkParam(gamma=0, model="GN", NF=6, lossIn=2, lossOut=3)
+        expected = 10 * np.log10(GNmodelOSNR(-1, param)[0])
+        assert calcLinOSNR(-1, param)[-1] == pytest.approx(expected)
+        assert param.Ltotal == 800  # the input is not changed
+
+    @pytest.mark.parametrize("model", ["GN", "EGN"])
+    def test_no_span_is_lost_due_to_rounding_errors(self, model):
+        assert 7 * 83.7 / 83.7 < 7
+        param = self.linkParam(Lspan=83.7, Ltotal=7 * 83.7, model=model)
+        longer = self.linkParam(Lspan=83.7, Ltotal=7.5 * 83.7, model=model)
+        assert len(calcLinOSNR(0, param)) == 8
+        assert np.array_equal(GNmodelOSNR(0, param), GNmodelOSNR(0, longer))
 
     def test_extra_losses_reduce_the_osnr(self):
-        ref = calcLinOSNR(10, 0, 0.2, 80, 35)
-        assert np.all(calcLinOSNR(10, 0, 0.2, 80, 35, lossIn=3)[1:] < ref[1:])
-        assert np.all(calcLinOSNR(10, 0, 0.2, 80, 35, lossOut=3)[1:] < ref[1:])
+        ref = calcLinOSNR(0, self.linkParam())
+        assert np.all(calcLinOSNR(0, self.linkParam(lossIn=3))[1:] < ref[1:])
+        assert np.all(calcLinOSNR(0, self.linkParam(lossOut=3))[1:] < ref[1:])
 
     def test_recursive_osnr_matches_the_closed_form(self):
         Ns, Pin, OSNRin, NF, lossOut = 10, 0, 35, 4.5, 3
-        OSNR = calcLinOSNR(Ns, Pin, 0.2, 80, OSNRin, NF, lossIn=2, lossOut=lossOut)
+        OSNR = calcLinOSNR(Pin, self.linkParam(NF=NF, lossIn=2, lossOut=lossOut))
         G = 10 ** ((0.2 * 80 + 2 + lossOut) / 10)
         Pase = (G * 10 ** (NF / 10) - 1) * const.h * 193.1e12 * 12.5e9 / 1e-3
         Pn = Ns * Pase + 10 ** ((Pin - OSNRin + lossOut) / 10)
