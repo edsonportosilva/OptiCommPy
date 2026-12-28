@@ -1272,7 +1272,9 @@ def adc(sigIn, param):
         ) + 1j * clockSamplingInterp(np.imag(sigIn), inFs, outFs, jitter)
 
         # clipping to [Vmin, Vmax]
-        sigOut = np.clip(sigOut, Vmin + 1j * Vmin, Vmax + 1j * Vmax)
+        sigOut = np.clip(np.real(sigOut), Vmin, Vmax) + 1j * np.clip(
+            np.imag(sigOut), Vmin, Vmax
+        )
 
         # Uniform quantization of the signal according to the number of bits of the ADC
         sigOut = quantizer(np.real(sigOut), nBits, Vmax, Vmin) + 1j * quantizer(
