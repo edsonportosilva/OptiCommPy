@@ -12,53 +12,54 @@ Gaussian noise (GN) models of the optical fiber (:mod:`optic.models.fiberGNmodel
    GNmodelOSNR              -- Calculate the OSNR of a Nyquist WDM link as a function of the launch power
    EGNmodelSpectrum         -- Power spectral density of the nonlinear interference with the EGN model
    linkFunctionTable        -- Tabulate the integrals of the link function of the EGN model
+   gaussLegendre            -- Calculate the nodes and weights of the Gauss-Legendre quadrature
 """
 
 """Gaussian noise (GN) and enhanced Gaussian noise (EGN) models of the optical fiber."""
+import copy
+import logging as logg
+
 import numpy as np
 import scipy.constants as const
+from numba import njit, prange
 
 from optic.comm.modulation import excessMoments, grayMapping
 from optic.utils import dB2lin, dBm2W, parameters
 
 
-def GNmodelNyquistWDM(Bch, Nch, wdmGridSpacing, alpha, gamma, Ls, Ns, Ptx, D, Bref, Fc):
+def GNmodelNyquistWDM(Ptx, param):
     r"""
     Calculate the nonlinear interference power of a Nyquist WDM link with the GN model.
 
     Parameters
     ----------
-    Bch : scalar
-        Bandwidth of each channel [Hz] (equal to the symbol rate for Nyquist pulses).
-    Nch : int
-        Number of WDM channels.
-    wdmGridSpacing : scalar
-        Channel spacing [Hz].
-    alpha : scalar
-        Fiber attenuation coefficient [dB/km].
-    gamma : scalar
-        Fiber nonlinear coefficient [1/W/km].
-    Ls : scalar
-        Span length [km].
-    Ns : int or np.array
-        Number of spans.
     Ptx : scalar or np.array
         Launch power per channel [dBm].
-    D : scalar
-        Fiber dispersion parameter [ps/nm/km].
-    Bref : scalar
-        Reference noise bandwidth [Hz].
-    Fc : scalar
-        Central optical frequency [Hz].
+    param : optic.utils.parameters object
+        Parameters of the WDM signal and of the link:
+
+        - param.Bch : bandwidth of each channel (equal to the symbol rate for Nyquist pulses) [Hz][default: 32e9 Hz]
+        - param.Nch : number of WDM channels [default: 5]
+        - param.wdmGridSpacing : channel spacing [Hz][default: 50e9 Hz]
+        - param.Ltotal : total link length, scalar or np.array [km][default: 800 km]
+        - param.Lspan : span length [km][default: 50 km]
+        - param.alpha : fiber attenuation parameter [dB/km][default: 0.2 dB/km]
+        - param.D : chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
+        - param.gamma : fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
+        - param.Fc : central optical frequency [Hz][default: 193.1e12 Hz]
+        - param.Bref : reference noise bandwidth [Hz][default: 12.5e9 Hz]
 
     Returns
     -------
     Pnli : scalar or np.array
         Power of the nonlinear interference noise [W] in the bandwidth Bref,
-        accumulated over Ns spans.
+        accumulated over the spans of the link.
 
     Notes
     -----
+    The number of spans is :math:`N_s = \lfloor L_{total}/L_s\rfloor`. If ``param.Ltotal`` is an array, the
+    NLI is calculated for each length of the link.
+
     In uncompensated links, the nonlinear interference (NLI) behaves approximately as additive
     Gaussian noise. For :math:`N_{ch}` channels with rectangular spectra of bandwidth
     :math:`B_{ch}`, launch power :math:`P` and spacing :math:`\Delta f`, the power of the NLI
@@ -104,8 +105,10 @@ def GNmodelNyquistWDM(Bch, Nch, wdmGridSpacing, alpha, gamma, Ls, Ns, Ptx, D, Br
     NLI power, in dBm, of a link with 10 spans of 80 km and 11 channels of 32 GBd, for the
     launch powers of 0 and 1 dBm per channel. The NLI increases by 3 dB per dB:
 
-    >>> Pnli = GNmodelNyquistWDM(32e9, 11, 37.5e9, 0.2, 1.3, 80, 10, np.array([0, 1]),
-    ...                          16, 12.5e9, 193.1e12)
+    >>> param = parameters()
+    >>> param.Nch, param.wdmGridSpacing = 11, 37.5e9
+    >>> param.Ltotal, param.Lspan = 800, 80
+    >>> Pnli = GNmodelNyquistWDM(np.array([0, 1]), param)
     >>> np.round(10 * np.log10(Pnli / 1e-3), 2)
     array([-23.88, -20.88])
 
@@ -115,6 +118,20 @@ def GNmodelNyquistWDM(Bch, Nch, wdmGridSpacing, alpha, gamma, Ls, Ns, Ptx, D, Br
 
     [2] P. Poggiolini, “The GN Model of Non-Linear Propagation in Uncompensated Coherent Optical Systems”, Journal of Lightwave Technology, vol. 30, nº 24, p. 3857–3879, dez. 2012, doi: 10.1109/JLT.2012.2217729.
     """
+    # check input parameters
+    Bch = getattr(param, "Bch", 32e9)
+    Nch = getattr(param, "Nch", 5)
+    wdmGridSpacing = getattr(param, "wdmGridSpacing", 50e9)
+    Ltotal = getattr(param, "Ltotal", 800)
+    Ls = getattr(param, "Lspan", 50)
+    alpha = getattr(param, "alpha", 0.2)
+    D = getattr(param, "D", 16)
+    gamma = getattr(param, "gamma", 1.3)
+    Fc = getattr(param, "Fc", 193.1e12)
+    Bref = getattr(param, "Bref", 12.5e9)
+
+    Ns = np.floor(np.divide(Ltotal, Ls))  # number of spans
+
     # The lengths are in km and the frequencies in Hz. With the wavelength in km and c in
     # km/s, the value of D in ps/nm/km is the same in s/km², so that beta2 is given in s²/km.
     c_kms = const.c / 1e3  # speed of light (vacuum) in km/s
@@ -152,62 +169,38 @@ def GNmodelNyquistWDM(Bch, Nch, wdmGridSpacing, alpha, gamma, Ls, Ns, Ptx, D, Br
     return Ns ** (1 + epsilon) * psdNLI * Bref
 
 
-def EGNmodelNyquistWDM(
-    Bch,
-    Nch,
-    wdmGridSpacing,
-    alpha,
-    gamma,
-    Ls,
-    Ns,
-    Ptx,
-    D,
-    Bref,
-    Fc,
-    M=None,
-    constType="qam",
-    px=None,
-):
+def EGNmodelNyquistWDM(Ptx, param):
     r"""
     Calculate the nonlinear interference power of a Nyquist WDM link with the EGN model.
 
     Parameters
     ----------
-    Bch : scalar
-        Bandwidth of each channel [Hz] (equal to the symbol rate for Nyquist pulses).
-    Nch : int
-        Number of WDM channels.
-    wdmGridSpacing : scalar
-        Channel spacing [Hz], not lower than Bch.
-    alpha : scalar
-        Fiber attenuation coefficient [dB/km].
-    gamma : scalar
-        Fiber nonlinear coefficient [1/W/km].
-    Ls : scalar
-        Span length [km].
-    Ns : int or np.array
-        Number of spans.
     Ptx : scalar or np.array
         Launch power per channel [dBm].
-    D : scalar
-        Fiber dispersion parameter [ps/nm/km].
-    Bref : scalar
-        Reference noise bandwidth [Hz].
-    Fc : scalar
-        Central optical frequency [Hz].
-    M : int, optional
-        Order of the modulation format of the channels. It is required, unless constType is 'gaussian'.
-    constType : string, optional
-        Modulation type (see :func:`optic.comm.modulation.grayMapping`), or 'gaussian' for symbols with
-        Gaussian distribution. The default is 'qam'.
-    px : np.array, optional
-        Probabilities of the symbols. If None, a uniform distribution is used.
+    param : optic.utils.parameters object
+        Parameters of the WDM signal and of the link:
+
+        - param.Bch : bandwidth of each channel (equal to the symbol rate for Nyquist pulses) [Hz][default: 32e9 Hz]
+        - param.Nch : number of WDM channels [default: 5]
+        - param.wdmGridSpacing : channel spacing, not lower than Bch [Hz][default: 50e9 Hz]
+        - param.Ltotal : total link length, scalar or np.array [km][default: 800 km]
+        - param.Lspan : span length [km][default: 50 km]
+        - param.alpha : fiber attenuation parameter [dB/km][default: 0.2 dB/km]
+        - param.D : chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
+        - param.gamma : fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
+        - param.Fc : central optical frequency [Hz][default: 193.1e12 Hz]
+        - param.Bref : reference noise bandwidth [Hz][default: 12.5e9 Hz]
+        - param.M : order of the modulation format, not used if constType is 'gaussian' [default: 16]
+        - param.constType : modulation type (see :func:`optic.comm.modulation.grayMapping`), or 'gaussian' for symbols with Gaussian distribution [default: 'qam']
+        - param.px : probabilities of the symbols. If None, a uniform distribution is used [default: None]
+        - param.gridDensity : multiplies the number of points of the numerical integrations [default: 1]
 
     Returns
     -------
     Pnli : scalar or np.array
         Power of the nonlinear interference noise [W] in the bandwidth Bref,
-        accumulated over Ns spans.
+        accumulated over the spans of the link. If a parameter is invalid, the error is logged
+        and None is returned.
 
     Notes
     -----
@@ -226,7 +219,7 @@ def EGNmodelNyquistWDM(
 
     Differently from :func:`GNmodelNyquistWDM`, which uses closed-form expressions and the power spectral
     density at the center of the channel, the NLI is averaged over the bandwidth of the channel, as it is
-    by a matched filter. With constType = 'gaussian', the result is the numerical integration of the GN model.
+    by a matched filter. With ``param.constType = 'gaussian'``, the result is the numerical integration of the GN model.
 
     The model assumes identical spans, whose loss is exactly compensated by EDFAs, two
     polarizations with independent symbols and channels with rectangular spectra, equal powers and equal modulation
@@ -240,9 +233,12 @@ def EGNmodelNyquistWDM(
     NLI power, in dBm, of a link with 10 spans of 80 km and 11 channels of 32 GBd, with launch power of
     0 dBm per channel, for QPSK, 64-QAM and Gaussian symbols:
 
-    >>> link = (32e9, 11, 37.5e9, 0.2, 1.3, 80, 10, 0, 16, 12.5e9, 193.1e12)
-    >>> Pnli = [EGNmodelNyquistWDM(*link, M=4), EGNmodelNyquistWDM(*link, M=64),
-    ...         EGNmodelNyquistWDM(*link, constType="gaussian")]
+    >>> param = parameters()
+    >>> param.Nch, param.wdmGridSpacing = 11, 37.5e9
+    >>> param.Ltotal, param.Lspan = 800, 80
+    >>> Pnli = []
+    >>> for param.M, param.constType in [(4, "qam"), (64, "qam"), (None, "gaussian")]:
+    ...     Pnli.append(EGNmodelNyquistWDM(0, param))
     >>> np.round(10 * np.log10(np.array(Pnli) / 1e-3), 1)
     array([-26.5, -25.5, -24.1])
 
@@ -250,65 +246,61 @@ def EGNmodelNyquistWDM(
     ----------
     [1] A. Carena, G. Bosco, V. Curri, Y. Jiang, P. Poggiolini, e F. Forghieri, “EGN model of non-linear fiber propagation”, Optics Express, vol. 22, nº 13, p. 16335–16362, jun. 2014, doi: 10.1364/OE.22.016335.
     """
+    # check input parameters
+    Bch = getattr(param, "Bch", 32e9)
+    wdmGridSpacing = getattr(param, "wdmGridSpacing", 50e9)
+    Ltotal = getattr(param, "Ltotal", 800)
+    Bref = getattr(param, "Bref", 12.5e9)
+    M = getattr(param, "M", 16)
+    constType = getattr(param, "constType", "qam")
+    px = getattr(param, "px", None)
+
     if wdmGridSpacing < Bch:
-        raise ValueError("The channel spacing should not be lower than the channel bandwidth.")
+        logg.error("The channel spacing should not be lower than the channel bandwidth.")
+        return None
 
     if constType.lower() == "gaussian":
         excessM4, excessM6 = 0, 0
-    elif M is None:
-        raise ValueError("The EGN model requires the order M of the modulation format.")
     else:
         excessM4, excessM6 = excessMoments(grayMapping(M, constType), px)
 
-    # with the wavelength in km and c in km/s, beta2 is given in s²/km
-    c_kms = const.c / 1e3  # speed of light (vacuum) in km/s
-    wavelength = c_kms / Fc  # in km
-    beta2 = -(D * wavelength**2) / (2 * np.pi * c_kms)
-    alpha = alpha / (10 * np.log10(np.e))  # power attenuation coefficient in 1/km
-
     # average over the bandwidth of the channel, with Gauss-Legendre quadrature
-    nodes, weights = np.polynomial.legendre.leggauss(12)
+    nodes, weights = gaussLegendre(12)
 
     # power spectral density of the NLI for a launch power of 1 W
-    psdNLI = np.zeros(np.shape(Ns))
-    for indSpan, nSpans in np.ndenumerate(Ns):
-        coeffGN, coeffM4, coeffM6 = EGNmodelSpectrum(
-            nodes * Bch / 2, Bch, Nch, wdmGridSpacing, alpha, beta2, gamma, Ls, int(nSpans)
-        )
+    paramLink = copy.copy(param)  # keep the input object unchanged
+    psdNLI = np.zeros(np.shape(Ltotal))
+    for indLink, paramLink.Ltotal in np.ndenumerate(Ltotal):
+        coeffGN, coeffM4, coeffM6 = EGNmodelSpectrum(nodes * Bch / 2, paramLink)
         coeffEGN = coeffGN + excessM4 * coeffM4 + excessM6 * coeffM6
-        psdNLI[indSpan] = np.sum(weights * coeffEGN) / 2
+        psdNLI[indLink] = np.sum(weights * coeffEGN) / 2
 
     return psdNLI[()] * dBm2W(Ptx) ** 3 * Bref
 
 
-def aseNyquistWDM(alpha, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
+def aseNyquistWDM(param):
     r"""
     Calculate the accumulated ASE noise power in a multi-span EDFA link.
 
     Parameters
     ----------
-    alpha : scalar
-        Fiber attenuation coefficient [dB/km].
-    Ls : scalar
-        Span length [km].
-    Ns : int or np.array
-        Number of spans.
-    NF : scalar
-        Amplifier noise figure [dB].
-    Bref : scalar
-        Reference noise bandwidth [Hz].
-    Fc : scalar
-        Central optical frequency [Hz].
-    lossIn : scalar, optional
-        Extra loss before the EDFA [dB]. The default is 0.
-    lossOut : scalar, optional
-        Extra loss after the EDFA [dB]. The default is 0.
+    param : optic.utils.parameters object
+        Parameters of the link:
+
+        - param.Ltotal : total link length, scalar or np.array [km][default: 800 km]
+        - param.Lspan : span length [km][default: 50 km]
+        - param.alpha : fiber attenuation parameter [dB/km][default: 0.2 dB/km]
+        - param.NF : amplifier noise figure [dB][default: 4.5 dB]
+        - param.Fc : central optical frequency [Hz][default: 193.1e12 Hz]
+        - param.Bref : reference noise bandwidth [Hz][default: 12.5e9 Hz]
+        - param.lossIn : extra loss before each EDFA [dB][default: 0 dB]
+        - param.lossOut : extra loss after each EDFA [dB][default: 0 dB]
 
     Returns
     -------
     Pase : scalar or np.array
         ASE noise power [W] in the bandwidth Bref, in two polarizations,
-        accumulated over Ns spans.
+        accumulated over the spans of the link.
 
     Notes
     -----
@@ -322,12 +314,24 @@ def aseNyquistWDM(alpha, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
 
     where :math:`G` and :math:`NF` are the gain and the noise figure in linear scale,
     :math:`n_{sp}` is the spontaneous emission factor and :math:`h\nu` is the energy of the
-    photon at the frequency `Fc`.
+    photon at the frequency ``param.Fc``.
 
     References
     ----------
     [1] R.-J. Essiambre, G. Kramer, P. J. Winzer, G. J. Foschini, e B. Goebel, “Capacity Limits of Optical Fiber Networks”, Journal of Lightwave Technology, vol. 28, nº 4, p. 662–701, fev. 2010, doi: 10.1109/JLT.2009.2039464.
     """
+    # check input parameters
+    Ltotal = getattr(param, "Ltotal", 800)
+    Ls = getattr(param, "Lspan", 50)
+    alpha = getattr(param, "alpha", 0.2)
+    NF = getattr(param, "NF", 4.5)
+    Fc = getattr(param, "Fc", 193.1e12)
+    Bref = getattr(param, "Bref", 12.5e9)
+    lossIn = getattr(param, "lossIn", 0)
+    lossOut = getattr(param, "lossOut", 0)
+
+    Ns = np.floor(np.divide(Ltotal, Ls))  # number of spans
+
     G = dB2lin(alpha * Ls + lossIn + lossOut)  # gain of the amplifiers (linear)
     nsp = (G * dB2lin(NF) - 1) / (2 * (G - 1))  # spontaneous emission factor
 
@@ -337,62 +341,35 @@ def aseNyquistWDM(alpha, Ls, Ns, NF, Bref, Fc, lossIn=0, lossOut=0):
     return 2 * Ns * psdASE * Bref
 
 
-def GNmodelOSNR(
-    Bch,
-    Nch,
-    wdmGridSpacing,
-    Ptx,
-    paramCh=None,
-    Bref=12.5e9,
-    OSNRstart=np.inf,
-    lossIn=0,
-    lossOut=0,
-    model="GN",
-    M=None,
-    constType="qam",
-    px=None,
-):
+def GNmodelOSNR(Ptx, param=None):
     r"""
     Calculate the OSNR of a Nyquist WDM link as a function of launch power.
 
     Parameters
     ----------
-    Bch : scalar
-        Bandwidth of each channel [Hz] (equal to the symbol rate for Nyquist pulses).
-    Nch : int
-        Number of WDM channels.
-    wdmGridSpacing : scalar
-        Channel spacing [Hz].
     Ptx : scalar or np.array
-        Launch powers per channel [dBm].
-    paramCh : optic.utils.parameters object, optional
-        Channel parameters:
+        Launch power per channel [dBm].
+    param : optic.utils.parameters object, optional
+        Parameters of the WDM signal and of the link:
 
-        - paramCh.Ltotal : total link length [km][default: 800 km]
-        - paramCh.Lspan : span length [km][default: 50 km]
-        - paramCh.alpha : fiber attenuation parameter [dB/km][default: 0.2 dB/km]
-        - paramCh.D : chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
-        - paramCh.gamma : fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
-        - paramCh.Fc : central optical frequency [Hz][default: 193.1e12 Hz]
-        - paramCh.NF : amplifier noise figure [dB][default: 4.5 dB]
-    Bref : scalar, optional
-        Reference noise bandwidth [Hz]. The default is 12.5e9.
-    OSNRstart : scalar, optional
-        OSNR at the input of the link [dB]. The default is np.inf (noiseless input).
-    lossIn : scalar, optional
-        Extra loss before each EDFA [dB]. The default is 0.
-    lossOut : scalar, optional
-        Extra loss after each EDFA [dB]. The default is 0.
-    model : string, optional
-        Model of the nonlinear interference: 'GN' (closed-form expressions, independent
-        of the modulation format) or 'EGN' (numerical integration, with the statistics of the
-        modulation format). The default is 'GN'.
-    M : int, optional
-        Order of the modulation format. Required by the EGN model.
-    constType : string, optional
-        Modulation type, used by the EGN model. The default is 'qam'.
-    px : np.array, optional
-        Probabilities of the symbols, used by the EGN model. If None, a uniform distribution is used.
+        - param.Bch : bandwidth of each channel (equal to the symbol rate for Nyquist pulses) [Hz][default: 32e9 Hz]
+        - param.Nch : number of WDM channels [default: 5]
+        - param.wdmGridSpacing : channel spacing [Hz][default: 50e9 Hz]
+        - param.Ltotal : total link length [km][default: 800 km]
+        - param.Lspan : span length [km][default: 50 km]
+        - param.alpha : fiber attenuation parameter [dB/km][default: 0.2 dB/km]
+        - param.D : chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
+        - param.gamma : fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
+        - param.NF : amplifier noise figure [dB][default: 4.5 dB]
+        - param.Fc : central optical frequency [Hz][default: 193.1e12 Hz]
+        - param.Bref : reference noise bandwidth [Hz][default: 12.5e9 Hz]
+        - param.OSNRstart : OSNR at the input of the link [dB][default: np.inf, noiseless input]
+        - param.lossIn : extra loss before each EDFA [dB][default: 0 dB]
+        - param.lossOut : extra loss after each EDFA [dB][default: 0 dB]
+        - param.model : model of the nonlinear interference, 'EGN' (numerical integration, with the statistics of the modulation format) or 'GN' (closed-form expressions, independent of the modulation format) [default: 'EGN']
+        - param.M : order of the modulation format, used by the EGN model [default: 16]
+        - param.constType : modulation type (see :func:`optic.comm.modulation.grayMapping`), or 'gaussian' for symbols with Gaussian distribution, used by the EGN model [default: 'qam']
+        - param.px : probabilities of the symbols, used by the EGN model. If None, a uniform distribution is used [default: None]
 
     Returns
     -------
@@ -402,6 +379,8 @@ def GNmodelOSNR(
         Nonlinear interference noise power [W] for each launch power.
     Pase : np.array
         ASE noise power [W] for each launch power.
+
+    If a parameter is invalid, the error is logged and None is returned.
 
     Notes
     -----
@@ -416,7 +395,7 @@ def GNmodelOSNR(
     where :math:`P` is the launch power per channel, :math:`P_{NLI}` is given by
     :func:`GNmodelNyquistWDM` or :func:`EGNmodelNyquistWDM`, :math:`P_{ASE}` is given by :func:`aseNyquistWDM`,
     :math:`\mathrm{OSNR}_0` is the OSNR at the input of the link and :math:`A_{out}` is the
-    extra loss after the amplifiers (`lossOut`), in linear scale. As :math:`P_{NLI} \propto P^3`,
+    extra loss after the amplifiers (``param.lossOut``), in linear scale. As :math:`P_{NLI} \propto P^3`,
     the OSNR has a maximum at the launch power for which :math:`P_{ASE} = 2A_{out}P_{NLI}`
     ([1], Eq. (29)), if the noise at the input of the link is negligible or proportional to the
     launch power.
@@ -427,14 +406,16 @@ def GNmodelOSNR(
     Examples
     --------
     SNR, in dB, of a link with 10 spans of 80 km, 11 channels of 32 GBd and launch power of 0 dBm per
-    channel, with the GN model and with the EGN model for 16-QAM:
+    channel, with the EGN model for 16-QAM (default) and with the GN model:
 
-    >>> paramCh = parameters()
-    >>> paramCh.Ltotal, paramCh.Lspan = 800, 80
-    >>> OSNRgn, _, _ = GNmodelOSNR(32e9, 11, 37.5e9, 0, paramCh)
-    >>> OSNRegn, _, _ = GNmodelOSNR(32e9, 11, 37.5e9, 0, paramCh, model="EGN", M=16)
-    >>> np.round(10 * np.log10(np.array([OSNRgn, OSNRegn]) * 12.5e9 / 32e9), 1)
-    array([18.2, 19.4])
+    >>> param = parameters()
+    >>> param.Nch, param.wdmGridSpacing = 11, 37.5e9
+    >>> param.Ltotal, param.Lspan = 800, 80
+    >>> OSNRegn, _, _ = GNmodelOSNR(0, param)
+    >>> param.model = "GN"
+    >>> OSNRgn, _, _ = GNmodelOSNR(0, param)
+    >>> np.round(10 * np.log10(np.array([OSNRegn, OSNRgn]) * 12.5e9 / 32e9), 1)
+    array([19.4, 18.2])
 
     References
     ----------
@@ -442,34 +423,31 @@ def GNmodelOSNR(
 
     [2] R.-J. Essiambre, G. Kramer, P. J. Winzer, G. J. Foschini, e B. Goebel, “Capacity Limits of Optical Fiber Networks”, Journal of Lightwave Technology, vol. 28, nº 4, p. 662–701, fev. 2010, doi: 10.1109/JLT.2009.2039464.
     """
-    if paramCh is None:
-        paramCh = parameters()
+    if param is None:
+        param = parameters()
 
     # check input parameters
-    Ltotal = getattr(paramCh, "Ltotal", 800)
-    Ls = getattr(paramCh, "Lspan", 50)
-    alpha = getattr(paramCh, "alpha", 0.2)
-    D = getattr(paramCh, "D", 16)
-    gamma = getattr(paramCh, "gamma", 1.3)
-    Fc = getattr(paramCh, "Fc", 193.1e12)
-    NF = getattr(paramCh, "NF", 4.5)
+    OSNRstart = getattr(param, "OSNRstart", np.inf)
+    lossOut = getattr(param, "lossOut", 0)
+    model = getattr(param, "model", "EGN")
 
-    Ns = Ltotal // Ls  # number of spans
     Ptx = np.asarray(Ptx, dtype=np.float64)
 
     # powers at the input of the fiber: signal, noise at the input of the link and NLI
     Psig = dBm2W(Ptx)
     PnoiseIn = Psig / dB2lin(OSNRstart)
-    link = (Bch, Nch, wdmGridSpacing, alpha, gamma, Ls, Ns, Ptx, D, Bref, Fc)
     if model.upper() == "GN":
-        Pnli = GNmodelNyquistWDM(*link)
+        Pnli = GNmodelNyquistWDM(Ptx, param)
     elif model.upper() == "EGN":
-        Pnli = EGNmodelNyquistWDM(*link, M, constType, px)
+        Pnli = EGNmodelNyquistWDM(Ptx, param)
+        if Pnli is None:  # invalid parameters
+            return None
     else:
-        raise ValueError("The model should be 'GN' or 'EGN'.")
+        logg.error("The model should be 'GN' or 'EGN'.")
+        return None
 
     # power at the output of the EDFA (it does not depend on the launch power)
-    Pase = aseNyquistWDM(alpha, Ls, Ns, NF, Bref, Fc, lossIn, lossOut) * np.ones_like(Ptx)
+    Pase = aseNyquistWDM(param) * np.ones_like(Ptx)
 
     # OSNR at the output of the last EDFA, Eq. (1): the launch power is measured after
     # the output loss, hence the powers at the output of the EDFA are Aout times higher
@@ -479,9 +457,7 @@ def GNmodelOSNR(
     return OSNR, Pnli, Pase
 
 
-def EGNmodelSpectrum(
-    f, Bch, Nch, wdmGridSpacing, alpha, beta2, gamma, Ls, Ns, gridDensity=1.0
-):
+def EGNmodelSpectrum(f, param):
     r"""
     Calculate the power spectral density of the nonlinear interference with the EGN model.
 
@@ -490,25 +466,19 @@ def EGNmodelSpectrum(
     f : scalar or np.array
         Frequencies [Hz], relative to the center of the channel under test, within
         :math:`\pm B_{ch}/2`.
-    Bch : scalar
-        Bandwidth of each channel [Hz] (equal to the symbol rate for Nyquist pulses).
-    Nch : int
-        Number of WDM channels. The channel under test is the center one (for an even number,
-        the first one above the center).
-    wdmGridSpacing : scalar
-        Channel spacing [Hz], not lower than Bch.
-    alpha : scalar
-        Power attenuation coefficient [1/km].
-    beta2 : scalar
-        Dispersion coefficient [s²/km].
-    gamma : scalar
-        Fiber nonlinear coefficient [1/W/km].
-    Ls : scalar
-        Span length [km].
-    Ns : int
-        Number of spans.
-    gridDensity : scalar, optional
-        Multiplies the number of points of the numerical integrations. The default is 1.
+    param : optic.utils.parameters object
+        Parameters of the WDM signal and of the link:
+
+        - param.Bch : bandwidth of each channel (equal to the symbol rate for Nyquist pulses) [Hz][default: 32e9 Hz]
+        - param.Nch : number of WDM channels. The channel under test is the center one (for an even number, the first one above the center) [default: 5]
+        - param.wdmGridSpacing : channel spacing, not lower than Bch [Hz][default: 50e9 Hz]
+        - param.Ltotal : total link length [km][default: 800 km]
+        - param.Lspan : span length [km][default: 50 km]
+        - param.alpha : fiber attenuation parameter [dB/km][default: 0.2 dB/km]
+        - param.D : chromatic dispersion parameter [ps/nm/km][default: 16 ps/nm/km]
+        - param.gamma : fiber nonlinear parameter [1/W/km][default: 1.3 1/W/km]
+        - param.Fc : central optical frequency [Hz][default: 193.1e12 Hz]
+        - param.gridDensity : multiplies the number of points of the numerical integrations [default: 1]
 
     Returns
     -------
@@ -574,27 +544,45 @@ def EGNmodelSpectrum(
     ----------
     [1] A. Carena, G. Bosco, V. Curri, Y. Jiang, P. Poggiolini, e F. Forghieri, “EGN model of non-linear fiber propagation”, Optics Express, vol. 22, nº 13, p. 16335–16362, jun. 2014, doi: 10.1364/OE.22.016335.
     """
+    # check input parameters
+    Bch = getattr(param, "Bch", 32e9)
+    Nch = getattr(param, "Nch", 5)
+    wdmGridSpacing = getattr(param, "wdmGridSpacing", 50e9)
+    Ltotal = getattr(param, "Ltotal", 800)
+    Ls = getattr(param, "Lspan", 50)
+    alpha = getattr(param, "alpha", 0.2)
+    D = getattr(param, "D", 16)
+    gamma = getattr(param, "gamma", 1.3)
+    Fc = getattr(param, "Fc", 193.1e12)
+    gridDensity = getattr(param, "gridDensity", 1)
+
     f = np.atleast_1d(np.asarray(f, dtype=np.float64))
-    table = linkFunctionTable(alpha, gamma, Ls, Ns, gridDensity)
+    Ns = int(np.floor(Ltotal / Ls))  # number of spans
+
+    # with the wavelength in km and c in km/s, beta2 is given in s²/km
+    c_kms = const.c / 1e3  # speed of light (vacuum) in km/s
+    wavelength = c_kms / Fc  # in km
+    beta2 = -(D * wavelength**2) / (2 * np.pi * c_kms)
+    alpha = alpha / (10 * np.log10(np.e))  # power attenuation coefficient in 1/km
+
+    table = linkFunctionTable(alpha, float(gamma), float(Ls), Ns, float(gridDensity))
     C = 4 * np.pi**2 * np.abs(beta2)  # phase mismatch of a beating: phi = C*x*y [rad/km]
 
     # centers of the channels, relative to the channel under test
-    centers = (np.arange(Nch) - Nch // 2) * wdmGridSpacing
+    centers = (np.arange(Nch) - Nch // 2) * float(wdmGridSpacing)
 
-    coeffGN, coeffM4, coeffM6 = np.zeros((3, f.size))
-    for indFreq, freq in enumerate(f):
-        intGN, int23, int123 = _integrateF1(
-            freq, centers, Bch, wdmGridSpacing, C, table, gridDensity
-        )
-        int12 = _integrateF3(freq, centers, Bch, C, table, gridDensity)
+    intGN, int23, int123, int12 = _integrateSpectrum(
+        f, centers, float(Bch), float(wdmGridSpacing), C, table, float(gridDensity)
+    )
 
-        coeffGN[indFreq] = (16 / 27) * intGN / Bch**3
-        coeffM4[indFreq] = ((80 / 81) * int23 + (16 / 81) * int12) / Bch**4
-        coeffM6[indFreq] = (16 / 81) * int123 / Bch**5
+    coeffGN = (16 / 27) * intGN / Bch**3  # Eq. (2)
+    coeffM4 = ((80 / 81) * int23 + (16 / 81) * int12) / Bch**4  # Eq. (3)
+    coeffM6 = (16 / 81) * int123 / Bch**5  # Eq. (4)
 
     return coeffGN, coeffM4, coeffM6
 
 
+@njit(cache=True)
 def linkFunctionTable(alpha, gamma, Ls, Ns, gridDensity=1.0, nPeriods=100):
     r"""
     Tabulate the integrals of the link function of the EGN model.
@@ -616,10 +604,14 @@ def linkFunctionTable(alpha, gamma, Ls, Ns, gridDensity=1.0, nPeriods=100):
 
     Returns
     -------
-    table : dict
-        Phase mismatch step (`step`), link function at the origin (`mu0`), its integral
-        (`intMu`), the integral of its squared magnitude (`intMu2`) and the parameters of
-        the approximation used beyond the table (`alpha`, `gamma`, `meanPower`).
+    step : float
+        Step of the phase mismatch in the table [rad/km].
+    intMu : np.array
+        Integral of the link function, from zero to each phase mismatch of the table.
+    intMu2 : np.array
+        Integral of the squared magnitude of the link function.
+    alpha, gamma, meanPower : float
+        Parameters of the approximation used beyond the table.
 
     Notes
     -----
@@ -648,104 +640,197 @@ def linkFunctionTable(alpha, gamma, Ls, Ns, gridDensity=1.0, nPeriods=100):
     """
     pointsPerPeriod = int(np.ceil(32 * gridDensity * max(Ns, 4)))
     step = 2 * np.pi / Ls / pointsPerPeriod
-    phi = step * np.arange(nPeriods * pointsPerPeriod + 1)
+    nPoints = nPeriods * pointsPerPeriod + 1
 
-    # coherent sum of the spans: it is periodic, and calculated in a single period
-    theta = phi[:pointsPerPeriod] * Ls
-    coherentSum = np.full(pointsPerPeriod, Ns, dtype=np.complex128)
-    coherentSum[1:] = (1 - np.exp(1j * Ns * theta[1:])) / (1 - np.exp(1j * theta[1:]))
-    periodic = (1 - np.exp(-alpha * Ls + 1j * theta)) * coherentSum
-    periodic = np.append(np.tile(periodic, nPeriods), periodic[0])
+    # periodic factors of Eq. (1), calculated in a single period
+    periodic = np.empty(pointsPerPeriod, dtype=np.complex128)
+    for ind in range(pointsPerPeriod):
+        theta = ind * step * Ls
+        if ind == 0:
+            coherentSum = Ns + 0j
+        else:
+            coherentSum = (1 - np.exp(1j * Ns * theta)) / (1 - np.exp(1j * theta))
+        periodic[ind] = (1 - np.exp(-alpha * Ls + 1j * theta)) * coherentSum
 
-    mu = gamma * periodic / (alpha - 1j * phi)  # Eq. (1)
+    # link function, Eq. (1), and its integrals, Eq. (2), with the trapezoidal rule
+    intMu = np.zeros(nPoints, dtype=np.complex128)
+    intMu2 = np.zeros(nPoints)
+    previous = gamma * periodic[0] / alpha
+    for ind in range(1, nPoints):
+        mu = gamma * periodic[ind % pointsPerPeriod] / (alpha - 1j * ind * step)
+        intMu[ind] = intMu[ind - 1] + step * (mu + previous) / 2
+        intMu2[ind] = intMu2[ind - 1] + step * (np.abs(mu) ** 2 + np.abs(previous) ** 2) / 2
+        previous = mu
 
-    return {
-        "step": step,
-        "mu0": mu[0],
-        "intMu": _cumulativeTrapezoid(mu, step),
-        "intMu2": _cumulativeTrapezoid(np.abs(mu) ** 2, step),
-        "alpha": alpha,
-        "gamma": gamma,
-        "meanPower": Ns * (1 + np.exp(-2 * alpha * Ls)) - 2 * (Ns - 1) * np.exp(-alpha * Ls),
-    }
+    loss = np.exp(-alpha * Ls)
+    meanPower = Ns * (1 + loss**2) - 2 * (Ns - 1) * loss
 
-
-def _cumulativeTrapezoid(y, step):
-    """Integrate y from the first sample to each one of the samples with the trapezoidal rule."""
-    return np.concatenate(([0], np.cumsum((y[1:] + y[:-1]) / 2) * step))
+    return step, intMu, intMu2, alpha, gamma, meanPower
 
 
-def _tableIntegral(phi, table, squared):
-    """
-    Integrate the link function, or its squared magnitude, from zero to the phase mismatch phi.
+@njit(cache=True)
+def gaussLegendre(n):
+    r"""
+    Calculate the nodes and weights of the Gauss-Legendre quadrature in the interval [-1, 1].
 
     Parameters
     ----------
-    phi : np.array
-        Phase mismatch [rad/km].
-    table : dict
-        Output of :func:`linkFunctionTable`.
-    squared : bool
-        If True, the squared magnitude of the link function is integrated.
+    n : int
+        Number of nodes.
 
     Returns
     -------
-    np.array
-        Value of the integral for each value of phi.
+    nodes : np.array
+        Nodes of the quadrature, in ascending order.
+    weights : np.array
+        Weights of the quadrature.
+
+    Notes
+    -----
+    The nodes are the roots :math:`x_i` of the Legendre polynomial :math:`P_n(x)`, calculated with the
+    Newton method from the approximation :math:`x_i \approx \cos[\pi(i + 3/4)/(n + 1/2)]`,
+    :math:`i = 0, ..., n - 1`. The polynomial and its derivative are given by the recurrences
+
+    .. math::
+        kP_k(x) = (2k - 1)xP_{k-1}(x) - (k - 1)P_{k-2}(x), \qquad
+        P_n'(x) = n\frac{xP_n(x) - P_{n-1}(x)}{x^2 - 1}, \tag{1}
+
+    and the weights by
+
+    .. math::
+        w_i = \frac{2}{(1 - x_i^2)[P_n'(x_i)]^2}. \tag{2}
+
+    The results are the same of `np.polynomial.legendre.leggauss`, which is not supported by Numba.
+
+    Examples
+    --------
+    Two nodes are enough to integrate a polynomial of third order, e.g. :math:`x^3 + x^2`, whose
+    integral in [-1, 1] is 2/3:
+
+    >>> x, w = gaussLegendre(2)
+    >>> float(np.round(np.sum(w * (x**3 + x**2)), 4))
+    0.6667
     """
-    values = table["intMu2"] if squared else table["intMu"]
-    alpha, gamma, last = table["alpha"], table["gamma"], (len(values) - 1) * table["step"]
+    nodes, weights = np.empty(n), np.empty(n)
+    for i in range(n):
+        x = np.cos(np.pi * (i + 0.75) / (n + 0.5))
+        for _ in range(20):
+            previous, current = 1.0, x  # P_0 and P_1
+            for k in range(2, n + 1):
+                previous, current = current, ((2 * k - 1) * x * current - (k - 1) * previous) / k
+            derivative = n * (x * current - previous) / (x**2 - 1)
+            delta = current / derivative
+            x -= delta
+            if np.abs(delta) < 1e-14:
+                break
+
+        nodes[n - 1 - i] = x
+        weights[n - 1 - i] = 2 / ((1 - x**2) * derivative**2)
+
+    return nodes, weights
+
+
+@njit(cache=True)
+def _interpolateTable(values, phi, step):
+    """Interpolate linearly the values of a uniform grid, which begins at zero, in the point phi."""
+    position = phi / step
+    ind = min(int(position), len(values) - 2)
+
+    return values[ind] + (position - ind) * (values[ind + 1] - values[ind])
+
+
+@njit(cache=True)
+def _integralMu(phi, table):
+    """
+    Integrate the link function from zero to the phase mismatch phi.
+
+    Parameters
+    ----------
+    phi : float
+        Phase mismatch [rad/km].
+    table : tuple
+        Outputs of :func:`linkFunctionTable`.
+
+    Returns
+    -------
+    complex
+        Value of the integral.
+    """
+    step, intMu, _, alpha, gamma, _ = table
     phiAbs = np.abs(phi)
+    last = (len(intMu) - 1) * step
+    result = _interpolateTable(intMu, min(phiAbs, last), step)
 
-    # linear interpolation in the uniform grid of the table
-    position = np.minimum(phiAbs, last) / table["step"]
-    ind = np.minimum(position.astype(np.int64), len(values) - 2)
-    result = values[ind] + (position - ind) * (values[ind + 1] - values[ind])
-
-    # beyond the table, the periodic factors are replaced by their mean values
-    out = phiAbs > last
-    if np.any(out):
-        if squared:
-            tail = np.arctan(phiAbs[out] / alpha) - np.arctan(last / alpha)
-            result[out] += gamma**2 * table["meanPower"] * tail / alpha
-        else:
-            ratio = (alpha - 1j * phiAbs[out]) / (alpha - 1j * last)
-            result[out] += 1j * gamma * np.log(ratio)
+    # beyond the table, the periodic factors are replaced by their mean value
+    if phiAbs > last:
+        ratio = (alpha - 1j * phiAbs) / (alpha - 1j * last)
+        result += 1j * gamma * np.log(ratio)
 
     # mu(-phi) is the complex conjugate of mu(phi)
-    return np.where(phi < 0, -np.conj(result), result)
+    return -np.conj(result) if phi < 0 else result
 
 
-def _meanLinkFunction(phiA, phiB, table, squared=False):
+@njit(cache=True)
+def _integralMu2(phi, table):
     """
-    Average the link function, or its squared magnitude, between two phase mismatches.
+    Integrate the squared magnitude of the link function from zero to the phase mismatch phi.
 
     Parameters
     ----------
-    phiA, phiB : np.array
-        Limits of the interval [rad/km].
-    table : dict
-        Output of :func:`linkFunctionTable`.
-    squared : bool, optional
-        If True, the squared magnitude of the link function is averaged. The default is False.
+    phi : float
+        Phase mismatch [rad/km].
+    table : tuple
+        Outputs of :func:`linkFunctionTable`.
 
     Returns
     -------
-    np.array
-        Mean value in each interval. If the phase mismatch is constant and equal to zero
-        (e.g. fiber without dispersion), it is the value of the link function at the origin.
+    float
+        Value of the integral.
     """
-    phiA, phiB = np.broadcast_arrays(phiA, phiB)
-    width = phiB - phiA
-    # intervals much shorter than the step of the table are extended
-    short = np.abs(width) < 1e-6 * table["step"]
-    phiB = np.where(short, phiA + 1e-6 * table["step"], phiB)
+    step, _, intMu2, alpha, gamma, meanPower = table
+    phiAbs = np.abs(phi)
+    last = (len(intMu2) - 1) * step
+    result = _interpolateTable(intMu2, min(phiAbs, last), step)
 
-    integral = _tableIntegral(phiB, table, squared) - _tableIntegral(phiA, table, squared)
+    # beyond the table, the periodic factors are replaced by their mean value
+    if phiAbs > last:
+        tail = np.arctan(phiAbs / alpha) - np.arctan(last / alpha)
+        result += gamma**2 * meanPower * tail / alpha
 
-    return integral / (phiB - phiA)
+    # the squared magnitude is an even function
+    return -result if phi < 0 else result
 
 
+@njit(cache=True)
+def _extendInterval(phiA, phiB, step):
+    """
+    Extend the intervals much shorter than the step of the table.
+
+    If the phase mismatch is constant (e.g. fiber without dispersion), the average in the
+    extended interval is the value of the function at phiA. Returns the new value of phiB.
+    """
+    minWidth = 1e-6 * step
+
+    return phiA + minWidth if np.abs(phiB - phiA) < minWidth else phiB
+
+
+@njit(cache=True)
+def _meanMu(phiA, phiB, table):
+    """Average the link function between the phase mismatches phiA and phiB [rad/km]."""
+    phiB = _extendInterval(phiA, phiB, table[0])
+
+    return (_integralMu(phiB, table) - _integralMu(phiA, table)) / (phiB - phiA)
+
+
+@njit(cache=True)
+def _meanMu2(phiA, phiB, table):
+    """Average the squared magnitude of the link function between phiA and phiB [rad/km]."""
+    phiB = _extendInterval(phiA, phiB, table[0])
+
+    return (_integralMu2(phiB, table) - _integralMu2(phiA, table)) / (phiB - phiA)
+
+
+@njit(cache=True)
 def _logNodes(a, b, gridDensity):
     r"""
     Generate the nodes and weights to integrate between a and b in a logarithmic scale.
@@ -773,11 +858,11 @@ def _logNodes(a, b, gridDensity):
     at :math:`10^{-5}` of its length, and the function is assumed to be constant below it.
     """
     sign = 1 if a + b > 0 else -1
-    lower, upper = sorted((abs(a), abs(b)))
+    lower, upper = min(abs(a), abs(b)), max(abs(a), abs(b))
     start = max(lower, 1e-5 * upper)
     span = np.log(upper / start)
 
-    t, w = np.polynomial.legendre.leggauss(int(np.ceil(gridDensity * (6 + 10 * span))))
+    t, w = gaussLegendre(int(np.ceil(gridDensity * (6 + 10 * span))))
     x = start * np.exp(span * (t + 1) / 2)
     weights = w * x * span / 2
     weights[0] += start - lower
@@ -785,15 +870,20 @@ def _logNodes(a, b, gridDensity):
     return sign * x, weights
 
 
+@njit(cache=True)
 def _splitInterval(a, b, breaks):
-    """Split the interval [a, b] in the points of `breaks` that are inside of it."""
+    """Split the interval [a, b] in the points of `breaks` inside of it, and return its edges."""
     tol = 1e-9 * (b - a)
-    inside = np.unique(breaks[(breaks > a + tol) & (breaks < b - tol)])
-    edges = np.concatenate(([a], inside, [b]))
+    edges = [a]
+    for point in np.sort(breaks):
+        if edges[-1] + tol < point < b - tol:  # repeated points are ignored
+            edges.append(point)
+    edges.append(b)
 
-    return [(x0, x1) for x0, x1 in zip(edges[:-1], edges[1:]) if x1 - x0 > tol]
+    return edges
 
 
+@njit(cache=True)
 def _integrateF1(f, centers, Bch, wdmGridSpacing, C, table, gridDensity):
     r"""
     Calculate the integrals of the EGN model whose outer variable is the frequency :math:`f_1`.
@@ -810,8 +900,8 @@ def _integrateF1(f, centers, Bch, wdmGridSpacing, C, table, gridDensity):
         Channel spacing [Hz].
     C : scalar
         Phase mismatch per unit of the product of the frequency offsets [rad/km/Hz²].
-    table : dict
-        Output of :func:`linkFunctionTable`.
+    table : tuple
+        Outputs of :func:`linkFunctionTable`.
     gridDensity : scalar
         Multiplies the number of integration nodes.
 
@@ -838,36 +928,43 @@ def _integrateF1(f, centers, Bch, wdmGridSpacing, C, table, gridDensity):
     multiples = np.arange(-Nch, Nch + 1) * wdmGridSpacing
     breaks = np.concatenate((multiples - Bch, multiples, multiples + Bch))
 
-    intGN, int23, int123 = 0, 0, 0
-    for k in range(Nch):
-        parts = [
-            _logNodes(a, b, gridDensity)
-            for a, b in _splitInterval(lower[k], upper[k], breaks)
-        ]
-        x, w = (np.concatenate(p).reshape(-1, 1) for p in zip(*parts))
+    intGN, int23, int123 = 0.0, 0.0, 0.0
+    for k in range(Nch):  # channel of f1
+        edges = _splitInterval(lower[k], upper[k], breaks)
+        fieldSum = 0j  # f1, f2 and f3 in the channel k
 
-        field = np.zeros((len(x), Nch), dtype=np.complex128)
-        for q in (np.floor(x / wdmGridSpacing), np.floor(x / wdmGridSpacing) + 1):
-            # interval of f2 - f (columns: channel of f2) such that f3 is in a channel
-            valid = (np.arange(Nch) + q >= 0) & (np.arange(Nch) + q < Nch)
-            ya = lower + np.maximum(q * wdmGridSpacing - x, 0)
-            yb = upper + np.minimum(q * wdmGridSpacing - x, 0)
-            width = np.where(valid, np.maximum(yb - ya, 0), 0)
+        for indEdge in range(len(edges) - 1):
+            nodes, weights = _logNodes(edges[indEdge], edges[indEdge + 1], gridDensity)
 
-            power = _meanLinkFunction(C * x * ya, C * x * yb, table, squared=True)
-            intGN += np.sum(w * width * power)
+            for x, w in zip(nodes, weights):
+                qFloor = int(np.floor(x / wdmGridSpacing))
+                for q in (qFloor, qFloor + 1):
+                    offset = q * wdmGridSpacing - x
 
-            # f2 and f3 in the same channel
-            same = q[:, 0] == 0
-            phiA, phiB = C * x[same] * ya[same], C * x[same] * yb[same]
-            field[same] = width[same] * _meanLinkFunction(phiA, phiB, table)
+                    # channels n of f2 such that the channel n + q of f3 exists
+                    for n in range(max(0, -q), min(Nch, Nch - q)):
+                        # interval of f2 - f such that f3 is in the channel n + q
+                        ya = lower[n] + max(offset, 0.0)
+                        yb = upper[n] + min(offset, 0.0)
+                        width = yb - ya
+                        if width <= 0:
+                            continue
 
-        int23 += np.sum(w * np.abs(field) ** 2)
-        int123 += np.abs(np.sum(w[:, 0] * field[:, k])) ** 2  # f1 also in this channel
+                        phiA, phiB = C * x * ya, C * x * yb
+                        intGN += w * width * _meanMu2(phiA, phiB, table)
+
+                        if q == 0:  # f2 and f3 in the same channel
+                            field = width * _meanMu(phiA, phiB, table)
+                            int23 += w * np.abs(field) ** 2
+                            if n == k:
+                                fieldSum += w * field
+
+        int123 += np.abs(fieldSum) ** 2
 
     return intGN, int23, int123
 
 
+@njit(cache=True)
 def _integrateF3(f, centers, Bch, C, table, gridDensity):
     r"""
     Calculate the integral of the EGN model whose outer variable is the frequency :math:`f_3`.
@@ -882,8 +979,8 @@ def _integrateF3(f, centers, Bch, C, table, gridDensity):
         Bandwidth of each channel [Hz].
     C : scalar
         Phase mismatch per unit of the product of the frequency offsets [rad/km/Hz²].
-    table : dict
-        Output of :func:`linkFunctionTable`.
+    table : tuple
+        Outputs of :func:`linkFunctionTable`.
     gridDensity : scalar
         Multiplies the number of integration nodes.
 
@@ -905,21 +1002,57 @@ def _integrateF3(f, centers, Bch, C, table, gridDensity):
     link function has fast oscillations.
     """
     lower, upper = centers - Bch / 2 - f, centers + Bch / 2 - f  # limits of the channels
-    t, wt = np.polynomial.legendre.leggauss(int(np.ceil(32 * gridDensity)))
-    v = np.linspace(0, 1, int(np.ceil(64 * gridDensity)) + 1)
+    nodes, weights = gaussLegendre(int(np.ceil(32 * gridDensity)))
+    nSteps = int(np.ceil(64 * gridDensity))
 
-    int12 = 0
+    int12 = 0.0
     for a, b in zip(lower, upper):  # channel of f1 and f2
-        # channels of f3 that are reached by f1 + f2 - f
-        for a3, b3 in zip(np.maximum(lower, 2 * a), np.minimum(upper, 2 * b)):
+        breaks = np.array([a + b, 0.0])
+        for lower3, upper3 in zip(lower, upper):  # channel of f3
+            # interval of f3 that is reached by f1 + f2 - f
+            a3, b3 = max(lower3, 2 * a), min(upper3, 2 * b)
             if b3 <= a3:
                 continue
-            for s0, s1 in _splitInterval(a3, b3, np.array([a + b, 0])):
-                s = ((s0 + s1) / 2 + t * (s1 - s0) / 2).reshape(-1, 1)
-                vMax = np.minimum(b - s / 2, s / 2 - a)
-                phi = C * (s**2 / 4 - (vMax * v) ** 2)
-                mean = _meanLinkFunction(phi[:, :-1], phi[:, 1:], table)
-                field = 2 * vMax[:, 0] * np.mean(mean, axis=1)
-                int12 += np.sum(wt * np.abs(field) ** 2) * (s1 - s0) / 2
+
+            edges = _splitInterval(a3, b3, breaks)
+            for indEdge in range(len(edges) - 1):
+                center = (edges[indEdge] + edges[indEdge + 1]) / 2
+                halfWidth = (edges[indEdge + 1] - edges[indEdge]) / 2
+
+                for t, w in zip(nodes, weights):
+                    s = center + t * halfWidth
+                    vMax = min(b - s / 2, s / 2 - a)
+
+                    # integral over v, in the steps between phiA and phiB
+                    field = 0j
+                    phiA = C * s**2 / 4
+                    for m in range(1, nSteps + 1):
+                        phiB = C * (s**2 / 4 - (vMax * m / nSteps) ** 2)
+                        field += _meanMu(phiA, phiB, table)
+                        phiA = phiB
+                    field *= 2 * vMax / nSteps
+
+                    int12 += w * halfWidth * np.abs(field) ** 2
 
     return int12
+
+
+@njit(parallel=True, cache=True)
+def _integrateSpectrum(f, centers, Bch, wdmGridSpacing, C, table, gridDensity):
+    """
+    Calculate the integrals of the EGN model for each frequency in f, in parallel.
+
+    The parameters are the same of `_integrateF1`, except for f, which is an array. The outputs
+    are arrays with the integrals calculated by `_integrateF1` (intGN, int23 and int123)
+    and by `_integrateF3` (int12).
+    """
+    intGN, int23, int123 = np.zeros(f.size), np.zeros(f.size), np.zeros(f.size)
+    int12 = np.zeros(f.size)
+
+    for ind in prange(f.size):
+        intGN[ind], int23[ind], int123[ind] = _integrateF1(
+            f[ind], centers, Bch, wdmGridSpacing, C, table, gridDensity
+        )
+        int12[ind] = _integrateF3(f[ind], centers, Bch, C, table, gridDensity)
+
+    return intGN, int23, int123, int12
