@@ -1990,14 +1990,14 @@ def _nearestNeighborIndex(values, alphabet):
     return np.argmin(dist, axis=-1)
 
 
-def _standardizePower(x):
+def _standardizePower(power):
     """
-    Calculate the instantaneous power of each mode, with zero mean and unit variance.
+    Standardize the instantaneous power of each mode to zero mean and unit variance.
 
     Parameters
     ----------
-    x : np.array
-        Input sequences, one mode per column.
+    power : np.array
+        Instantaneous power of the sequences, one mode per column.
 
     Returns
     -------
@@ -2005,12 +2005,10 @@ def _standardizePower(x):
         Standardized power of each mode. It is zero for sequences of constant modulus, which
         carry no information in the power.
     """
-    power = np.abs(x).astype(np.float64) ** 2
-    std = np.std(power, axis=0)
+    power = power - np.mean(power, axis=0)
+    std = np.sqrt(np.mean(power**2, axis=0))
 
-    return (power - np.mean(power, axis=0)) * np.where(
-        std > 1e-3, 1 / (std + 1e-12), 0
-    )
+    return power * np.where(std > 1e-3, 1 / (std + 1e-12), 0)
 
 
 def _matchModes(sigIn, symbRef, SpS, nTaps):
@@ -2039,11 +2037,13 @@ def _matchModes(sigIn, symbRef, SpS, nTaps):
     if nModes == 1 or L < 2:
         return identity
 
-    ref = _standardizePower(symbRef[:L, :])
+    ref = _standardizePower(np.abs(symbRef[:L, :]).astype(np.float64) ** 2)
     corr = np.zeros((nModes, nModes))  # (input mode, reference mode)
+    # the power is calculated only once, since all the delays use the same samples
     scale = np.sqrt(np.mean(np.abs(sigIn) ** 2))
+    power = np.abs(sigIn[: L * SpS + nTaps, :] / (scale + 1e-30)).astype(np.float64) ** 2
     for t in range(nTaps):
-        x = _standardizePower(sigIn[t : t + L * SpS : SpS, :][:L] / (scale + 1e-30))
+        x = _standardizePower(power[t : t + L * SpS : SpS, :][:L])
         corr = np.maximum(corr, np.abs(x.T @ ref) / L)
 
     _, outMode = linear_sum_assignment(corr, maximize=True)

@@ -22,6 +22,7 @@ from optic.dsp.core import (
     quantizer,
     resample,
     rrcFilterTaps,
+    samplingVariance,
     sigPow,
     signalPower,
     symbolSync,
@@ -399,3 +400,11 @@ class TestSymbolSync:
 
         assert symbRx.shape == symbTx.shape
         assert finddelay(np.abs(sigRx[::SpS, 0]), np.abs(symbRx[:, 0])) == 0
+
+
+def test_samplingVariance_matches_numpy():
+    rng = np.random.default_rng(2)
+    x = rng.normal(size=(200, 8)) + 1j * rng.normal(size=(200, 8))
+
+    np.testing.assert_allclose(samplingVariance(x), np.var(x, axis=0))
+    np.testing.assert_allclose(samplingVariance(x.real), np.var(x.real, axis=0))

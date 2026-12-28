@@ -17,6 +17,7 @@ Core digital signal processing utilities (:mod:`optic.dsp.core`)
    quantizer               -- Quantize the input signal using a uniform quantizer.
    lowPassFIR              -- Calculate FIR coefficients of a lowpass filter.
    decimate                -- Decimate signal.
+   samplingVariance        -- Calculate the variance of a signal at each sampling instant of the symbol period.
    resample                -- Resample signal to a desired sampling rate.
    upsample                -- Upsample a signal by inserting zeros between samples.
    symbolSync              -- Synchronize delayed sequences of symbols.
@@ -54,6 +55,7 @@ from functools import partial
 
 import numpy as np
 from numba import njit, prange
+from scipy import fft as spfft
 from scipy import signal
 from scipy.fftpack import fft, fftfreq, fftshift, ifft
 from scipy.optimize import linear_sum_assignment
@@ -754,7 +756,6 @@ def decimate(sigIn, param):
     [1] P. S. R. Diniz, E. A. B. da Silva, e S. L. Netto, Digital Signal Processing: System Analysis and Design. Cambridge University Press, 2010.
 
     """
-    sigIn = sigIn.copy()
     try:
         sigIn.shape[1]
         input1D = False
@@ -765,28 +766,69 @@ def decimate(sigIn, param):
 
     decFactor = int(param.SpSin / param.SpSout)
 
-    # simple timing recovery
-    sampDelay = np.zeros(sigIn.shape[1])
-
-    # finds best sampling instant
-    # (maximum variance sampling time)
-    for k in range(sigIn.shape[1]):
-        a = sigIn[:, k].reshape(sigIn.shape[0], 1)
-        a = np.reshape(sigIn[:, k], (sigIn.shape[0], 1))
-        varVector = np.var(a.reshape(-1, param.SpSin), axis=0)
-        sampDelay[k] = np.where(varVector == np.amax(varVector))[0][0]
-    # downsampling
-    sigOut = sigIn[::decFactor, :].copy()
+    indOut = np.arange(0, len(sigIn), decFactor)
+    sigOut = np.empty((len(indOut), sigIn.shape[1]), dtype=sigIn.dtype)
 
     for k in range(sigIn.shape[1]):
-        sigIn[:, k] = np.roll(sigIn[:, k], -int(sampDelay[k]))
-        sigOut[:, k] = sigIn[0::decFactor, k]
+        # simple timing recovery: sampling instant with the maximum variance
+        varVector = samplingVariance(sigIn[:, k].reshape(-1, param.SpSin))
+        sampDelay = np.argmax(varVector)
+
+        # downsampling, where the indexes are circular
+        sigOut[:, k] = np.take(sigIn[:, k], indOut + sampDelay, mode="wrap")
 
     if input1D:
         # If the output is 1D, return it as a 1D array
         sigOut = sigOut.flatten()
 
     return sigOut
+
+
+@njit(cache=True)
+def samplingVariance(x):
+    r"""
+    Calculate the variance of a signal at each sampling instant of the symbol period.
+
+    Parameters
+    ----------
+    x : np.array
+        Signal, with shape (nSymbols, SpS), i.e. one symbol period per row.
+
+    Returns
+    -------
+    var : np.array
+        Variance of each column, with shape (SpS,).
+
+    Notes
+    -----
+    It gives the same result as ``np.var(x, axis=0)``,
+
+    .. math::
+        \sigma^2[m] = \frac{1}{N}\sum_{k=0}^{N-1}\left|x[k, m] - \bar{x}[m]\right|^2, \tag{1}
+
+    where :math:`\bar{x}[m]` is the mean of the column :math:`m`, but without the temporary
+    arrays created by NumPy, which have the length of the signal.
+
+    Examples
+    --------
+    >>> samplingVariance(np.array([[1.0, 2.0], [-1.0, -2.0]]))
+    array([1., 4.])
+    """
+    nSymbols, SpS = x.shape
+    mean = np.zeros(SpS, dtype=np.complex128)
+    var = np.zeros(SpS)
+
+    for k in range(nSymbols):
+        for m in range(SpS):
+            mean[m] += x[k, m]
+    mean /= nSymbols
+
+    for k in range(nSymbols):
+        for m in range(SpS):
+            diff = x[k, m] - mean[m]
+            var[m] += diff.real**2 + diff.imag**2
+
+    return var / nSymbols
 
 
 def resample(sigIn, param):
@@ -1566,7 +1608,8 @@ def iqMixing(sig, param):
     with :math:`k_1 = \left[(1-\epsilon)e^{j\phi/2} + (1+\epsilon)e^{-j\phi/2}\right]/2`
     and :math:`k_2 = \left[(1-\epsilon)e^{-j\phi/2} - (1+\epsilon)e^{j\phi/2}\right]/2`.
     Finally, a time skew :math:`\tau` between the branches is applied by advancing the
-    I component and delaying the Q component by :math:`\tau/2`.
+    I component and delaying the Q component by :math:`\tau/2`. An ideal front-end, without
+    imbalances and skew, does not change the signal, and a copy of it is returned.
     """
     # check input parameters
     ampImb = getattr(param, "ampImb", 0)
@@ -1576,6 +1619,10 @@ def iqMixing(sig, param):
 
     if Fs is None:
         logg.error("Sampling frequency not provided.")
+
+    if ampImb == 0 and phaseImb == 0 and timeSkew == 0:
+        # ideal front-end: return a copy with the same output dtype
+        return sig.astype(np.complex128)
 
     # IQ-imbalance
     ampImb = 10 ** (ampImb / 20) - 1  # convert from dB to linear scale
@@ -1703,6 +1750,16 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False):
     concatenated to form the output. The filter delay :math:`\lfloor (K-1)/2 \rfloor`
     is compensated. The computational cost grows as :math:`\mathcal{O}(N\log N_{FFT})`
     instead of :math:`\mathcal{O}(NK)` for the direct convolution.
+
+    The blocks are the rows of a matrix, e.g. for :math:`N_{FFT} = 4` and :math:`K = 3`, with
+    :math:`N_{FFT} - K + 1 = 2` new samples per block,
+
+    .. math::
+        \begin{bmatrix} x_0 & x_1 & x_2 & x_3 \\ x_2 & x_3 & x_4 & x_5 \\
+        x_4 & x_5 & x_6 & x_7 \end{bmatrix}, \tag{2}
+
+    so that a single call calculates the FFTs of many rows, in parallel. The rows are processed
+    in batches that fit in the cache memory of the processor.
     """
     sigLen = len(x)  # length of the input signal
     K = len(h)  # length of the filter impulse response
@@ -1722,7 +1779,7 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False):
     else:
         h = np.pad(h, (0, NFFT - K), mode="constant")
 
-    H = fft(h)  # frequency response
+    H = spfft.fft(h)  # frequency response
 
     discard = K - 1  # number of samples to be discarded after IFFT (overlap samples)
     numBlocks = int(
@@ -1737,15 +1794,23 @@ def blockwiseFFTConv(x, h, NFFT=None, freqDomainFilter=False):
     # pre-allocate output
     y = np.zeros(numBlocks * d, dtype="complex")
 
-    for blk in range(numBlocks):
-        # extract block and compute FFT
-        X = fft(x[blk * d : blk * d + NFFT])
-        # frequency domain multiplication and IFFT
-        yBlk = ifft(X * H)
-        # save valid part of the block
-        y[blk * d : (blk + 1) * d] = yBlk[discard:]
+    # overlapping blocks, one per row (it is a view: the samples are not copied)
+    xBlocks = np.lib.stride_tricks.sliding_window_view(x, NFFT)[::d][:numBlocks]
+    yBlocks = y.reshape(numBlocks, d)
 
-    if np.any(np.iscomplex(x)):
+    batchLen = max(1, 2**16 // NFFT)  # blocks processed by each call of the FFT
+    workers = 4  # more than a few threads are limited by the access to the memory
+
+    for start in range(0, numBlocks, batchLen):
+        batch = slice(start, start + batchLen)
+        # compute the FFT of the blocks
+        X = spfft.fft(xBlocks[batch], axis=1, workers=workers)
+        # frequency domain multiplication and IFFT
+        yBlk = spfft.ifft(X * H, axis=1, workers=workers, overwrite_x=True)
+        # save valid part of the blocks
+        yBlocks[batch] = yBlk[:, discard:]
+
+    if np.iscomplexobj(x) and np.any(x.imag):
         return y[D : D + sigLen]
     else:
         return y[D : D + sigLen].real
