@@ -699,7 +699,7 @@ def monteCarloMI(rx, tx, M, constType, px=None):
     return MI
 
 
-@njit(cache=True)
+@njit(parallel=True, cache=True)
 def calcMI(rx, tx, sigma2, constSymb, pX):
     r"""
     Mutual information (MI) calculation for AWGN channels.
@@ -749,6 +749,8 @@ def calcMI(rx, tx, sigma2, constSymb, pX):
     normalization of the transmitted symbols makes them slightly different. When the
     actual channel is not AWGN, the result is a lower bound on the mutual information
     of the channel, achievable by a receiver designed for the AWGN channel.
+
+    The terms of the sum in Eq. (2) are calculated in parallel.
     """
     N = len(rx)
     HXgY = 0.0
@@ -760,19 +762,27 @@ def calcMI(rx, tx, sigma2, constSymb, pX):
     isReal = not (np.iscomplexobj(rx) or np.iscomplexobj(constSymb))
     varScale = 2.0 * sigma2 if isReal else sigma2
 
-    for k in range(N):
+    for k in prange(N):
         # Index of the actually transmitted symbol
-        indSymb = np.argmin(np.abs(tx[k] - constSymb))
+        indSymb = 0
+        minDist = np.inf
+        for m in range(len(constSymb)):
+            dist = squaredDistance(tx[k], constSymb[m])
+            if dist < minDist:
+                indSymb, minDist = m, dist
 
-        # squared distances to the constellation symbols, normalized by the noise variance
-        dist2 = np.abs(rx[k] - constSymb) ** 2 / varScale
+        # squared distance to the transmitted symbol
+        distTx = squaredDistance(rx[k], constSymb[indSymb])
 
         # sum_x( p(Y|X=x)*p(X=x) ) / ( p(Y|X)*p(X) ) = 1/p(X|Y) for the transmitted symbol.
         # The exponents are relative to the one of p(Y|X), which prevents a division 0/0
-        ratio = np.sum(np.exp(dist2[indSymb] - dist2) * pX) / pX[indSymb]
+        total = 0.0
+        for m in range(len(constSymb)):
+            dist = squaredDistance(rx[k], constSymb[m])
+            total += np.exp((distTx - dist) / varScale) * pX[m]
 
         # H(X|Y) accumulation: -log2( p(X|Y) ) >= 0
-        HXgY += np.log2(ratio)
+        HXgY += np.log2(total / pX[indSymb])
 
     HXgY = HXgY / N
 
