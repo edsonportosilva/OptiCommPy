@@ -28,7 +28,7 @@ from optic.comm.metrics import (
     theoryBER,
     theoryGMI,
     theoryMI,
-    viewMetrics,
+    calcMetrics,
 )
 from optic.comm.modulation import grayMapping, modulateGray
 from optic.dsp.core import firFilter, lowPassFIR, pnorm
@@ -636,15 +636,15 @@ class TestTheoryGMI:
         assert theoryGMI(64, "qam", 15, pX=pmf) == pytest.approx(GMI, abs=0.02)
 
 
-def viewParams(M, constType="qam", **options):
+def metricsParams(M, constType="qam", **options):
     param = parameters()
-    param.M, param.constType, param.returnResults = M, constType, True
+    param.M, param.constType = M, constType
     for name, value in options.items():
         setattr(param, name, value)
     return param
 
 
-class TestViewMetrics:
+class TestCalcMetrics:
     LABELS = ["SNR [dB]", "Eb/N0 [dB]", "EVM [%]", "BER", "SER", "Q-factor [dB]", "MI [bits", "GMI [bits", "NGMI"]
 
     @pytest.mark.parametrize(
@@ -655,7 +655,7 @@ class TestViewMetrics:
         symbTx, symbRx = noisyConstellation(M, constType, snrdB)
         gain = 3 * np.exp(0.2j) if constType in ["qam", "psk"] else 3
 
-        results = viewMetrics(gain * symbRx, symbTx, viewParams(M, constType))
+        results = calcMetrics(gain * symbRx, symbTx, metricsParams(M, constType))
 
         assert results["SNR"][0] == pytest.approx(snrdB, abs=0.05)
         for name, tol in {"EVM": 0.05, "BER": 0.08, "SER": 0.08, "Q": 0.02, "MI": 0.01, "GMI": 0.01, "NGMI": 0.01}.items():
@@ -665,27 +665,31 @@ class TestViewMetrics:
     def test_EbN0_gives_the_theoretical_ber(self):
         for M, constType in [(16, "qam"), (4, "pam")]:
             symbTx, symbRx = noisyConstellation(M, constType, 13)
-            results = viewMetrics(symbRx, symbTx, viewParams(M, constType))
+            results = calcMetrics(symbRx, symbTx, metricsParams(M, constType))
 
             assert theoryBER(M, results["EbN0"][0], constType) == pytest.approx(results["theory"]["BER"][0])
 
-    def test_all_the_metrics_are_printed_by_default_and_nothing_is_returned(self, capsys):
+    def test_table_is_printed_only_if_requested(self, capsys):
         symbTx, symbRx = noisyConstellation(16, "qam", 15, 5000)
         param = parameters()
         param.M = 16
 
-        assert viewMetrics(symbRx, symbTx, param) is None
+        results = calcMetrics(symbRx, symbTx, param)
+        assert capsys.readouterr().out == ""
+        assert {"SNR", "EbN0", "EVM", "BER", "SER", "Q", "MI", "GMI", "NGMI", "theory"} == set(results)
+        assert vars(param) == {"M": 16}  # not modified
 
+        param.printTable = True
+        np.testing.assert_equal(calcMetrics(symbRx, symbTx, param), results)
         out = capsys.readouterr().out
         assert "16-QAM, 5000 symbols" in out and "Theory" in out
         assert all(f"| {label}" in out for label in self.LABELS)
-        assert vars(param) == {"M": 16}  # not modified
 
     def test_only_the_selected_metrics_are_calculated_in_the_given_order(self, capsys):
         symbTx, symbRx = noisyConstellation(16, "qam", 15, 5000)
 
         with mock.patch("optic.comm.metrics.monteCarloMI") as unused:
-            results = viewMetrics(symbRx, symbTx, viewParams(16, metrics=["NGMI", "BER"], theory=False))
+            results = calcMetrics(symbRx, symbTx, metricsParams(16, metrics=["NGMI", "BER"], theory=False, printTable=True))
         unused.assert_not_called()
 
         out = capsys.readouterr().out
@@ -693,14 +697,14 @@ class TestViewMetrics:
         assert out.index("| NGMI") < out.index("| BER")
         assert "SNR" not in out and "Theory" not in out
 
-        assert set(viewMetrics(symbRx, symbTx, viewParams(16, metrics="EVM"))) == {"EVM", "theory"}
+        assert set(calcMetrics(symbRx, symbTx, metricsParams(16, metrics="EVM"))) == {"EVM", "theory"}
 
     def test_each_mode_has_its_own_columns_and_reference(self, capsys):
         modes = [noisyConstellation(16, "qam", snrdB, 20000, seed=snrdB) for snrdB in (12, 18)]
         symbTx, symbRx = (np.stack(s, axis=1) for s in zip(*modes))
         copies = symbTx.copy(), symbRx.copy()
 
-        results = viewMetrics(symbRx, symbTx, viewParams(16))
+        results = calcMetrics(symbRx, symbTx, metricsParams(16, printTable=True))
 
         np.testing.assert_allclose(results["SNR"], [12, 18], atol=0.1)
         assert results["theory"]["BER"][0] > results["theory"]["BER"][1]
@@ -713,7 +717,7 @@ class TestViewMetrics:
         symbTx, symbRx = noisyConstellation(64, "qam", 25)
         phase = 0.06 * np.random.default_rng(1).normal(size=len(symbTx))
 
-        results = viewMetrics(symbRx * np.exp(1j * phase), symbTx, viewParams(64))
+        results = calcMetrics(symbRx * np.exp(1j * phase), symbTx, metricsParams(64))
 
         assert results["BER"][0] > 1.2 * results["theory"]["BER"][0]
 
@@ -721,7 +725,7 @@ class TestViewMetrics:
         symbTx, _ = noisyConstellation(4, "qam", 30, 1000)
 
         for symbRx in (symbTx, symbTx + 1e-3):
-            viewMetrics(symbRx, symbTx, viewParams(4))
+            calcMetrics(symbRx, symbTx, metricsParams(4, printTable=True))
             out = capsys.readouterr().out
             rows = {row.split("|")[1].strip(): row.split("|")[2].strip() for row in out.splitlines() if row.count("|") > 2}
             assert rows["BER"] == rows["SER"] == "0"
@@ -736,7 +740,7 @@ class TestViewMetrics:
 
         for snrdB in (10, 30):
             symbTx, symbRx = noisyConstellation(16, "qam", snrdB, pmf=pmf)
-            results = viewMetrics(symbRx, symbTx, viewParams(16, pmf=pmf))
+            results = calcMetrics(symbRx, symbTx, metricsParams(16, pmf=pmf))
 
             assert results["GMI"][0] == pytest.approx(results["theory"]["GMI"][0], rel=0.01)
             assert results["MI"][0] == pytest.approx(results["theory"]["MI"][0], rel=0.01)
@@ -746,7 +750,7 @@ class TestViewMetrics:
 
     def test_apsk_has_no_reference_for_the_error_rates(self):
         symbTx, symbRx = noisyConstellation(16, "apsk", 14)
-        results = viewMetrics(symbRx, symbTx, viewParams(16, "apsk"))
+        results = calcMetrics(symbRx, symbTx, metricsParams(16, "apsk"))
 
         assert np.isnan(results["theory"]["BER"][0])
         assert results["MI"][0] == pytest.approx(results["theory"]["MI"][0], rel=0.01)
@@ -754,10 +758,10 @@ class TestViewMetrics:
     def test_invalid_inputs_are_rejected(self, caplog, capsys):
         symbTx, symbRx = noisyConstellation(16, "qam", 15, 1000)
 
-        assert viewMetrics(symbRx, symbTx, viewParams(16, metrics=["BER", "FER"])) is None
+        assert calcMetrics(symbRx, symbTx, metricsParams(16, metrics=["BER", "FER"])) is None
         assert "Invalid metrics: ['FER']" in caplog.text
-        assert viewMetrics(symbRx[:-1], symbTx, viewParams(16)) is None
+        assert calcMetrics(symbRx[:-1], symbTx, metricsParams(16)) is None
         assert "same shape" in caplog.text
-        assert viewMetrics(symbRx, symbTx, parameters()) is None
+        assert calcMetrics(symbRx, symbTx, parameters()) is None
         assert "param.M is required" in caplog.text
         assert capsys.readouterr().out == ""

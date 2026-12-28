@@ -21,7 +21,7 @@ Metrics for signal and performance characterization (:mod:`optic.comm.metrics`)
    calcLinOSNR              -- Calculate the OSNR evolution in a multi-span fiber transmission system
    calcOSNRfromPSD          -- Calculate the OSNR from power spectral density (PSD) data
    calcTDECQ                -- Calculate the TDECQ (transmitter and dispersion eye closure quaternary) of a 4-PAM signal
-   viewMetrics              -- Print a table with the performance metrics of the received symbols and their theoretical references
+   calcMetrics              -- Calculate the performance metrics of the received symbols and their theoretical references
 """
 
 """Metrics for signal and performance characterization."""
@@ -58,7 +58,7 @@ from optic.dsp.core import (
 from optic.models.fiberGNmodels import aseNyquistWDM
 from optic.utils import ber2Qfactor, dB2lin, dBm2W, lin2dB, llr2bitProb, parameters
 
-# metrics presented by viewMetrics: label and format of the values
+# metrics calculated by calcMetrics: label and format of the values
 METRICS_TABLE = {
     "SNR": ("SNR [dB]", ".2f"),
     "EbN0": ("Eb/N0 [dB]", ".2f"),
@@ -2608,7 +2608,7 @@ def _theoryInfoRate(theoryRate, M, constType, SNR, px):
 
 def _theoryMetrics(names, M, constType, SNR, px):
     r"""
-    Theoretical values of the metrics of :func:`viewMetrics` for the AWGN channel.
+    Theoretical values of the metrics of :func:`calcMetrics` for the AWGN channel.
 
     Parameters
     ----------
@@ -2657,7 +2657,7 @@ def _theoryMetrics(names, M, constType, SNR, px):
 
 def _measuredMetrics(names, rx, tx, M, constType, px):
     """
-    Metrics of :func:`viewMetrics` calculated from the received symbols.
+    Metrics of :func:`calcMetrics` calculated from the received symbols.
 
     Parameters
     ----------
@@ -2706,7 +2706,7 @@ def _measuredMetrics(names, rx, tx, M, constType, px):
 
 def _formatMetric(name, value, nSymbols=None, M=None):
     """
-    Text of the value of a metric in the table of :func:`viewMetrics`.
+    Text of the value of a metric in the table of :func:`calcMetrics`.
 
     Parameters
     ----------
@@ -2744,9 +2744,9 @@ def _formatMetric(name, value, nSymbols=None, M=None):
     return f"{value:{fmt}}"
 
 
-def viewMetrics(symbRx, symbTx, param):
+def calcMetrics(symbRx, symbTx, param):
     r"""
-    Print a table with the performance metrics of the received symbols and their theoretical references.
+    Calculate the performance metrics of the received symbols and their theoretical references.
 
     Parameters
     ----------
@@ -2763,18 +2763,18 @@ def viewMetrics(symbRx, symbTx, param):
 
         - param.pmf : np.array. Probabilities of the symbols. If None, they are equiprobable. [default: None]
 
-        - param.metrics : str or list of str. Metrics presented, in the given order. If None, all of them are presented. [default: None]
+        - param.metrics : str or list of str. Metrics calculated, in the given order. If None, all of them are calculated. [default: None]
 
           The options are 'SNR', 'EbN0', 'EVM', 'BER', 'SER', 'Q', 'MI', 'GMI' and 'NGMI'.
 
-        - param.theory : bool. Present the theoretical references. [default: True]
+        - param.theory : bool. Calculate the theoretical references. [default: True]
 
-        - param.returnResults : bool. Return a dictionary with the values of the metrics. [default: False]
+        - param.printTable : bool. Print a table with the values of the metrics. [default: False]
 
     Returns
     -------
-    results : dict, optional
-        Values of the calculated metrics, only if ``param.returnResults = True``. Each key is the name
+    results : dict
+        Values of the calculated metrics, or None if the inputs are invalid (the error is logged). Each key is the name
         of a metric (e.g. ``results["BER"]``), whose value is an array with one element per mode. If
         ``param.theory = True``, the theoretical references are in the dictionary
         ``results["theory"]``, with the same keys, and are NaN if there is no reference.
@@ -2824,12 +2824,11 @@ def viewMetrics(symbRx, symbTx, param):
     >>> param = parameters()
     >>> param.M = 16
     >>> param.constType = "qam"
-    >>> viewMetrics(symbRx, symbTx, param)  # all the metrics
-    >>> param.metrics = ["BER", "GMI"]
-    >>> viewMetrics(symbRx, symbTx, param)  # only the selected ones
-    >>> param.returnResults = True
-    >>> results = viewMetrics(symbRx, symbTx, param)
+    >>> results = calcMetrics(symbRx, symbTx, param)  # all the metrics
     >>> results["BER"], results["theory"]["BER"]  # measured and theoretical values of each mode
+    >>> param.metrics = ["BER", "GMI"]
+    >>> param.printTable = True
+    >>> results = calcMetrics(symbRx, symbTx, param)  # only the selected ones, printed in a table
 
     References
     ----------
@@ -2842,7 +2841,7 @@ def viewMetrics(symbRx, symbTx, param):
     px = getattr(param, "pmf", None)
     names = getattr(param, "metrics", None)
     showTheory = getattr(param, "theory", True)
-    returnResults = getattr(param, "returnResults", False)
+    printTable = getattr(param, "printTable", False)
 
     if M is None:
         logg.error("The modulation order param.M is required.")
@@ -2875,24 +2874,22 @@ def viewMetrics(symbRx, symbTx, param):
     if showTheory:
         theory = [_theoryMetrics(names, M, constType, SNR, px) for SNR in measured["SNR"]]
 
-    # table with one line per metric and, for each mode, the measured and the theoretical values
-    table = PrettyTable()
-    table.title = f"OOK, {nSymbols} symbols" if constType == "ook" else f"{M}-{constType.upper()}, {nSymbols} symbols"
-    table.add_column("Metric", [METRICS_TABLE[name][0] for name in names], align="l")
+    if printTable:
+        # table with one line per metric and, for each mode, the measured and the theoretical values
+        table = PrettyTable()
+        table.title = f"OOK, {nSymbols} symbols" if constType == "ook" else f"{M}-{constType.upper()}, {nSymbols} symbols"
+        table.add_column("Metric", [METRICS_TABLE[name][0] for name in names], align="l")
 
-    for k in range(nModes):
-        mode = f" (mode {k})" if nModes > 1 else ""
-        column = [_formatMetric(name, measured[name][k], nSymbols, M) for name in names]
-        table.add_column("Measured" + mode, column, align="r")
+        for k in range(nModes):
+            mode = f" (mode {k})" if nModes > 1 else ""
+            column = [_formatMetric(name, measured[name][k], nSymbols, M) for name in names]
+            table.add_column("Measured" + mode, column, align="r")
 
-        if showTheory:
-            column = [_formatMetric(name, theory[k].get(name)) for name in names]
-            table.add_column("Theory" + mode, column, align="r")
+            if showTheory:
+                column = [_formatMetric(name, theory[k].get(name)) for name in names]
+                table.add_column("Theory" + mode, column, align="r")
 
-    print(table)
-
-    if not returnResults:
-        return None
+        print(table)
 
     results = {name: measured[name] for name in names}
 
