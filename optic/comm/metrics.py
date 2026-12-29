@@ -625,8 +625,8 @@ def monteCarloGMI(rx, tx, M, constType, px=None, bitMap=None):
     if constType in ["pam", "ook"]:
         noiseVar = 2 * noiseVar
 
-    # Calculate source entropy
-    H = np.sum(-px * np.log2(px))
+    # Calculate source entropy (symbols with zero probability do not contribute)
+    H = -np.sum(px[px > 0] * np.log2(px[px > 0]))
 
     for k in range(nModes):
         # demodulate transmitted symbol sequence
@@ -1379,9 +1379,12 @@ def theoryMI(M, constType, SNR, pX=None, symmetry=True, lim=np.inf, tol=1e-3):
     else:
         groups = [[ind] for ind in range(M)]
 
-    MI = -np.sum(pX * np.log2(pX))
+    # symbols with zero probability do not contribute
+    MI = -np.sum(pX[pX > 0] * np.log2(pX[pX > 0]))
 
     for group in groups:
+        if pX[group[0]] == 0:
+            continue
         integral = dblquad(
             condEntropy,
             -lim,

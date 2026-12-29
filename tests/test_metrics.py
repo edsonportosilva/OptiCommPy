@@ -626,6 +626,15 @@ class TestMonteCarloMI:
 
             assert MI == pytest.approx(np.log2(M), abs=1e-9)  # high SNR
 
+    def test_symbols_with_zero_probability(self):
+        # 8-PAM without the symbols -7 and 7, i.e. 6-PAM with the labels of the 8-PAM
+        pmf = np.array([0, 0.1, 0.3, 0.1] * 2)
+        symbTx, symbRx = noisyConstellation(8, "pam", 10, nSymbols=400000, pmf=pmf)
+        MI, GMI = theoryMI(8, "pam", 10, pX=pmf), theoryGMI(8, "pam", 10, pX=pmf)
+
+        assert monteCarloMI(symbRx, symbTx, 8, "pam", pmf)[0] == pytest.approx(MI, abs=6e-3)
+        assert monteCarloGMI(symbRx, symbTx, 8, "pam", pmf)[0][0] == pytest.approx(GMI, abs=6e-3)
+
     @pytest.mark.parametrize("M, constType", [(4, "qam"), (16, "qam"), (8, "psk"), (4, "pam"), (2, "ook")])
     @pytest.mark.parametrize("snrdB", [0, 6, 12, 20])
     def test_mi_and_gmi_agree_with_the_theory(self, M, constType, snrdB):
