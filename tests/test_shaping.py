@@ -29,7 +29,8 @@ from optic.comm.shaping import (
 from optic.models.channels import awgn
 from optic.utils import parameters
 
-ALIST_FOLDER = str(Path(fec.__file__).parent / "ALIST") + "/"
+# the LDPC tables are not installed with the package, so the ones of the repository are used
+ALIST_FOLDER = f"{(Path(__file__).resolve().parents[1] / 'optic' / 'comm' / 'ALIST').as_posix()}/"
 
 
 def params(**kwargs):
