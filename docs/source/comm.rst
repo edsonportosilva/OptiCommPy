@@ -26,6 +26,10 @@ Bits, symbols, coding and performance metrics.
    * - :mod:`optic.comm.fec`
      - Forward error correction
      - Low-density parity-check (LDPC) and Hamming encoding and decoding.
+   * - :mod:`optic.comm.shaping`
+     - Probabilistic shaping
+     - Constant composition distribution matcher (CCDM) and probabilistic amplitude shaping
+       (PAS) of PAM and QAM signals with forward error correction.
    * - :mod:`optic.comm.metrics`
      - Metrics
      - Bit error rate (BER), symbol error rate (SER), signal-to-noise ratio (SNR), error
@@ -43,5 +47,6 @@ Bits, symbols, coding and performance metrics.
    Modulation <optic.comm.modulation>
    OFDM <optic.comm.ofdm>
    Forward error correction <optic.comm.fec>
+   Probabilistic shaping <optic.comm.shaping>
    Metrics <optic.comm.metrics>
    Forward error correction (GPU) <optic.comm.fecGPU>

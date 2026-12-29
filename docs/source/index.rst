@@ -89,8 +89,8 @@ them.
        phase shift keying (PSK) and amplitude-phase shift keying (APSK), probabilistic
        shaping, orthogonal frequency division multiplexing (OFDM), low-density parity-check
        (LDPC) and Hamming codes
-     - :mod:`~optic.comm.sources`, :mod:`~optic.comm.modulation`, :mod:`~optic.comm.ofdm`, :mod:`~optic.comm.fec`
-     - :doc:`Sources <examples/test_sources>`, :doc:`Modulation <examples/test_modulation>`, :doc:`OFDM <examples/test_ofdm>`, :doc:`FEC <examples/test_fec>`
+     - :mod:`~optic.comm.sources`, :mod:`~optic.comm.modulation`, :mod:`~optic.comm.ofdm`, :mod:`~optic.comm.fec`, :mod:`~optic.comm.shaping`
+     - :doc:`Sources <examples/test_sources>`, :doc:`Modulation <examples/test_modulation>`, :doc:`OFDM <examples/test_ofdm>`, :doc:`FEC <examples/test_fec>`, :doc:`Probabilistic shaping <examples/test_shaping>`
    * - **2. Transmitter**
      - Pulse shaping, digital-to-analog converter (DAC), lasers with phase and intensity
        noise, Mach-Zehnder and in-phase/quadrature (IQ) modulators, PAM and wavelength
@@ -176,7 +176,7 @@ in a sequence, from digital modulation to long-haul coherent systems. By topic, 
    * - **Digital signal processing**
      - :doc:`Core DSP functions <examples/test_dsp_core_functions>`, :doc:`Clock recovery <examples/test_clockRecovery>`, :doc:`Carrier phase recovery <examples/test_carrierPhaseRecovery>`, :doc:`Sequence synchronization <examples/test_sequence_synchronizer>`, :doc:`IQ imbalance and skew estimation <examples/test_IQ_imbalance_estimation>`
    * - **Communication theory**
-     - :doc:`Sources of bits and symbols <examples/test_sources>`, :doc:`Digital modulation <examples/test_modulation>`, :doc:`OFDM <examples/test_ofdm>`, :doc:`Forward error correction <examples/test_fec>`, :doc:`Performance metrics <examples/test_metrics>`
+     - :doc:`Sources of bits and symbols <examples/test_sources>`, :doc:`Digital modulation <examples/test_modulation>`, :doc:`OFDM <examples/test_ofdm>`, :doc:`Forward error correction <examples/test_fec>`, :doc:`Probabilistic shaping with FEC <examples/test_shaping>`, :doc:`Performance metrics <examples/test_metrics>`
    * - **GPU processing**
      - :doc:`GPU benchmark <examples/benchmarck_GPU_processing>`
 

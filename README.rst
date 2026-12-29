@@ -205,7 +205,7 @@ their top.
   `Sequence synchronization <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_sequence_synchronizer.ipynb>`__
 - **Communication theory**: `Modulation <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_modulation.ipynb>`__,
   `Sources <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_sources.ipynb>`__, `OFDM <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_ofdm.ipynb>`__,
-  `FEC <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_fec.ipynb>`__, `Metrics <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_metrics.ipynb>`__
+  `FEC <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_fec.ipynb>`__, `Probabilistic shaping <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_shaping.ipynb>`__, `Metrics <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_metrics.ipynb>`__
 - **GPU processing**: `GPU benchmark <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/benchmarck_GPU_processing.ipynb>`__
 
 Documentation

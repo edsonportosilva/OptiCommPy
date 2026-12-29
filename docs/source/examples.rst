@@ -65,6 +65,7 @@ Communication theory
    Digital modulation </examples/test_modulation>
    OFDM </examples/test_ofdm>
    Forward error correction </examples/test_fec>
+   Probabilistic shaping with FEC </examples/test_shaping>
    Performance metrics </examples/test_metrics>
 
 GPU processing
