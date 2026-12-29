@@ -1091,7 +1091,7 @@ def vectorToLaserModel(theta):
     model = parameters()
     if len(theta) == 2:
         # Lorentzian laser: fR and K are not relevant
-        model.lw, model.alpha, model.fR, model.K = np.exp(theta[1]), 0, 1e9, 0.1e-9
+        model.lw, model.alpha, model.fR, model.K = np.exp(theta[1]), 0.0, 1e9, 0.1e-9
     else:
         model.alpha = theta[2]
         model.lw = np.exp(theta[1]) * (1 + model.alpha**2)
@@ -1232,7 +1232,7 @@ def whittleCost(theta, f, count, Iphi, Irho, Ts):
     [1] P. Whittle, "Estimation and information in stationary time series," Arkiv för Matematik, vol. 2, no. 5, pp. 423-434, 1953, doi: 10.1007/BF02590998.
     """
     model, noise = vectorToLaserModel(theta)
-    Sphi, Srho = carrierNoiseSpectra(f, model, Ts)
+    Sphi, Srho = carrierNoiseSpectra(f, model.lw, model.alpha, model.fR, model.K, Ts)
     Sphi = Sphi + noise * np.abs(np.exp(2j * np.pi * f * Ts) - 1) ** 2
     Srho = Srho + noise
 

@@ -10,6 +10,7 @@ State-space model of semiconductor lasers (:mod:`optic.models.laserDynamics`)
    discretizeStateSpace -- Discrete-time equivalent of a linear stochastic state-space model.
    minStableDamping     -- Smallest K factor that gives a stable Euler-Maruyama discretization.
    laserNoiseSpectra    -- Theoretical spectra of the frequency and intensity noise.
+   rateEquationsSpectra -- Calculate the spectra of the frequency and intensity noise.
    kalmanLaserModel     -- Matrices of the model of the equivalent laser used by the EKF.
    carrierNoiseSpectra  -- Spectra of the phase and amplitude noise of the carrier of the received symbols.
    covarianceSqrt       -- Square root of a covariance matrix, which can be singular.
@@ -256,6 +257,7 @@ def discretizeStateSpace(F, S, Ts, method="exact"):
     return A, Q
 
 
+@njit(cache=True)
 def minStableDamping(fR, Ts, maxRadius=0.999):
     r"""
     Smallest K factor that gives a stable Euler-Maruyama discretization of the laser.
@@ -345,8 +347,7 @@ def laserNoiseSpectra(f, param):
     ----------
     [1] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
     """
-    F, S = laserStateSpace(param)
-    if F is None:
+    if laserStateSpace(param)[0] is None:  # invalid parameters
         return None, None
 
     # parameters, with the same default values of laserStateSpace
@@ -355,22 +356,50 @@ def laserNoiseSpectra(f, param):
     fR = getattr(param, "fR", 1e9)
     K = getattr(param, "K", 0.1e-9)
     fCross = getattr(param, "fCross", 0)
+    gammaI = getattr(param, "gammaI", 0)
+    f = np.asarray(f, dtype=np.float64)
 
-    omega = 2 * np.pi * np.asarray(f, dtype=float)
+    return rateEquationsSpectra(f, lw, alpha, fR, K, fCross, gammaI)
+
+
+@njit(cache=True)
+def rateEquationsSpectra(f, lw, alpha, fR, K, fCross, gammaI):
+    r"""
+    Calculate the spectra of :func:`laserNoiseSpectra`, without checking the parameters.
+
+    Parameters
+    ----------
+    f : np.array
+        Frequencies [Hz], larger than zero.
+    lw, alpha, fR, K, fCross, gammaI : float
+        Parameters of the laser (see :func:`laserStateSpace`).
+
+    Returns
+    -------
+    Sf : np.array
+        One-sided power spectral density of the frequency noise [Hz²/Hz].
+    RIN : np.array
+        One-sided spectrum of the relative intensity noise [1/Hz].
+    """
     omegaR = 2 * np.pi * fR
-    G, gammaN = -F[3, 2], -F[3, 3]
-    lwST = S[1, 1] / (2 * np.pi)
+    gammaN = K * fR**2 - gammaI  # damping rate of the carriers
+    G = (omegaR**2 - gammaI * gammaN) / omegaR
+    lwST = lw / (1 + (alpha * G / omegaR) ** 2)  # Schawlow-Townes linewidth
 
-    D2 = (omegaR**2 - omega**2) ** 2 + (K * fR**2 * omega) ** 2
-    lowFreqNoise = lw / np.pi * (2 * np.pi * fCross / omega) ** 2
+    Sf, RIN = np.empty(len(f)), np.empty(len(f))
+    for n in range(len(f)):
+        omega = 2 * np.pi * f[n]
+        D2 = (omegaR**2 - omega**2) ** 2 + (K * fR**2 * omega) ** 2  # Eq. (3)
 
-    Sf = lwST / np.pi * (1 + (alpha * omegaR * G) ** 2 / D2) + lowFreqNoise
-    RIN = 16 * np.pi * lwST * (omega**2 + gammaN**2) / D2
+        Sf[n] = lwST / np.pi * (1 + (alpha * omegaR * G) ** 2 / D2)
+        Sf[n] += lw / np.pi * (fCross / f[n]) ** 2
+        RIN[n] = 16 * np.pi * lwST * (omega**2 + gammaN**2) / D2
 
     return Sf, RIN
 
 
-def carrierNoiseSpectra(f, model, Ts):
+@njit(cache=True)
+def carrierNoiseSpectra(f, lw, alpha, fR, K, Ts):
     r"""
     Spectra of the phase and amplitude noise of the carrier of the received symbols.
 
@@ -378,10 +407,10 @@ def carrierNoiseSpectra(f, model, Ts):
     ----------
     f : np.array
         Frequencies [Hz], larger than zero.
-    model : optic.utils.parameters object
-        Equivalent laser (see :func:`optic.dsp.estimation.estimateLaserModel`): model.lw,
-        model.alpha, model.fR and model.K. If alpha is zero, the laser is Lorentzian, without
-        amplitude noise.
+    lw, alpha, fR, K : float
+        Parameters of the equivalent laser (see
+        :func:`optic.dsp.estimation.estimateLaserModel`). If alpha is zero, the laser is
+        Lorentzian, without amplitude noise.
     Ts : float
         Symbol period [s].
 
@@ -407,9 +436,9 @@ def carrierNoiseSpectra(f, model, Ts):
     The remaining factor of 2 is due to the one-sided spectra of the right side. The aliasing of
     the frequencies above half of the symbol rate is neglected.
     """
-    Sf, RIN = laserNoiseSpectra(f, model)
+    Sf, RIN = rateEquationsSpectra(f, lw, alpha, fR, K, 0, 0)
     Sphi = (2 * np.pi) ** 2 * Ts / 2 * Sf * np.sinc(f * Ts) ** 2
-    Srho = RIN / (8 * Ts) if model.alpha != 0 else np.zeros(len(f))
+    Srho = RIN / (8 * Ts) if alpha != 0 else np.zeros(len(f))
 
     return Sphi, Srho
 

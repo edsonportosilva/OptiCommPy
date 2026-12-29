@@ -63,9 +63,14 @@ def laserModel(laser, **kwargs):
     return params(**{**laser, **kwargs})
 
 
+def carrierSpectra(f, model):
+    """Spectra of the phase and amplitude noise given by an equivalent laser."""
+    return carrierNoiseSpectra(f, model.lw, model.alpha, model.fR, model.K, 1 / Rs)
+
+
 def spectraOfTheBeating(f, *lasers):
     """Sum of the spectra of independent lasers."""
-    spectra = [carrierNoiseSpectra(f, laserModel(laser), 1 / Rs) for laser in lasers]
+    spectra = [carrierSpectra(f, laserModel(laser)) for laser in lasers]
     return np.sum(spectra, axis=0)
 
 
@@ -73,7 +78,7 @@ def spectraOfTheBeating(f, *lasers):
 
 
 def test_lorentzian_laser_does_not_have_amplitude_noise():
-    laser = params(lw=200e3, alpha=0, fCross=0)
+    laser = params(lw=200e3, alpha=0, fR=1e9, K=0.1e-9, fCross=0)
     _, Q, P0 = kalmanLaserModel(laser, 1 / Rs, np.pi / 2)
     expected = np.zeros((4, 4))
     expected[1, 1] = 2 * np.pi * 200e3 / Rs
@@ -81,7 +86,7 @@ def test_lorentzian_laser_does_not_have_amplitude_noise():
     assert np.all(P0[2:, 2:] == 0)
 
     f = np.linspace(50e6, 3e9, 200)
-    Sphi, Srho = carrierNoiseSpectra(f, laser, 1 / Rs)
+    Sphi, Srho = carrierSpectra(f, laser)
     np.testing.assert_allclose(Sphi, expected[1, 1] * np.sinc(f / Rs) ** 2)
     assert np.all(Srho == 0)
 
@@ -95,7 +100,7 @@ def test_spectra_of_the_simulated_beating():
     _, Scross = csd(rho, increments, Rs, nperseg=2**13, return_onesided=False)
 
     band = (f > 0.9e9) & (f < 1.1e9)
-    theory = carrierNoiseSpectra(f[band], laserModel(laserA, lw=1e6), 1 / Rs)
+    theory = carrierSpectra(f[band], laserModel(laserA, lw=1e6))
     for S, ref in zip((Sphi, Srho), theory):
         assert np.sum(S[band]) * Rs == pytest.approx(np.sum(ref), rel=0.15)
 
@@ -133,7 +138,7 @@ def test_identical_lasers(lw):
 
     # power of the phase and of the amplitude noise around the resonance
     f = np.linspace(0.8e9, 1.2e9, 400)
-    estimated = carrierNoiseSpectra(f, model, 1 / Rs)
+    estimated = carrierSpectra(f, model)
     for S, ref in zip(estimated, spectraOfTheBeating(f, laser, laser)):
         assert np.sum(S) == pytest.approx(np.sum(ref), rel=0.25)
 

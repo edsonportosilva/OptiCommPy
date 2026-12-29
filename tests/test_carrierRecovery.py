@@ -3,8 +3,9 @@ import numpy as np
 import pytest
 
 from optic.comm.modulation import grayMapping, rotationalSymmetry
-from optic.dsp.carrierRecovery import bps, cpr, ddpll, fourthPowerFOE
-from optic.dsp.core import pnorm
+from optic.dsp.carrierRecovery import bps, cpr, ddpll, ekf, fourthPowerFOE, viterbi
+from optic.dsp.core import movingAverage, pnorm
+from optic.models.laserDynamics import kalmanLaserModel
 from optic.utils import parameters
 
 
@@ -209,7 +210,7 @@ def test_unknown_algorithm(caplog):
     assert "Unknown CPR algorithm: unknown" in caplog.text
 
 
-@pytest.mark.parametrize("alg", ["bps", "ddpll"])
+@pytest.mark.parametrize("alg", ["bps", "ddpll", "ekf", "viterbi"])
 def test_modes_are_processed_independently(alg):
     # the modes are processed in parallel, and should give the same result as one at a time
     rng = np.random.default_rng(7)
@@ -221,11 +222,32 @@ def test_modes_are_processed_independently(alg):
     def run(x):
         if alg == "bps":
             return bps(x, 10, constSymb, 32)
+        if alg == "viterbi":
+            return viterbi(x, 11)
+        if alg == "ekf":
+            model = kalmanLaserModel(parameters(), 1 / 32e9, np.pi / 2)
+            noiseVar = np.full(x.shape[1], 0.01)
+            return ekf(x, *model, noiseVar, constSymb, x, np.array([0]))[0]
         tau = 1 / (2 * np.pi * 10e6)
         return ddpll(x, 1 / 32e9, 0.1, tau, tau, constSymb, x, np.array([0]))
 
     separate = np.hstack([run(sig[:, [k]]) for k in range(3)])
     np.testing.assert_allclose(run(sig), separate, atol=1e-10)
+
+
+@pytest.mark.parametrize("N, M", [(35, 4), (36, 4), (2, 4), (35, 8)])
+def test_viterbi_is_the_unwrapped_phase_of_the_moving_average(N, M):
+    rng = np.random.default_rng(5)
+    shape = (3000, 2)
+    phase = np.cumsum(0.03 * rng.normal(size=shape), axis=0)
+    noise = 0.05 * (rng.normal(size=shape) + 1j * rng.normal(size=shape))
+    sig = np.exp(2j * np.pi * rng.integers(0, M, shape) / M + 1j * phase) + noise
+
+    average = np.angle(movingAverage(sig**M, N)) / M
+    expected = -np.unwrap(average, period=2 * np.pi / M, axis=0) - np.pi / 4
+
+    np.testing.assert_allclose(viterbi(sig, N, M), expected, atol=1e-6)
+    np.testing.assert_allclose(viterbi(sig[:, 0], N, M), expected[:, 0], atol=1e-6)
 
 
 def test_bps_estimates_do_not_depend_on_the_blocks():

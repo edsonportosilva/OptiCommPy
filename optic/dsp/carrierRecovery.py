@@ -24,7 +24,6 @@ from scipy.fft import fft, next_fast_len
 from optic.comm.modulation import grayMapping, minEuclid, rotationalSymmetry
 from optic.dsp.core import (
     freqShift,
-    movingAverage,
     mthPower,
     pnorm,
     spectralPeak,
@@ -569,7 +568,7 @@ def ddpll(sigIn, Ts, Kv, tau1, tau2, constSymb, symbTx, pilotInd):
     return phaseEst
 
 
-@njit(fastmath=True, cache=True)
+@njit(parallel=True, fastmath=True, cache=True)
 def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd, compAmp=False):
     r"""
     Extended Kalman filter (EKF) based on the rate equations of semiconductor lasers
@@ -676,7 +675,7 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd, compAmp=False):
     In [1], the frequency offset appears in the state equation (Eq. (4)) and also in the
     measurement function, as :math:`\Omega_n n` (Eqs. (8) and (18)). As the same rotation
     would be counted twice, here it is included only in the state equation. The modes are
-    processed independently.
+    independent and are processed in parallel.
 
     **Equivalent laser**
 
@@ -766,7 +765,7 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd, compAmp=False):
         if 0 <= ind < nSymbols:
             isPilot[int(ind)] = True
 
-    for indMode in range(nModes):
+    for indMode in prange(nModes):
         # difference between the states of the lasers, [Omega, phi, rho, N], and covariance of
         # its error
         x, P = np.zeros(4), P0.copy()
@@ -825,6 +824,7 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd, compAmp=False):
     return phaseEst, ampEst
 
 
+@njit(cache=True)
 def viterbi(sigIn, N=35, M=4):
     r"""
     Viterbi & Viterbi carrier phase recovery algorithm.
@@ -864,16 +864,40 @@ def viterbi(sigIn, N=35, M=4):
     since the average of :math:`x^4` is also a negative real number (e.g. :math:`-0.68E_s^2` for
     16-QAM).
 
+    The sum of Eq. (1) is updated recursively, by adding the newest symbol of the window and
+    subtracting the oldest one. The symbols outside the signal are assumed to be null.
+
     References
     ----------
     [1] S. J. Savory, “Digital coherent optical receivers: Algorithms and subsystems”, IEEE Journal on Selected Topics in Quantum Electronics, vol. 16, nº 5, p. 1164–1179, set. 2010, doi: 10.1109/JSTQE.2010.2044751.
     """
-    return (
-        -np.unwrap(
-            np.angle(movingAverage(sigIn**M, N)) / M, period=2 * np.pi / M, axis=0
-        )
-        - np.pi / 4
-    )
+    x = np.ascontiguousarray(sigIn).reshape(len(sigIn), -1) + 0j
+    nSymbols, nModes = x.shape
+    sigPow = mthPower(x, M, nSymbols)  # its normalization does not change the phase
+    phaseEst = np.zeros((nSymbols, nModes), dtype=np.float64)
+    period = 2 * np.pi / M
+    first, last = -(N // 2), N - 1 - N // 2  # limits of the window
+
+    for indMode in range(nModes):
+        # sum of the window of k = -1, in double precision
+        windowSum = 0j
+        for k in range(min(max(last, 0), nSymbols)):
+            windowSum += sigPow[indMode, k]
+
+        for k in range(nSymbols):
+            # include the newest symbol in the window and remove the oldest one
+            if 0 <= k + last < nSymbols:
+                windowSum += sigPow[indMode, k + last]
+            if k + first - 1 >= 0:
+                windowSum -= sigPow[indMode, k + first - 1]
+
+            phase = np.angle(windowSum) / M
+            if k > 0:
+                # unwrap the phase, using the multiple of the period closest to the last one
+                phase -= period * np.round((phase - phaseEst[k - 1, indMode]) / period)
+            phaseEst[k, indMode] = phase
+
+    return (-phaseEst - np.pi / 4).reshape(sigIn.shape)
 
 
 def fourthPowerFOE(sigIn, Fs, M=4):
