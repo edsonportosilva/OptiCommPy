@@ -10,9 +10,8 @@ State-space model of semiconductor lasers (:mod:`optic.models.laserDynamics`)
    discretizeStateSpace -- Discrete-time equivalent of a linear stochastic state-space model.
    minStableDamping     -- Smallest K factor that gives a stable Euler-Maruyama discretization.
    laserNoiseSpectra    -- Theoretical spectra of the frequency and intensity noise.
-   kalmanLaserModel     -- Matrices of the model of the laser used by the EKF.
-   carrierNoiseSpectra  -- Spectra of the phase and amplitude noise of a carrier affected by several lasers.
-   equivalentLaserModel -- Matrices of the model of a carrier affected by several lasers, used by the EKF.
+   kalmanLaserModel     -- Matrices of the model of the equivalent laser used by the EKF.
+   carrierNoiseSpectra  -- Spectra of the phase and amplitude noise of the carrier of the received symbols.
    covarianceSqrt       -- Square root of a covariance matrix, which can be singular.
    runStateSpace        -- Calculate the states of a discrete-time linear system.
 """
@@ -371,68 +370,18 @@ def laserNoiseSpectra(f, param):
     return Sf, RIN
 
 
-@njit(cache=True)
-def _sumLaserSpectra(f, lw0, lw, alpha, fR, K, Ts):
-    """
-    Add the spectra of the lasers of the model of :func:`carrierNoiseSpectra`.
-
-    Parameters
-    ----------
-    f : np.array
-        Frequencies [Hz], larger than zero.
-    lw0 : float
-        Linewidth of the phase noise that is a random walk [Hz].
-    lw, alpha, fR, K : np.array
-        Parameters of each laser with relaxation oscillations.
-    Ts : float
-        Symbol period [s].
-
-    Returns
-    -------
-    Sphi, Srho, Scross : np.array
-        Spectra given by Eqs. (3) and (4) of :func:`carrierNoiseSpectra`.
-    """
-    Sphi, Srho = np.empty(len(f)), np.empty(len(f))
-    Scross = np.empty(len(f), dtype=np.complex128)
-
-    D = 2 * np.pi * lw / (1 + alpha**2)  # spectral density of the noise of each laser
-    omegaR, gamma = 2 * np.pi * fR, K * fR**2
-
-    for n in range(len(f)):
-        omega = 2 * np.pi * f[n]
-        B = (np.exp(1j * omega * Ts) - 1) / (1j * omega)  # increment of the phase
-
-        sumPhi, sumRho, sumCross = 2 * np.pi * lw0, 0.0, 0j
-        for i in range(len(lw)):
-            # transfer functions of the laser i, Eq. (2)
-            den = omegaR[i] ** 2 - omega**2 + 1j * omega * gamma[i]
-            Hphi = -alpha[i] * omegaR[i] ** 2 / den
-            Hrho = (1j * omega + gamma[i]) / den
-
-            sumPhi += D[i] * (1 + np.abs(Hphi) ** 2)
-            sumRho += D[i] * np.abs(Hrho) ** 2
-            sumCross += D[i] * Hphi * np.conj(Hrho)
-
-        Sphi[n] = np.abs(B) ** 2 * sumPhi / Ts
-        Srho[n] = sumRho / Ts
-        Scross[n] = B * sumCross / Ts
-
-    return Sphi, Srho, Scross
-
-
 def carrierNoiseSpectra(f, model, Ts):
     r"""
-    Spectra of the phase and amplitude noise of a carrier affected by several lasers.
+    Spectra of the phase and amplitude noise of the carrier of the received symbols.
 
     Parameters
     ----------
     f : np.array
         Frequencies [Hz], larger than zero.
     model : optic.utils.parameters object
-        Equivalent model of the lasers.
-
-        - model.lw0 : linewidth of the phase noise that is a random walk [Hz].
-        - model.lw, model.alpha, model.fR, model.K : lists with the parameters of each laser with relaxation oscillations (see :func:`laserStateSpace`). The sign of alpha is negative for the local oscillator.
+        Equivalent laser (see :func:`optic.dsp.estimation.estimateLaserModel`): model.lw,
+        model.alpha, model.fR and model.K. If alpha is zero, the laser is Lorentzian, without
+        amplitude noise.
     Ts : float
         Symbol period [s].
 
@@ -442,135 +391,27 @@ def carrierNoiseSpectra(f, model, Ts):
         Two-sided spectrum of the phase increments, :math:`\phi_{n+1} - \phi_n` [rad²].
     Srho : np.array
         Two-sided spectrum of the relative amplitude noise :math:`\rho_n`.
-    Scross : np.array
-        Cross-spectrum of the phase increments and of the amplitude noise.
 
     Notes
     -----
-    The lasers are independent, so their spectra are added. With :math:`\Gamma_i = K_if_{R,i}^2`,
-    the solution of the rate equations of the laser :math:`i` in the frequency domain is (see
-    :func:`laserStateSpace`)
+    The spectra of the sampled noise are obtained from the ones of the frequency,
+    :math:`S_f`, and of the intensity, :math:`RIN`, of the laser (see
+    :func:`laserNoiseSpectra`). The increment of the phase is the integral of the frequency
+    during a symbol period, which gives the factor :math:`\mathrm{sinc}^2(fT_s)`, and the
+    intensity noise is two times the amplitude noise, i.e., four times in power:
 
     .. math::
-        \dot{\phi}_i = F_{\phi,i} + H_{\phi,i}F_{\rho,i}, \qquad \rho_i = H_{\rho,i}F_{\rho,i}, \tag{1}
+        S_\phi(f) = \frac{(2\pi)^2T_s}{2}S_f(f)\,\mathrm{sinc}^2(fT_s), \qquad
+        S_\rho(f) = \frac{RIN(f)}{8T_s}. \tag{1}
 
-    .. math::
-        H_{\phi,i} = \frac{-\alpha_i\omega_{R,i}^2}{\omega_{R,i}^2 - \omega^2 + j\omega\Gamma_i},
-        \qquad
-        H_{\rho,i} = \frac{j\omega + \Gamma_i}{\omega_{R,i}^2 - \omega^2 + j\omega\Gamma_i}. \tag{2}
-
-    The noise :math:`F_{\rho,i}` appears in both, which makes the phase and the amplitude
-    correlated. The increment of the phase is the integral of :math:`\dot{\phi}` during a symbol
-    period, i.e., a filter :math:`B(\omega) = (e^{j\omega T_s} - 1)/(j\omega)`. With
-    :math:`D_i = 2\pi\Delta\nu_i/(1 + \alpha_i^2)`, the sampled spectra are
-
-    .. math::
-        S_\phi = \frac{|B|^2}{T_s}\left[2\pi\Delta\nu_0 + \sum_i D_i(1 + |H_{\phi,i}|^2)\right],
-        \tag{3}
-
-    .. math::
-        S_\rho = \frac{1}{T_s}\sum_i D_i|H_{\rho,i}|^2, \qquad
-        S_{\phi\rho} = \frac{B}{T_s}\sum_i D_iH_{\phi,i}H_{\rho,i}^*. \tag{4}
-
-    :math:`S_\phi` and :math:`S_\rho` do not depend on the sign of :math:`\alpha_i`, but
-    :math:`S_{\phi\rho}` does. For example, for two identical lasers, one in the transmitter and
-    the other in the receiver, :math:`S_{\phi\rho} = 0`. The aliasing of the frequencies above
-    half of the symbol rate is neglected.
-
-    References
-    ----------
-    [1] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
+    The remaining factor of 2 is due to the one-sided spectra of the right side. The aliasing of
+    the frequencies above half of the symbol rate is neglected.
     """
-    laserParams = (
-        np.array(values, dtype=np.float64)
-        for values in (model.lw, model.alpha, model.fR, model.K)
-    )
+    Sf, RIN = laserNoiseSpectra(f, model)
+    Sphi = (2 * np.pi) ** 2 * Ts / 2 * Sf * np.sinc(f * Ts) ** 2
+    Srho = RIN / (8 * Ts) if model.alpha != 0 else np.zeros(len(f))
 
-    return _sumLaserSpectra(f, float(model.lw0), *laserParams, float(Ts))
-
-
-def equivalentLaserModel(model, Ts, ambiguity, param=None):
-    r"""
-    Calculate the matrices of the model of a carrier affected by several lasers.
-
-    Parameters
-    ----------
-    model : optic.utils.parameters object
-        Equivalent model of the lasers (see :func:`carrierNoiseSpectra`).
-    Ts : float
-        Symbol period [s].
-    ambiguity : float
-        Phase ambiguity of the constellation [rad].
-    param : optic.utils.parameters object, optional
-        Parameters of the EKF (see :func:`optic.dsp.carrierRecovery.cpr`).
-
-        - param.fCross : crossing frequency of the low-frequency noise [Hz]. [default: 100 kHz]
-        - param.foStd : standard deviation of the initial frequency offset [Hz]. [default: 10 MHz]
-
-    Returns
-    -------
-    A, Q, P0 : np.array
-        State transition matrix, covariance of the process noise and covariance of the
-        initial state, or a single None if a parameter is invalid.
-
-    Notes
-    -----
-    The frequency offset and the phase are common to all lasers, and each laser with
-    relaxation oscillations has its own amplitude and carrier concentration. For two lasers,
-    the state is
-
-    .. math::
-        \mathbf{x} = [\Omega, \phi, \rho_1, N_1, \rho_2, N_2]^T, \tag{1}
-
-    and the amplitude of the carrier is :math:`1 + \rho_1 + \rho_2`. The equations of each laser
-    are the ones of :func:`laserStateSpace`, and the phase receives the contributions of all of
-    them,
-
-    .. math::
-        \dot{\phi} = \Omega + \sum_i\left(\alpha_i\omega_{R,i}N_i + F_{\phi,i}\right) + F_{\phi,0},
-        \tag{2}
-
-    where :math:`F_{\phi,0}` is the noise of the lasers with Lorentzian lineshape. The exact
-    discretization is always used. The initial state is defined as in :func:`kalmanLaserModel`.
-
-    References
-    ----------
-    [1] M. Piels et al., "Laser Rate Equation Based Filtering for Carrier Recovery in Characterization and Communication," Journal of Lightwave Technology, vol. 33, no. 15, pp. 3271-3279, 2015, doi: 10.1109/JLT.2015.2430373.
-    """
-    fCross = getattr(param, "fCross", 100e3)
-    foStd = getattr(param, "foStd", 10e6)
-
-    nStates = 2 + 2 * len(model.lw)
-    lwTotal = model.lw0 + np.sum(model.lw)
-
-    F = np.zeros((nStates, nStates))
-    S = np.zeros((nStates, nStates))
-    F[1, 0] = 1  # the phase is the integral of the frequency offset
-    S[0, 0] = (2 * np.pi) ** 3 * lwTotal * fCross**2
-    S[1, 1] = 2 * np.pi * model.lw0
-
-    laser = parameters()  # the low-frequency noise is common to all lasers
-    for i in range(len(model.lw)):
-        laser.lw, laser.alpha = model.lw[i], model.alpha[i]
-        laser.fR, laser.K = model.fR[i], model.K[i]
-        Fi, Si = laserStateSpace(laser)
-        if Fi is None:
-            return None
-        ind = slice(2 + 2 * i, 4 + 2 * i)  # positions of rho_i and N_i
-        F[1, ind] = Fi[1, 2:]
-        F[ind, ind] = Fi[2:, 2:]
-        S[ind, ind] = Si[2:, 2:]
-        S[1, 1] += Si[1, 1]
-
-    A, Q = discretizeStateSpace(F, S, Ts, "exact")
-
-    P0 = np.zeros((nStates, nStates))
-    P0[0, 0] = (2 * np.pi * foStd) ** 2
-    P0[1, 1] = ambiguity**2 / 12
-    if nStates > 2:
-        P0[2:, 2:] = solve_discrete_lyapunov(A[2:, 2:], Q[2:, 2:])
-
-    return np.ascontiguousarray(A), np.ascontiguousarray(Q), P0
+    return Sphi, Srho
 
 
 @njit(cache=True)
@@ -634,12 +475,13 @@ def runStateSpace(A, x0, noise):
 
 def kalmanLaserModel(param, Ts, ambiguity):
     r"""
-    Calculate the matrices of the model of the laser used by the EKF.
+    Calculate the matrices of the model of the equivalent laser used by the EKF.
 
     Parameters
     ----------
     param : optic.utils.parameters object
-        Parameters of the EKF (see :func:`optic.dsp.carrierRecovery.cpr`).
+        Parameters of the EKF, including the ones of the equivalent laser (see
+        :func:`optic.dsp.carrierRecovery.cpr`).
     Ts : float
         Symbol period [s].
     ambiguity : float
@@ -649,7 +491,7 @@ def kalmanLaserModel(param, Ts, ambiguity):
     -------
     A, Q, P0 : np.array
         State transition matrix, covariance of the process noise and covariance of the
-        initial state, or a single None if a parameter is invalid.
+        initial state, with shape (4, 4), or a single None if a parameter is invalid.
 
     Notes
     -----
@@ -660,13 +502,13 @@ def kalmanLaserModel(param, Ts, ambiguity):
     The exact discretization does not have this limitation.
 
     By default, :math:`\alpha = 0`, i.e. the laser has a Lorentzian lineshape. In this case, the
-    relaxation oscillations do not affect the phase, and the exact discretization is always
-    used, so that the filter is stable for any symbol rate.
+    phase is a random walk, and the amplitude noise is neglected, so its estimate is always null.
+    The exact discretization is always used, so that the filter is stable for any symbol rate.
 
-    The received signal depends on the conjugate of the field of the local oscillator.
-    Therefore, for a noisy local oscillator, the phase of the signal is :math:`-\phi`, while its
-    amplitude is still :math:`1 + \rho`. This is equivalent to a laser in the transmitter with
-    the opposite sign of :math:`\alpha`, i.e. a negative value.
+    The equivalent laser has the combined noise of the transmitter laser and of the local
+    oscillator, which are assumed to be identical (see :func:`optic.dsp.carrierRecovery.ekf`). Its
+    linewidth is, therefore, two times the one of each laser, and :math:`\alpha`, :math:`f_R` and
+    :math:`K` are the same.
 
     The initial phase is uniformly distributed within the ambiguity :math:`\theta` of the
     constellation, which gives the variance :math:`\theta^2/12`. The relaxation oscillations
@@ -702,6 +544,8 @@ def kalmanLaserModel(param, Ts, ambiguity):
     F, S = laserStateSpace(laser)
     if F is None:
         return None
+    if alpha == 0:
+        S[2, 2] = 0  # Lorentzian laser, without amplitude noise
     A, Q = discretizeStateSpace(F, S, Ts, method)
     if A is None:
         return None

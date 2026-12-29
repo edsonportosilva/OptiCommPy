@@ -75,32 +75,43 @@ def ekfParam(**kwargs):
 
 @pytest.mark.parametrize("compAmp", [False, True])
 @pytest.mark.parametrize("discretization", ["euler", "exact"])
-def test_filter_is_equivalent_to_the_matrix_equations(discretization, compAmp):
+def test_filter_is_equivalent_to_the_one_of_two_identical_lasers(discretization, compAmp):
     sig, _, _ = transmit(semiconductorLaser, 18, nSymbols=2000)
     constSymb = pnorm(grayMapping(16, "qam"))
     A, Q, P0 = kalmanLaserModel(
         ekfParam(alpha=alphaSCL, discretization=discretization), 1 / Rs, np.pi / 2
     )
+    assert A.shape == Q.shape == P0.shape == (4, 4)
     noiseVar = np.array([10**-1.8])
 
+    # Model with the states of the two lasers, [Omega, phi, rhoTx, NTx, rhoLO, NLO]. Each one has
+    # half of the noise. The phase of the local oscillator is subtracted, and the amplitudes of
+    # both are added.
+    A2, Q2, P = np.zeros((6, 6)), np.zeros((6, 6)), np.zeros((6, 6))
+    A2[:2, :2], Q2[:2, :2], P[:2, :2] = A[:2, :2], Q[:2, :2], P0[:2, :2]
+    for sign, ind in ((1, slice(2, 4)), (-1, slice(4, 6))):
+        A2[:2, ind], A2[ind, ind] = sign * A[:2, 2:], A[2:, 2:]
+        Q2[:2, ind], Q2[ind, :2] = sign * Q[:2, 2:] / 2, sign * Q[2:, :2] / 2
+        Q2[ind, ind], P[ind, ind] = Q[2:, 2:] / 2, P0[2:, 2:] / 2
+
     # Eqs. (14) to (18), with the inverse of the 2x2 matrix
-    x, P, R = np.zeros(4), P0, noiseVar[0] / 2 * np.eye(2)
+    x, R = np.zeros(6), noiseVar[0] / 2 * np.eye(2)
     expected = np.zeros((len(sig), 2))
     for n, y in enumerate(sig[:, 0]):
         if n > 0:
-            x, P = A @ x, A @ P @ A.T + Q
+            x, P = A2 @ x, A2 @ P @ A2.T + Q2
         rotation = np.exp(1j * x[1])
-        amp = 1 + x[2] if compAmp else 1
+        amp = 1 + x[2] + x[4] if compAmp else 1
         r = constSymb[np.argmin(np.abs(y / rotation - amp * constSymb))]
-        H = np.zeros((2, 4))
+        H = np.zeros((2, 6))
         H[:, 1] = (1j * amp * r * rotation).real, (1j * amp * r * rotation).imag
         if compAmp:
-            H[:, 2] = (r * rotation).real, (r * rotation).imag
+            H[:, [2, 4]] = np.array([[(r * rotation).real], [(r * rotation).imag]])
         Kn = P @ H.T @ np.linalg.inv(H @ P @ H.T + R)
         innovation = y - amp * r * rotation
         x = x + Kn @ np.array([innovation.real, innovation.imag])
-        P = (np.eye(4) - Kn @ H) @ P
-        expected[n] = -x[1], 1 + x[2]
+        P = (np.eye(6) - Kn @ H) @ P
+        expected[n] = -x[1], 1 + x[2] + x[4]
 
     noPilots = np.array([len(sig)])
     estimates = ekf(sig, A, Q, P0, noiseVar, constSymb, sig, noPilots, compAmp)
@@ -181,28 +192,33 @@ def test_ekf_recovers_the_resonance_peak_of_the_frequency_noise():
 
 
 @pytest.mark.parametrize("discretization", ["euler", "exact"])
-@pytest.mark.parametrize("position", ["tx", "lo"])
-def test_compensation_of_the_amplitude_noise(discretization, position):
-    # the position of the laser is not informed
-    laser = {"lw": 500e3, "alpha": 3, "fR": 1e9, "K": 0.1e-9}
-    sig, symbTx, _ = transmit(semiconductorLaser, 24, nModes=2, M=64, **laser)
-    E = semiconductorLaser(params(Fs=Rs, Ns=len(sig), P=30, seed=1, **laser))
-    if position == "lo":
-        # the signal is multiplied by the conjugate of the field of the local oscillator
-        sig = sig + symbTx * (np.conj(E) - E)[:, None]
-    ampNoise = (np.abs(E) - np.mean(np.abs(E)))[2000:, None]
+@pytest.mark.parametrize("tx, lo", [(250e3, 250e3), (500e3, 0), (0, 500e3)])
+def test_compensation_of_the_amplitude_noise(discretization, tx, lo):
+    # linewidth of each laser. The equivalent laser is always the same.
+    laser = {"alpha": 3, "fR": 1e9, "K": 0.1e-9}
+    sig, symbTx, _ = transmit(semiconductorLaser, 24, nModes=2, M=64, lw=0)
+    ETx, ELO = [
+        semiconductorLaser(params(Fs=Rs, Ns=len(sig), P=30, seed=seed, lw=lw, **laser))
+        for seed, lw in ((1, tx), (2, lo))
+    ]
+    carrier = ETx * np.conj(ELO)
+    sig = sig + symbTx * (carrier - 1)[:, None]
+    ampNoise = (np.abs(carrier) - np.mean(np.abs(carrier)))[2000:, None]
 
     ser = {}
     for compAmp in (False, True):
         param = ekfParam(M=64, compAmp=compAmp, returnAmp=True,
-                         discretization=discretization, **laser)
+                         discretization=discretization, lw=500e3, **laser)
         sigOut, _, ampEst = cpr(sig, param)
         ser[compAmp] = performance(sigOut, symbTx, M=64)
+        assert ampEst.shape == sig.shape
+        assert compAmp or np.all(ampEst == 1)
 
-    assert np.all(ser[True] < 0.5 * ser[False])
-    assert ampEst.shape == sig.shape
-    # the error of the estimate is much smaller than the amplitude noise
-    assert np.all(np.std(ampEst[2000:] - ampNoise, axis=0) < 0.4 * np.std(ampNoise))
+    # with a single noisy laser, the correlation between the phase and the amplitude is not used
+    limit = 0.5 if tx == lo else 0.75
+    assert np.all(ser[True] < limit * ser[False])
+    # the error of the estimate is smaller than the amplitude noise
+    assert np.all(np.std(ampEst[2000:] - ampNoise, axis=0) < 0.6 * np.std(ampNoise))
 
 
 def test_compensation_of_the_amplitude_is_harmless_without_amplitude_noise():

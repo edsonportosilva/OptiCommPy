@@ -29,8 +29,8 @@ from optic.dsp.core import (
     pnorm,
     spectralPeak,
 )
-from optic.dsp.estimation import detectAlphaSign, estimateLaserModel, estimateNoiseVar
-from optic.models.laserDynamics import equivalentLaserModel, kalmanLaserModel
+from optic.dsp.estimation import estimateLaserModel, estimateNoiseVar
+from optic.models.laserDynamics import kalmanLaserModel
 
 try:
     from optic.dsp.coreGPU import checkGPU
@@ -74,22 +74,21 @@ def cpr(sigIn, param=None, symbTx=None):
         - param.Ts : symbol period. [default: 1/32e9]
         - param.pilotInd : indexes of pilot-symbol locations.
 
-        EKF params (the ones of the laser are described in :func:`optic.models.devices.semiconductorLaser`):
+        EKF params. The ones of the laser, described in :func:`optic.models.devices.semiconductorLaser`, are the ones of the equivalent laser, i.e., the one that has the combined noise of the transmitter laser and of the local oscillator, assumed to be identical (see :func:`ekf`):
 
-        - param.lw : combined linewidth of the lasers [Hz]. [default: 500 kHz]
-        - param.alpha : linewidth enhancement factor, whose sign is not relevant. If zero, the filter is designed for lasers with Lorentzian lineshape. For semiconductor lasers with relaxation oscillations, use the value of the laser, e.g. 3. [default: 0]
+        - param.lw : linewidth of the equivalent laser, i.e., the sum of the ones of the two lasers [Hz]. [default: 500 kHz]
+        - param.alpha : linewidth enhancement factor, whose sign is not relevant. If zero, the filter is designed for lasers with Lorentzian lineshape, without amplitude noise. For semiconductor lasers with relaxation oscillations, use the value of the laser, e.g. 3. [default: 0]
         - param.fR : relaxation resonance frequency [Hz], only relevant if alpha is not zero. [default: 1 GHz]
         - param.K : K factor of the laser [s], only relevant if alpha is not zero. With the Euler discretization, it is increased if necessary to have a stable filter. [default: 0.1 ns]
         - param.fCross : crossing frequency of the low-frequency noise, which allows the filter to track variations of the frequency offset [Hz]. [default: 100 kHz]
         - param.foStd : standard deviation of the initial frequency offset [Hz]. [default: 10 MHz]
         - param.SNR : signal-to-noise ratio per symbol [dB]. [default: None, i.e. estimated from the received symbols]
         - param.discretization : discretization of the rate equations ['euler', as in the reference, or 'exact'], only relevant if alpha is not zero. [default: 'euler']
-        - param.compAmp : whether to compensate the amplitude noise of the lasers along with the phase noise. The amplitude noise is assumed to be the one given by the rate equations. The sign of its correlation with the phase noise is detected from the received signal. [default: False]
-        - param.nTrain : number of symbols at the beginning of `symbTx` used as a training sequence to estimate the model of the lasers and the SNR (see :func:`optic.dsp.estimation.estimateLaserModel`). If larger than zero, lw, alpha, fR, K, SNR and discretization are not used. It is recommended to use compAmp, since the estimated SNR does not include the amplitude noise. [default: 0]
-        - param.nSemiBlind : number of symbols at the beginning of the signal, including the training sequence, used in the semi-blind estimation of the model of the lasers, e.g. 16384. If it is not larger than nTrain, only the training sequence is used. Requires nTrain or laserModel. [default: 0]
-        - param.maxLasers : maximum number of lasers with relaxation oscillations in the estimated model. [default: 2]
-        - param.laserModel : model previously given by :func:`optic.dsp.estimation.estimateLaserModel`, used instead of the estimation from the training sequence. [default: None]
-        - param.returnAmp : whether to return the estimated amplitude along with the output signal. [default: False]
+        - param.compAmp : whether to compensate the amplitude noise of the lasers along with the phase noise. The amplitude noise is assumed to be the one given by the rate equations. [default: False]
+        - param.nTrain : number of symbols at the beginning of `symbTx` used as a training sequence to estimate the equivalent laser and the SNR (see :func:`optic.dsp.estimation.estimateLaserModel`). If larger than zero, lw, alpha, fR, K, SNR and discretization are not used. It is recommended to use compAmp, since the estimated SNR does not include the amplitude noise. [default: 0]
+        - param.nSemiBlind : number of symbols at the beginning of the signal, including the training sequence, used in the semi-blind estimation of the equivalent laser, e.g. 16384. If it is not larger than nTrain, only the training sequence is used. Requires nTrain or laserModel. [default: 0]
+        - param.laserModel : equivalent laser previously given by :func:`optic.dsp.estimation.estimateLaserModel`, used instead of the estimation from the training sequence. [default: None]
+        - param.returnAmp : whether to return the estimated amplitude along with the output signal. It is equal to one if compAmp is False. [default: False]
         - param.Ts : symbol period. [default: 1/32e9]
         - param.pilotInd : indexes of pilot-symbol locations.
 
@@ -140,18 +139,19 @@ def cpr(sigIn, param=None, symbTx=None):
     extended Kalman filter (EKF) is used with `compAmp`, :math:`\hat{s}[k]` is also divided by
     the estimated amplitude of the carrier, :math:`1 + \hat{\rho}[k]`.
 
-    **Semi-blind estimation of the model of the lasers**
+    **Semi-blind estimation of the equivalent laser**
 
     A short training sequence gives a poor estimate of the model used by the EKF, and may not
-    be enough to detect all the lasers. If `nSemiBlind` is larger than `nTrain`, the data symbols
+    be enough to detect the relaxation oscillations. If `nSemiBlind` is larger than `nTrain`, the data symbols
     are also used:
 
     1. The model is estimated from the `nTrain` training symbols.
     2. The first `nSemiBlind` symbols are recovered by the EKF with this model, and decided.
     3. The model is estimated again, as if the decided symbols were a training sequence.
 
-    Steps 2 and 3 are done twice, since a better model gives fewer decision errors. For
-    example, with 256 training symbols and `nSemiBlind = 16384`, the model is estimated with 64
+    Steps 2 and 3 are done four times, since a better model gives fewer decision errors, and the
+    first model can be far from the correct one. For example, with 256 training symbols and
+    `nSemiBlind = 16384`, the model is estimated with 64
     times more symbols, without additional overhead. A cycle slip does not impair the
     estimation, because the decided symbols are rotated along with the phase, but the symbol
     error rate should not be too high, as the wrong decisions act as additional noise.
@@ -236,7 +236,6 @@ def cpr(sigIn, param=None, symbTx=None):
         nTrain = getattr(param, "nTrain", 0)
         phaseInit = np.zeros(sigIn.shape[1])
         nSemiBlind = min(getattr(param, "nSemiBlind", 0), len(sigIn))
-        maxLasers = getattr(param, "maxLasers", 2)
         laserModel = getattr(param, "laserModel", None)
 
         if nTrain > 0:
@@ -249,9 +248,7 @@ def cpr(sigIn, param=None, symbTx=None):
             # and would not converge if the phase of the signal were close to pi.
             phaseInit = np.angle(np.sum(sigIn[:9] * np.conj(symbTx[:nTrain][:9]), axis=0))
             if laserModel is None:
-                laserModel = estimateLaserModel(
-                    sigIn[:nTrain], symbTx[:nTrain], Ts, maxLasers
-                )
+                laserModel = estimateLaserModel(sigIn[:nTrain], symbTx[:nTrain], Ts)
                 if laserModel is None:
                     return None
 
@@ -267,40 +264,30 @@ def cpr(sigIn, param=None, symbTx=None):
             paramData.compAmp = True
             paramData.runFOE = paramData.returnPhases = paramData.returnAmp = False
 
-            for _ in range(2):
+            for _ in range(4):
                 paramData.laserModel = laserModel
                 symbRx = cpr(sigIn[:nSemiBlind], paramData, symbTx)
                 decided = constSymb[minEuclid(symbRx.ravel(), constSymb)]
                 decided = decided.reshape(symbRx.shape)
                 decided[:nTrain] = symbTx[:nTrain]
-                laserModel = estimateLaserModel(
-                    sigIn[:nSemiBlind], decided, Ts, maxLasers
-                )
+                laserModel = estimateLaserModel(sigIn[:nSemiBlind], decided, Ts)
                 if laserModel is None:
                     return None
 
         if laserModel is None:
-            model = kalmanLaserModel(param, Ts, ambiguity)
+            paramLaser = param
         else:
+            # use the estimated parameters, instead of the ones of param
             SNR = -10 * np.log10(laserModel.noiseVar)
-            model = equivalentLaserModel(laserModel, Ts, ambiguity, param)
+            paramLaser = param.copy()
+            paramLaser.discretization = "exact"
+            for name in ("lw", "alpha", "fR", "K"):
+                setattr(paramLaser, name, getattr(laserModel, name))
+        model = kalmanLaserModel(paramLaser, Ts, ambiguity)
         if model is None:
             return None
 
         sigNorm, noiseVar = estimateNoiseVar(sigIn, constSymb, px, SNR)
-
-        if laserModel is None and getattr(param, "alpha", 0) != 0 and (compAmp or returnAmp):
-            # The correlation between the phase and the amplitude noise depends on the position
-            # of the laser. The compensation of the phase only does not depend on it, and is
-            # used to decide the first symbols, from which the sign is detected.
-            sigStart = sigNorm[:16384]
-            theta, _ = ekf(sigStart, *model, noiseVar, constSymb, symbTx, pilotInd)
-            symbRx = sigStart * np.exp(1j * theta)
-            decided = constSymb[minEuclid(symbRx.ravel(), constSymb)].reshape(symbRx.shape)
-
-            paramSign = param.copy()
-            paramSign.alpha = detectAlphaSign(sigStart, decided, Ts, param) * abs(param.alpha)
-            model = kalmanLaserModel(paramSign, Ts, ambiguity)
 
         phaseEst, ampEst = ekf(
             sigNorm * np.exp(-1j * phaseInit),
@@ -592,11 +579,12 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd, compAmp=False):
     sigIn : complex-valued np.array
         Received constellation symbols, in which the signal has unit power.
     A : real-valued np.array
-        State transition matrix of the lasers, with shape (4, 4), or (2 + 2L, 2 + 2L) for L lasers.
+        State transition matrix of the equivalent laser, with shape (4, 4) (see
+        :func:`optic.models.laserDynamics.kalmanLaserModel`).
     Q : real-valued np.array
-        Covariance matrix of the process noise, with the same shape.
+        Covariance matrix of the process noise, with shape (4, 4).
     P0 : real-valued np.array
-        Covariance matrix of the initial state, with the same shape.
+        Covariance matrix of the initial state, with shape (4, 4).
     noiseVar : real-valued np.array
         Variance of the complex additive noise of each mode.
     constSymb : complex-valued np.array
@@ -613,7 +601,8 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd, compAmp=False):
     phaseEst : real-valued np.array
         Time-varying estimated phase-shifts.
     ampEst : real-valued np.array
-        Time-varying estimated amplitude of the carrier, :math:`1 + \hat{\rho}`.
+        Time-varying estimated amplitude of the carrier, :math:`1 + \hat{\rho}`, or 1 if
+        `compAmp` is False.
 
     Notes
     -----
@@ -689,65 +678,64 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd, compAmp=False):
     would be counted twice, here it is included only in the state equation. The modes are
     processed independently.
 
-    **Joint compensation of the phase and amplitude noise**
+    **Equivalent laser**
 
-    In [1], the measurement depends only on the phase, and the amplitude :math:`\rho` is
-    only inferred from its correlation with the phase. If `compAmp` is True, this function
-    extends the algorithm by including the amplitude in the measurement,
+    The received signal is proportional to the field of the transmitter laser (Tx) and to the
+    conjugate of the field of the local oscillator (LO). Therefore, the phase noise of the carrier
+    is the difference between the ones of the two lasers, and its amplitude noise is their sum,
 
     .. math::
-        y_n = (1 + \rho_n)r_n e^{j\phi_n} + v_n, \tag{6}
+        \phi = \phi_{Tx} - \phi_{LO}, \qquad \rho = \rho_{Tx} + \rho_{LO}. \tag{6}
 
-    whose derivative with respect to :math:`\rho`, :math:`r_ne^{j\phi_n}`, is orthogonal to the
-    one with respect to :math:`\phi`, :math:`j(1+\rho_n)r_ne^{j\phi_n}`. The phase moves
-    the symbol in the tangential direction, and the amplitude in the radial direction. As the
-    noises in the two directions are independent, the correction (4) is equivalent to two
-    scalar corrections in sequence. With the predicted amplitude :math:`g_n = 1 +
-    \hat{\rho}_n^-`, the decision (3) uses :math:`z_n/g_n`, the phase is corrected with
+    The two lasers are assumed to be independent and identical. As their rate equations are the
+    same, both the difference and the sum of their states follow these equations, with the noise
+    of the two lasers added. Hence, a single laser, with two times the linewidth of each one, gives
+    :math:`\mathbf{A}` and :math:`\mathbf{Q}`: the equivalent laser. The filter only depends on
+    its parameters, which can be estimated from the received signal (see
+    :func:`optic.dsp.estimation.estimateLaserModel`).
+
+    In the state :math:`\mathbf{x}`, :math:`\rho` and :math:`N` are the differences between the
+    ones of the two lasers. They describe the oscillations of the phase, but are not the amplitude
+    of the carrier.
+
+    **Joint compensation of the phase and amplitude noise**
+
+    In [1], the measurement depends only on the phase. If `compAmp` is True, this function also
+    tracks the amplitude of the carrier, given by the sums of (6),
+
+    .. math::
+        y_n = (1 + \rho_n)r_n e^{j\phi_n} + v_n. \tag{7}
+
+    For identical lasers, the difference and the sum of their states are uncorrelated, i.e., the
+    phase does not give any information about the amplitude, and vice versa. In addition, the phase
+    moves the symbol in the tangential direction, and the amplitude in the radial one, in which the
+    additive noises are independent. Thus, the amplitude is tracked by a second and independent
+    filter, whose state :math:`\mathbf{a} = [\rho, N]^T` follows the last two rate equations.
+    Its matrices are the lower-right blocks of :math:`\mathbf{A}` and :math:`\mathbf{Q}`, with
+    shape (2, 2), and no other parameter is required.
+
+    With the predicted amplitude :math:`g_n = 1 + \hat{\rho}_n^-`, the decision (3) uses
+    :math:`z_n/g_n`, and the gain and the error signal of the phase are
 
     .. math::
         \mathbf{g}_n = \frac{g_n\,\mathbf{p}_n}{g_n^2|\hat{r}_n|^2 p_{\phi} +
         \sigma_v^2/2}, \qquad
-        \epsilon_n = \mathrm{Im}\{z_n\hat{r}_n^*\}, \tag{7}
+        \epsilon_n = \mathrm{Im}\{z_n\hat{r}_n^*\}. \tag{8}
 
-    and then the amplitude, from the state :math:`\hat{\rho}_n'` and the covariance matrix
-    given by the first correction, whose column of the amplitude is :math:`\mathbf{p}_n'`,
-    with
+    The ones of the amplitude, where :math:`\mathbf{p}_n'` is the column of the covariance matrix
+    of :math:`\mathbf{a}` that corresponds to :math:`\rho`, and :math:`p_\rho'` is the variance
+    of :math:`\rho`, are
 
     .. math::
         \mathbf{g}_n' = \frac{\mathbf{p}_n'}{|\hat{r}_n|^2 p_{\rho}' +
         \sigma_v^2/2}, \qquad
-        \epsilon_n' = \mathrm{Re}\{z_n\hat{r}_n^*\} - (1 + \hat{\rho}_n')|\hat{r}_n|^2.
-        \tag{8}
+        \epsilon_n' = \mathrm{Re}\{z_n\hat{r}_n^*\} - (1 + \hat{\rho}_n^-)|\hat{r}_n|^2.
+        \tag{9}
 
     For example, if the received symbol has the angle of the decided one, but is 5% larger,
     :math:`\epsilon_n = 0` and :math:`\epsilon_n' = 0.05|\hat{r}_n|^2` for
     :math:`\hat{\rho}_n' = 0`. Only a fraction of the 5%, given by the gain, is attributed to
     the laser, and the rest to the additive noise.
-
-    The relaxation oscillations make the phase and the amplitude correlated, and the sign of
-    this correlation depends on the position of the laser. The received signal is proportional
-    to the field of the transmitter laser, but to the conjugate of the field of the local
-    oscillator, which inverts the phase, but not the amplitude. This is described by the
-    sign of :math:`\alpha` in the model: positive for the transmitter laser and negative for the
-    local oscillator. With the wrong sign, the corrections of the phase and of the amplitude
-    would disagree, and the performance would be worse than the one without `compAmp`. For this
-    reason, :func:`cpr` detects the sign from the received signal, with
-    :func:`optic.dsp.estimation.detectAlphaSign`. The model
-    of [1] has a single laser. If the relaxation oscillations of both lasers are relevant,
-    their contributions to the correlation have opposite signs, and `compAmp` is not
-    recommended with that model.
-
-    **Several lasers**
-
-    The matrices of :func:`optic.models.laserDynamics.equivalentLaserModel` describe any number
-    :math:`L` of lasers with relaxation oscillations, with the state :math:`[\Omega, \phi,
-    \rho_1, N_1, \ldots, \rho_L, N_L]^T`. The same equations are valid with :math:`\rho =
-    \sum_i\rho_i`. Hence, :math:`\mathbf{p}'_n` is the sum of the columns of the covariance
-    matrix that correspond to the amplitudes, and :math:`p'_\rho` is the sum of the elements of
-    :math:`\mathbf{p}'_n` in the same positions. The parameters of this model can be estimated
-    from a training sequence, with :func:`optic.dsp.estimation.estimateLaserModel`, which also
-    finds the signs of the correlations.
 
     The estimates at the instant :math:`n` already include the decision of the symbol
     :math:`n`, which moves the output slightly towards the decided symbol. Thus, the
@@ -769,11 +757,8 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd, compAmp=False):
     phaseEst = np.zeros((nSymbols, nModes), dtype=np.float64)
     ampEst = np.ones((nSymbols, nModes), dtype=np.float64)
 
-    # positions of the phase and of the first amplitude in the state [Omega, phi, rho, N].
-    # With more lasers, the state is [Omega, phi, rho1, N1, rho2, N2, ...], and the sum of the
-    # amplitudes is sum(x[indAmp::2])
-    nStates = A.shape[0]
-    indPhase, indAmp = 1, 2
+    # equations of the relaxation oscillations, [rho, N], used to track the amplitude
+    Aamp, Qamp = A[2:, 2:].copy(), Q[2:, 2:].copy()
 
     # Boolean mask of pilot-symbol locations (O(1) lookup inside the loop)
     isPilot = np.zeros(nSymbols, dtype=np.bool_)
@@ -782,12 +767,15 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd, compAmp=False):
             isPilot[int(ind)] = True
 
     for indMode in range(nModes):
-        x = np.zeros(nStates)  # state of the lasers
-        P = P0.copy()  # covariance of the error of the state
+        # difference between the states of the lasers, [Omega, phi, rho, N], and covariance of
+        # its error
+        x, P = np.zeros(4), P0.copy()
+        # sum of the states of the lasers, [rho, N], and covariance of its error
+        xAmp, Pamp = np.zeros(2), P0[2:, 2:].copy()
         R = noiseVar[indMode] / 2  # variance of the noise in each quadrature
 
         for k in range(nSymbols):
-            # Predict the state of the laser and the covariance of its error
+            # Predict the state and the covariance of its error
             if k > 0:
                 x = A @ x
                 P = A @ P @ A.T + Q
@@ -796,11 +784,16 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd, compAmp=False):
                 # until the filter diverges
                 P = (P + P.T) / 2
 
-            # Predicted amplitude of the carrier
-            amp = 1 + np.sum(x[indAmp::2]) if compAmp else 1.0
+                if compAmp:
+                    xAmp = Aamp @ xAmp
+                    Pamp = Aamp @ Pamp @ Aamp.T + Qamp
+                    Pamp = (Pamp + Pamp.T) / 2
+
+            # Predicted amplitude of the carrier, which is 1 without compAmp
+            amp = 1 + xAmp[0]
 
             # Remove the predicted phase from the received symbol
-            z = sigIn[k, indMode] * np.exp(-1j * x[indPhase])
+            z = sigIn[k, indMode] * np.exp(-1j * x[1])
 
             # Slicer (perform hard decision on symbol)
             if isPilot[k]:
@@ -810,8 +803,8 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd, compAmp=False):
             energy = decided.real**2 + decided.imag**2
 
             # Kalman gain and phase error signal
-            pPhi = P[:, indPhase].copy()
-            gain = amp * pPhi / (amp**2 * energy * pPhi[indPhase] + R)
+            pPhi = P[:, 1].copy()
+            gain = amp * pPhi / (amp**2 * energy * pPhi[1] + R)
             error = np.imag(z * np.conj(decided))
 
             # Correct the state and the covariance of its error
@@ -819,19 +812,15 @@ def ekf(sigIn, A, Q, P0, noiseVar, constSymb, symbTx, pilotInd, compAmp=False):
             P = P - amp * energy * np.outer(gain, pPhi)
 
             if compAmp:
-                # Repeat the correction with the error in the radial direction, which
-                # measures the amplitude
-                pRho = np.zeros(nStates)
-                for ind in range(indAmp, nStates, 2):
-                    pRho += P[:, ind]
-                gain = pRho / (energy * np.sum(pRho[indAmp::2]) + R)
-                rho = np.sum(x[indAmp::2])
-                error = np.real(z * np.conj(decided)) - (1 + rho) * energy
-                x = x + gain * error
-                P = P - energy * np.outer(gain, pRho)
+                # The error in the radial direction corrects the amplitude
+                pRho = Pamp[:, 0].copy()
+                gainAmp = pRho / (energy * pRho[0] + R)
+                errorAmp = np.real(z * np.conj(decided)) - amp * energy
+                xAmp = xAmp + gainAmp * errorAmp
+                Pamp = Pamp - energy * np.outer(gainAmp, pRho)
 
-            phaseEst[k, indMode] = -x[indPhase]  # phase-shift that compensates phi
-            ampEst[k, indMode] = 1 + np.sum(x[indAmp::2])
+            phaseEst[k, indMode] = -x[1]  # phase-shift that compensates phi
+            ampEst[k, indMode] = 1 + xAmp[0]
 
     return phaseEst, ampEst
 
