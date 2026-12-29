@@ -18,6 +18,7 @@ MODULES = [
     "optic.comm.metrics",
     "optic.comm.modulation",
     "optic.comm.ofdm",
+    "optic.comm.shaping",
     "optic.comm.sources",
     "optic.dsp.carrierRecovery",
     "optic.dsp.clockRecovery",
