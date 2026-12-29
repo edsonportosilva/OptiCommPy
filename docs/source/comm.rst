@@ -39,6 +39,9 @@ Bits, symbols, coding and performance metrics.
    * - :mod:`optic.comm.fecGPU`
      - Forward error correction (GPU)
      - LDPC and Hamming codes on NVIDIA graphics processing units (GPUs).
+   * - :mod:`optic.comm.shapingGPU`
+     - Probabilistic shaping (GPU)
+     - CCDM and PAS on NVIDIA GPUs.
 
 .. toctree::
    :hidden:
@@ -50,3 +53,4 @@ Bits, symbols, coding and performance metrics.
    Probabilistic shaping <optic.comm.shaping>
    Metrics <optic.comm.metrics>
    Forward error correction (GPU) <optic.comm.fecGPU>
+   Probabilistic shaping (GPU) <optic.comm.shapingGPU>

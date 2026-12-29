@@ -45,6 +45,9 @@ Digital communications
    * - :mod:`optic.comm.fecGPU`
      - Forward error correction (GPU)
      - LDPC and Hamming codes on NVIDIA graphics processing units (GPUs).
+   * - :mod:`optic.comm.shapingGPU`
+     - Probabilistic shaping (GPU)
+     - CCDM and PAS on NVIDIA GPUs.
 
 Digital signal processing
 -------------------------

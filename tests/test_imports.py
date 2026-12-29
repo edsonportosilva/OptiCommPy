@@ -40,6 +40,7 @@ MODULES = [
 # modules that require CuPy and a CUDA-capable device
 GPU_MODULES = [
     "optic.comm.fecGPU",
+    "optic.comm.shapingGPU",
     "optic.dsp.carrierRecoveryGPU",
     "optic.dsp.coreGPU",
     "optic.models.modelsGPU",

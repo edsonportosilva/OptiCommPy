@@ -14,6 +14,8 @@ The most demanding functions have a version for NVIDIA graphics processing units
      - Split-step fiber propagation and digital backpropagation
    * - :mod:`optic.comm.fecGPU`
      - Low-density parity-check (LDPC) encoding and decoding, and Hamming encoding
+   * - :mod:`optic.comm.shapingGPU`
+     - Constant composition distribution matching (CCDM) and probabilistic amplitude shaping (PAS)
    * - :mod:`optic.dsp.carrierRecoveryGPU`
      - Blind phase search
    * - :mod:`optic.dsp.coreGPU`
