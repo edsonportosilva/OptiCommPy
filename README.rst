@@ -60,8 +60,12 @@ Features
      - What is included
    * - **Modulation and sources**
      - M-PAM, OOK, square M-QAM, M-PSK and APSK constellations with Gray mapping; random bits,
-       PRBS, CAZAC (Zadoff-Chu) sequences; probabilistic constellation shaping
-       (Maxwell-Boltzmann); NRZ, RC and RRC pulse shaping; OFDM modulation and demodulation
+       PRBS, CAZAC (Zadoff-Chu) and SSPRQ sequences; NRZ, RC and RRC pulse shaping; OFDM
+       modulation and demodulation
+   * - **Probabilistic shaping**
+     - Maxwell-Boltzmann distributions, constant composition distribution matcher (CCDM), direct
+       and inverse, and probabilistic amplitude shaping (PAS) of PAM and QAM signals with LDPC
+       codes
    * - **Transmitters**
      - WDM transmitter with multiple channels and polarization modes, optical PAM transmitter,
        laser models with phase noise and relative intensity noise (RIN), including the relaxation
@@ -74,18 +78,25 @@ Features
    * - **Fiber channel**
      - Linear fiber channel (loss and chromatic dispersion), nonlinear Schrödinger equation
        (NLSE) and Manakov models solved with the split-step Fourier method with adaptive step
-       size, first-order perturbation models of nonlinear interference, AWGN channel
+       size, first-order perturbation models of nonlinear interference, GN and EGN models, AWGN
+       channel
    * - **Optical amplification**
      - Simple EDFA model (gain and ASE noise) and an advanced EDFA model solving the erbium rate
-       and propagation equations
+       and propagation equations, distributed Raman amplification
    * - **Receiver DSP**
-     - Resampling, matched filtering, Gardner clock recovery, chromatic dispersion compensation,
-       N×N MIMO adaptive equalization (CMA, RDE, NLMS, DD-LMS, DA-RDE, RLS, DD-RLS), Manakov
-       digital backpropagation, frequency offset estimation, carrier phase recovery (blind phase
-       search, DD-PLL, extended Kalman filter, Viterbi & Viterbi), sequence synchronization
+     - Resampling, matched filtering, blind IQ imbalance compensation (GSOP, Löwdin, ellipse
+       fitting), Gardner clock recovery, chromatic dispersion compensation, N×N MIMO adaptive
+       equalization (CMA, RDE, NLMS, DD-LMS, DA-RDE, RLS, DD-RLS) with optional widely-linear
+       mode, Manakov digital backpropagation, frequency offset estimation, carrier
+       phase recovery (blind phase search, DD-PLL, extended Kalman filter, Viterbi & Viterbi),
+       sequence synchronization
    * - **IM-DD DSP**
      - Feedforward (FFE), decision feedback (DFE) and Volterra equalizers, maximum likelihood
        sequence estimation (MLSE)
+   * - **Parameter estimation**
+     - Estimators of system/device parameters from simulated or experimental data, e.g. receiver
+       IQ imbalance and IQ skew from the taps of a widely-linear MIMO equalizer or blindly from
+       second-order statistics, with an identifiability check
    * - **Forward error correction**
      - LDPC encoding and decoding (sum-product and min-sum belief propagation, DVB-S2 codes,
        ALIST files) and Hamming codes
@@ -195,14 +206,17 @@ their top.
   `Photodiode model <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_photodiode_model.ipynb>`__
 - **Coherent WDM systems**: `WDM transmission <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_WDM_transmission.ipynb>`__,
   `WDM transmission with amplification <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_WDM_amp_transmission.ipynb>`__,
+  `Raman and hybrid amplification <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_WDM_Raman_transmission.ipynb>`__,
   `Nonlinearity compensation with DBP <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_NLC_withDBP_WDM_transmission.ipynb>`__,
+  `GN and EGN models versus split-step simulation <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_GNmodel_vs_SSF_WDM_transmission.ipynb>`__,
   `Perturbation models <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_perturbation_models.ipynb>`__
 - **Optical amplification**: `Basic EDFA <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/basic_EDFA.ipynb>`__,
   `OOK transmission with advanced EDFA model <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/OOK_transmission_with_advanced_EDFA_model.ipynb>`__
 - **DSP**: `Core DSP functions <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_dsp_core_functions.ipynb>`__,
   `Clock recovery <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_clockRecovery.ipynb>`__,
   `Carrier phase recovery <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_carrierPhaseRecovery.ipynb>`__,
-  `Sequence synchronization <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_sequence_synchronizer.ipynb>`__
+  `Sequence synchronization <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_sequence_synchronizer.ipynb>`__,
+  `IQ imbalance and skew estimation <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_IQ_imbalance_estimation.ipynb>`__
 - **Communication theory**: `Modulation <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_modulation.ipynb>`__,
   `Sources <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_sources.ipynb>`__, `OFDM <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_ofdm.ipynb>`__,
   `FEC <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_fec.ipynb>`__, `Probabilistic shaping <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_shaping.ipynb>`__, `Metrics <https://github.com/edsonportosilva/OptiCommPy/blob/main/examples/test_metrics.ipynb>`__

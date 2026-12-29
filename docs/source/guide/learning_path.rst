@@ -37,8 +37,9 @@ long-haul coherent systems.
 #. :doc:`/examples/test_GNmodel_vs_SSF_WDM_transmission`
 #. :doc:`/examples/test_NLC_withDBP_WDM_transmission`
 
-5. Coding and multicarrier modulation
--------------------------------------
+5. Coding, shaping and multicarrier modulation
+----------------------------------------------
 
 #. :doc:`/examples/test_fec`
+#. :doc:`/examples/test_shaping`
 #. :doc:`/examples/test_ofdm`
