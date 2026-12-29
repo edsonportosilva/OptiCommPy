@@ -83,11 +83,11 @@ def cpr(sigIn, param=None, symbTx=None):
         - param.foStd : standard deviation of the initial frequency offset [Hz]. [default: 10 MHz]
         - param.SNR : signal-to-noise ratio per symbol [dB]. [default: None, i.e. estimated from the received symbols]
         - param.discretization : discretization of the rate equations ['euler', as in the reference, or 'exact'], only relevant if alpha is not zero. [default: 'euler']
-        - param.compAmp : whether to compensate the amplitude noise of the lasers along with the phase noise. The amplitude noise is assumed to be the one given by the rate equations. [default: False]
-        - param.nTrain : number of symbols at the beginning of `symbTx` used as a training sequence to estimate the equivalent laser and the SNR (see :func:`optic.dsp.estimation.estimateLaserModel`). If larger than zero, lw, alpha, fR, K, SNR and discretization are not used. It is recommended to use compAmp, since the estimated SNR does not include the amplitude noise. [default: 0]
-        - param.nSemiBlind : number of symbols at the beginning of the signal, including the training sequence, used in the semi-blind estimation of the equivalent laser, e.g. 16384. If it is not larger than nTrain, only the training sequence is used. Requires nTrain or laserModel. [default: 0]
-        - param.laserModel : equivalent laser previously given by :func:`optic.dsp.estimation.estimateLaserModel`, used instead of the estimation from the training sequence. [default: None]
-        - param.returnAmp : whether to return the estimated amplitude along with the output signal. It is equal to one if compAmp is False. [default: False]
+        - param.compAmp : whether to compensate the amplitude noise of the lasers along with the phase noise. The amplitude noise is assumed to be the one given by the rate equations, so there is no effect if alpha is zero. [default: False]
+        - param.nTrain : number of symbols at the beginning of `symbTx` used as a training sequence to estimate the equivalent laser and the SNR (see :func:`optic.dsp.estimation.estimateLaserModel`). These symbols are also used as pilots and to estimate the initial phase. If larger than zero, lw, alpha, fR, K and SNR are replaced by the estimated values, and the exact discretization is used. It is recommended to use compAmp, since the estimated SNR does not include the amplitude noise. [default: 0]
+        - param.nSemiBlind : number of symbols at the beginning of the signal, including the training sequence, used in the semi-blind estimation of the equivalent laser, e.g. 16384. It is limited to the length of the signal. If it is not larger than nTrain, the semi-blind estimation is not done. Requires nTrain or laserModel. [default: 0]
+        - param.laserModel : equivalent laser previously given by :func:`optic.dsp.estimation.estimateLaserModel`, used instead of the estimation from the training sequence. As with nTrain, it replaces lw, alpha, fR, K, SNR and discretization. [default: None]
+        - param.returnAmp : whether to return the estimated amplitude along with the output signal. It is equal to one if compAmp is False or if alpha is zero. [default: False]
         - param.Ts : symbol period. [default: 1/32e9]
         - param.pilotInd : indexes of pilot-symbol locations.
 
@@ -96,12 +96,14 @@ def cpr(sigIn, param=None, symbTx=None):
         - param.N : length of the moving average window. [default: 35]
 
     symbTx : complex-valued np.array, optional
-        Transmitted symbol sequence. [default: None]
+        Transmitted symbol sequence, required if nTrain is larger than zero or if pilotInd is
+        provided. [default: None]
 
     Returns
     -------
     sigOut : complex-valued np.array
-        Phase-compensated signal.
+        Phase-compensated signal, normalized to unit power. If compAmp is True, the amplitude noise
+        is also compensated.
     phaseEst : real-valued np.array
         Time-varying estimated phase-shifts [rad]. Only returned if param.returnPhases is
         True.
@@ -109,7 +111,8 @@ def cpr(sigIn, param=None, symbTx=None):
         Time-varying estimated amplitude of the carrier, with an average close to one.
         Only returned, as the last output, if param.returnAmp is True and the EKF is used.
 
-    If the parameters of the EKF are invalid, None is returned.
+    If the algorithm is unknown, or if the parameters or the training sequence of the EKF are
+    invalid, an error is logged and None is returned.
 
     Notes
     -----
@@ -120,8 +123,11 @@ def cpr(sigIn, param=None, symbTx=None):
 
     where :math:`s` are the transmitted symbols, :math:`\Delta f` is the frequency offset
     between the transmitter laser and the local oscillator, :math:`T_s` is the symbol period,
-    :math:`\phi` is the phase noise of the lasers, modeled as a Wiener process, and :math:`n` is
-    the additive noise. The carrier is recovered in two steps:
+    :math:`\phi` is the phase noise of the lasers, and :math:`n` is the additive noise. The phase
+    noise is a Wiener process for lasers with Lorentzian lineshape. The extended Kalman filter (EKF)
+    can also consider the relaxation oscillations of semiconductor lasers and their amplitude noise,
+    which multiplies :math:`s[k]` by :math:`1 + \rho[k]` (see :func:`ekf`). The carrier is recovered
+    in two steps:
 
     1. If `runFOE` is True, :math:`\Delta f` is estimated and compensated with
        :func:`fourthPowerFOE`. The signal is raised to the power given by the rotational
@@ -135,33 +141,39 @@ def cpr(sigIn, param=None, symbTx=None):
         \hat{s}[k] = y'[k]\,e^{j\theta[k]}, \tag{2}
 
     where :math:`y'` is the signal after the compensation of the frequency offset. If the
-    extended Kalman filter (EKF) is used with `compAmp`, :math:`\hat{s}[k]` is also divided by
-    the estimated amplitude of the carrier, :math:`1 + \hat{\rho}[k]`.
+    EKF is used with `compAmp`, :math:`y'[k]` is also divided by the estimated amplitude of the
+    carrier, :math:`1 + \hat{\rho}[k]`.
+
+    A constellation with rotational symmetry of order :math:`S` (see
+    :func:`optic.comm.modulation.rotationalSymmetry`) is invariant to rotations of
+    :math:`2\pi/S`. Thus, blind algorithms estimate the phase with an ambiguity of multiples of
+    :math:`2\pi/S`, which has to be removed later, for instance, by comparison with known symbols.
+    The :func:`ddpll` and the :func:`ekf` do not have this ambiguity if there are pilot symbols at
+    the beginning of the signal, as the training sequence of the EKF. The estimated phase is
+    unwrapped assuming that it varies by less than :math:`\pi/S` between symbols, with
+    :math:`S = 4` for all the algorithms except the blind phase search (BPS).
+
+    The linewidth :math:`\Delta\nu` that is logged is calculated from the variance of the phase
+    increments, :math:`\sigma^2 = 2\pi\Delta\nu T_s`, valid for a Wiener process. With relaxation
+    oscillations, it is larger than the linewidth of the equivalent laser.
 
     **Semi-blind estimation of the equivalent laser**
 
     A short training sequence gives a poor estimate of the model used by the EKF, and may not
-    be enough to detect the relaxation oscillations. If `nSemiBlind` is larger than `nTrain`, the data symbols
-    are also used:
+    be enough to detect the relaxation oscillations. If `nSemiBlind` is larger than `nTrain`, the
+    data symbols are also used:
 
-    1. The model is estimated from the `nTrain` training symbols.
-    2. The first `nSemiBlind` symbols are recovered by the EKF with this model, and decided.
+    1. The model is estimated from the `nTrain` training symbols, unless `laserModel` is provided.
+    2. The first `nSemiBlind` symbols are recovered by the EKF with this model, always with the
+       compensation of the amplitude noise, and decided.
     3. The model is estimated again, as if the decided symbols were a training sequence.
 
     Steps 2 and 3 are done four times, since a better model gives fewer decision errors, and the
     first model can be far from the correct one. For example, with 256 training symbols and
-    `nSemiBlind = 16384`, the model is estimated with 64
-    times more symbols, without additional overhead. A cycle slip does not impair the
-    estimation, because the decided symbols are rotated along with the phase, but the symbol
-    error rate should not be too high, as the wrong decisions act as additional noise.
-
-    As a constellation with rotational symmetry of order :math:`K` (see
-    :func:`optic.comm.modulation.rotationalSymmetry`) is invariant to rotations of :math:`2\pi/K`, blind algorithms
-    estimate the phase with an ambiguity of multiples of :math:`2\pi/K`. The phase is
-    unwrapped assuming that it varies by less than :math:`\pi/K` between symbols. The remaining
-    constant ambiguity has to be removed later, for instance, by comparison with known
-    symbols. The variance of the phase increments, :math:`\sigma^2 = 2\pi\Delta\nu T_s`, is used
-    to calculate the estimate of the combined linewidth :math:`\Delta\nu` that is logged.
+    `nSemiBlind = 16384`, the model is estimated with 64 times more symbols, without additional
+    overhead. A cycle slip does not impair the estimation, because the decided symbols are rotated
+    along with the phase, but the symbol error rate should not be too high, as the wrong decisions
+    act as additional noise.
 
     References
     ----------
