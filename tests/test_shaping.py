@@ -15,11 +15,15 @@ from optic.comm.shaping import (
     encodeCCDM,
     encodePAS,
     entropy2shapingFactor,
+    indexes2sequences,
+    int2limbs,
+    limbs2int,
     mapPAS,
     maxwellBoltzmann,
     numBitsCCDM,
     numSequences,
     pmf2composition,
+    sequences2indexes,
     setupPAS,
 )
 from optic.models.channels import awgn
@@ -101,6 +105,47 @@ def test_long_blocks_are_inverted_exactly():
     assert not np.any(blockErrors)
     # the rate loss is positive and small
     assert 0 < entropy(composition / 5000) - k / 5000 < 0.02
+
+
+def sequenceFromIndex(r, composition):
+    """Reference of indexes2sequences, with Python integers."""
+    remaining, W, sequence = [int(c) for c in composition], numSequences(composition), []
+    for c in range(sum(remaining), 0, -1):
+        for symb, count in enumerate(remaining):
+            Wi = W * count // c
+            if r < Wi:
+                break
+            r -= Wi
+        sequence.append(symb)
+        remaining[symb] -= 1
+        W = Wi
+    return sequence
+
+
+@pytest.mark.parametrize("composition", [(20, 12), (1, 0, 63), (18, 104, 617, 341), (300, 1, 200, 7, 90, 0, 45, 3)])
+def test_compiled_matcher_is_exact(composition):
+    composition = np.array(composition)
+    nSeq = numSequences(composition)
+    nLimbs = nSeq.bit_length() // 32 + 1
+
+    # first and last sequences, limits of the 32-bit limbs and random positions
+    rng = np.random.default_rng(0)
+    limits = [2**b + delta for b in range(32, nSeq.bit_length(), 32) for delta in (-1, 0, 1)]
+    randomInd = [int.from_bytes(rng.bytes(4 * nLimbs), "little") % nSeq for _ in range(20)]
+    indexes = [r for r in [0, 1, nSeq - 1, nSeq // 2, *limits, *randomInd] if r < nSeq]
+    limbs = np.array([int2limbs(r, nLimbs) for r in indexes])
+
+    symbInd = indexes2sequences(limbs, int2limbs(nSeq, nLimbs), composition)
+    assert symbInd.T.tolist() == [sequenceFromIndex(r, composition) for r in indexes]
+
+    recovered, blockErrors = sequences2indexes(symbInd, int2limbs(nSeq, nLimbs), composition)
+    assert [limbs2int(limb) for limb in recovered] == indexes
+    assert not np.any(blockErrors)
+
+
+def test_invalid_symbols_are_detected():
+    symbInd = np.array([[0, 0, 0], [0, 0, -1], [1, 5, 1]])
+    assert decodeCCDM(symbInd, [2, 1])[1].tolist() == [0, 1, 1]
 
 
 def test_wrong_symbol_is_detected():

@@ -13,6 +13,11 @@ Probabilistic constellation shaping (:mod:`optic.comm.shaping`)
    numBitsCCDM              -- Number of bits transmitted per block of a CCDM.
    encodeCCDM               -- Direct distribution matcher: map uniform bits to shaped symbols.
    decodeCCDM               -- Inverse distribution matcher: recover the bits from the shaped symbols.
+   int2limbs                -- Represent a large integer by an array of 32-bit digits.
+   limbs2int                -- Convert an array of 32-bit digits to a Python integer.
+   divideLimbs              -- Divide a large integer by a small one.
+   indexes2sequences        -- Find the sequences of symbols with given positions in the lexicographic order.
+   sequences2indexes        -- Find the positions of sequences of symbols in the lexicographic order.
    setupPAS                 -- Calculate the parameters of a PAS system from the ones of the FEC code.
    encodePAS                -- Map data bits to the information bits of the FEC encoder of a PAS system.
    mapPAS                   -- Map FEC codewords to PAM or QAM symbols with shaped amplitudes.
@@ -25,7 +30,7 @@ import logging as logg
 from math import factorial
 
 import numpy as np
-from numba import njit
+from numba import njit, prange
 
 from optic.comm.modulation import demap, grayBitMap, grayMapping, modulateGray
 from optic.utils import bitarray2dec
@@ -257,6 +262,272 @@ def numBitsCCDM(composition):
     return numSequences(composition).bit_length() - 1
 
 
+def int2limbs(x, nLimbs):
+    r"""
+    Represent a large non-negative integer by an array of 32-bit digits (limbs).
+
+    Parameters
+    ----------
+    x : int
+        Integer, smaller than :math:`2^{32\,nLimbs}`.
+    nLimbs : int
+        Number of limbs.
+
+    Returns
+    -------
+    np.array of uint64, of shape (nLimbs,)
+        Limbs of the integer, with the least significant one first.
+
+    Notes
+    -----
+    Numba only has integers of up to 64 bits. Larger ones are represented by their digits in the
+    base :math:`B = 2^{32}`,
+
+    .. math::
+        x = \sum_{i} x_i\,B^i, \qquad 0 \leq x_i < B, \tag{1}
+
+    and the operations are performed digit by digit, as in the calculations by hand. Each digit
+    of 32 bits is stored in a variable of 64 bits, so that the product of two digits, plus a
+    carry, does not overflow.
+
+    Examples
+    --------
+    >>> int2limbs(2**32 + 5, 3).tolist()
+    [5, 1, 0]
+    """
+    return np.frombuffer(x.to_bytes(4 * nLimbs, "little"), dtype="<u4").astype(np.uint64)
+
+
+def limbs2int(limbs):
+    """
+    Convert an array of 32-bit digits (limbs) to a Python integer.
+
+    Parameters
+    ----------
+    limbs : np.array of uint64
+        Limbs of the integer, with the least significant one first (see :func:`int2limbs`).
+
+    Returns
+    -------
+    int
+        Integer represented by the limbs.
+    """
+    return int.from_bytes(limbs.astype("<u4").tobytes(), "little")
+
+
+@njit(cache=True)
+def divideLimbs(x, divisor, quotient, size):
+    r"""
+    Divide a large integer by a small one.
+
+    Parameters
+    ----------
+    x : np.array of uint64
+        Limbs of the dividend, with the least significant one first (see :func:`int2limbs`).
+    divisor : np.uint64
+        Divisor, smaller than :math:`2^{32}`.
+    quotient : np.array of uint64
+        Array where the limbs of the quotient are written.
+    size : int
+        Number of limbs of `x` that are used. The other ones are assumed to be zero.
+
+    Returns
+    -------
+    remainder : np.uint64
+        Remainder of the division.
+
+    Notes
+    -----
+    This is the long division: starting from the most significant digit, the remainder of each
+    step is put before the next digit. As the remainder is smaller than the divisor, the partial
+    dividend has at most 64 bits.
+    """
+    shift = np.uint64(32)
+    remainder = np.uint64(0)
+
+    for i in range(size - 1, -1, -1):
+        partial = (remainder << shift) | x[i]
+        quotient[i] = partial // divisor
+        remainder = partial - quotient[i] * divisor
+
+    return remainder
+
+
+@njit(parallel=True, cache=True)
+def indexes2sequences(indexes, nSeq, composition):
+    r"""
+    Find the sequences of symbols with given positions in the lexicographic order.
+
+    Parameters
+    ----------
+    indexes : np.array of uint64, of shape (N, nLimbs)
+        Limbs of the position :math:`r` of each sequence, from 0 to :math:`N_{seq} - 1` (see
+        :func:`int2limbs`).
+    nSeq : np.array of uint64, of shape (nLimbs,)
+        Limbs of the number of sequences with the composition, :math:`N_{seq}`.
+    composition : np.array of int64, of shape (A,)
+        Number of occurrences of each symbol.
+
+    Returns
+    -------
+    symbInd : np.array of int64, of shape (n, N)
+        Indexes of the symbols. Each column is a sequence.
+
+    Notes
+    -----
+    This is the main loop of :func:`encodeCCDM`, where the algorithm and the notation are
+    described. The sequences are processed in parallel.
+
+    **Single division per symbol.** The number of sequences whose next symbol is :math:`i` is
+    :math:`W_i = W c_i/c`. The division is the slowest operation, and it is not repeated for each
+    symbol: with :math:`W = Q\,c + \rho`, where :math:`Q` is the quotient and :math:`\rho` the
+    remainder,
+
+    .. math::
+        W_i = Q\,c_i + \frac{\rho\,c_i}{c}. \tag{1}
+
+    Since :math:`W_i` is an integer, the second term is also an integer. It is smaller than
+    :math:`c`, i.e. it fits in 64 bits.
+
+    **Decreasing size.** The number of sequences :math:`W` decreases with each symbol, and
+    :math:`r < W`. Hence, the most significant limbs become zero, and are discarded.
+    """
+    nBlocks, nLimbs = indexes.shape
+    n = np.sum(composition)
+    symbInd = np.zeros((n, nBlocks), dtype=np.int64)
+    shift, mask = np.uint64(32), np.uint64(0xFFFFFFFF)
+
+    for indBlock in prange(nBlocks):
+        r = indexes[indBlock].copy()
+        W = nSeq.copy()  # sequences compatible with the symbols already chosen
+        Q = np.zeros(nLimbs, dtype=np.uint64)
+        Wi = np.zeros(nLimbs, dtype=np.uint64)
+        remaining = composition.copy()  # symbols not used yet
+        size = nLimbs
+
+        for pos in range(n):
+            while size > 1 and W[size - 1] == 0:
+                size -= 1
+
+            c = np.uint64(n - pos)
+            remainder = divideLimbs(W, c, Q, size)
+
+            for symb in range(composition.size):
+                count = np.uint64(remaining[symb])
+                if count == 0:
+                    continue
+
+                # Wi = Q*count + remainder*count/c, Eq. (1)
+                carry = remainder * count // c
+                for i in range(size):
+                    carry += Q[i] * count
+                    Wi[i] = carry & mask
+                    carry >>= shift
+
+                # compare r and Wi, from the most significant limb
+                i = size - 1
+                while i > 0 and r[i] == Wi[i]:
+                    i -= 1
+                if r[i] < Wi[i]:
+                    symbInd[pos, indBlock] = symb
+                    remaining[symb] -= 1
+                    W[:size] = Wi[:size]
+                    break
+
+                # skip the sequences whose next symbol is symb: r = r - Wi
+                borrow = np.uint64(0)
+                for i in range(size):
+                    subtrahend = Wi[i] + borrow
+                    borrow = np.uint64(1) if r[i] < subtrahend else np.uint64(0)
+                    r[i] = (r[i] + (borrow << shift)) - subtrahend
+
+    return symbInd
+
+
+@njit(parallel=True, cache=True)
+def sequences2indexes(symbInd, nSeq, composition):
+    r"""
+    Find the positions of sequences of symbols in the lexicographic order.
+
+    Parameters
+    ----------
+    symbInd : np.array of int64, of shape (n, N)
+        Indexes of the symbols. Each column is a sequence.
+    nSeq : np.array of uint64, of shape (nLimbs,)
+        Limbs of the number of sequences with the composition (see :func:`int2limbs`).
+    composition : np.array of int64, of shape (A,)
+        Number of occurrences of each symbol.
+
+    Returns
+    -------
+    indexes : np.array of uint64, of shape (N, nLimbs)
+        Limbs of the position :math:`r` of each sequence.
+    blockErrors : np.array of int64, of shape (N,)
+        Flags of the sequences that do not have the composition (1), whose positions are not
+        valid.
+
+    Notes
+    -----
+    This is the inverse of :func:`indexes2sequences`, and the main loop of :func:`decodeCCDM`.
+    For each symbol :math:`s`, the sequences that have a smaller symbol in the same position are
+    counted. With :math:`W = Q\,c + \rho` and :math:`C_s = \sum_{i<s} c_i`, their number is
+
+    .. math::
+        W\,\frac{C_s}{c} = Q\,C_s + \frac{\rho\,C_s}{c}, \tag{1}
+
+    which is added to :math:`r`. Then, :math:`W` is updated to :math:`Q c_s + \rho c_s/c`.
+    """
+    n, nBlocks = symbInd.shape
+    nLimbs = nSeq.size
+    indexes = np.zeros((nBlocks, nLimbs), dtype=np.uint64)
+    blockErrors = np.zeros(nBlocks, dtype=np.int64)
+    shift, mask = np.uint64(32), np.uint64(0xFFFFFFFF)
+
+    for indBlock in prange(nBlocks):
+        r = np.zeros(nLimbs, dtype=np.uint64)
+        W = nSeq.copy()
+        Q = np.zeros(nLimbs, dtype=np.uint64)
+        remaining = composition.copy()
+        size = nLimbs
+
+        for pos in range(n):
+            symb = symbInd[pos, indBlock]
+            if symb < 0 or symb >= composition.size or remaining[symb] == 0:
+                blockErrors[indBlock] = 1  # more occurrences than the ones of the composition
+                break
+
+            while size > 1 and W[size - 1] == 0:
+                size -= 1
+
+            c = np.uint64(n - pos)
+            remainder = divideLimbs(W, c, Q, size)
+            count = np.uint64(remaining[symb])
+            smaller = np.uint64(np.sum(remaining[:symb]))
+
+            # r = r + Q*smaller + remainder*smaller/c, Eq. (1), and W = Q*count + remainder*count/c
+            carryR = remainder * smaller // c
+            carryW = remainder * count // c
+            for i in range(size):
+                carryR += Q[i] * smaller + r[i]
+                r[i] = carryR & mask
+                carryR >>= shift
+                carryW += Q[i] * count
+                W[i] = carryW & mask
+                carryW >>= shift
+            i = size
+            while carryR > 0 and i < nLimbs:  # the sum may change the limbs that W does not use
+                carryR += r[i]
+                r[i] = carryR & mask
+                carryR >>= shift
+                i += 1
+
+            remaining[symb] -= 1
+
+        indexes[indBlock] = r
+
+    return indexes, blockErrors
+
+
 def encodeCCDM(bits, composition):
     r"""
     Map uniform bits to shaped symbols with a constant composition distribution matcher.
@@ -306,9 +577,10 @@ def encodeCCDM(bits, composition):
     these :math:`W = 2` sequences, the second symbol is 0 for :math:`2 \cdot 1/2 = 1` of them
     (number 0). Hence, the second symbol is 1, the last one is 0, and the output is 010.
 
-    **Precision.** The numbers have about :math:`k` bits (hundreds or thousands). Python
-    integers have arbitrary size, so the calculation is exact for any block length. For this
-    reason, the function is not compiled with Numba, which only has integers of up to 64 bits.
+    **Precision.** The numbers have about :math:`k` bits (hundreds or thousands), and the
+    calculation is exact for any block length. Eq. (1) is calculated with Python integers, which
+    have arbitrary size. The symbols are obtained by :func:`indexes2sequences`, which is compiled
+    with Numba and represents the integers by arrays of 32-bit digits (see :func:`int2limbs`).
 
     Examples
     --------
@@ -320,39 +592,26 @@ def encodeCCDM(bits, composition):
     ----------
     [1] P. Schulte and G. Böcherer, "Constant Composition Distribution Matching," IEEE Transactions on Information Theory, vol. 62, no. 1, pp. 430-434, Jan. 2016.
     """
-    composition = [int(c) for c in composition]
-    n = sum(composition)
+    composition = np.asarray(composition, dtype=np.int64)
+    n = int(np.sum(composition))
     nSeq = numSequences(composition)
-    k = numBitsCCDM(composition)
+    k = nSeq.bit_length() - 1  # see numBitsCCDM
+    nLimbs = nSeq.bit_length() // 32 + 1
 
     if bits.ndim != 2 or bits.shape[0] != k:
         logg.error(f"The bits should have shape ({k}, N) for this composition, but it is {bits.shape}.")
         return None
 
-    symbInd = np.zeros((n, bits.shape[1]), dtype=np.int64)
+    # Python integers d represented by the bits. The zeros on the left complete the first byte
+    bitsBytes = np.packbits(np.pad(bits.astype(np.uint8), ((-k % 8, 0), (0, 0))), axis=0).T
+    indexes = np.zeros((bits.shape[1], nLimbs), dtype=np.uint64)
 
-    for indBlock in range(bits.shape[1]):
+    for indBlock, blockBytes in enumerate(bitsBytes):
         # number of the sequence selected by the bits, Eq. (1)
-        d = int("0" + "".join(map(str, bits[:, indBlock].astype(int).tolist())), 2)
-        r = (d * nSeq) >> k
+        d = int.from_bytes(blockBytes.tobytes(), "big")
+        indexes[indBlock] = int2limbs((d * nSeq) >> k, nLimbs)
 
-        remaining = composition.copy()  # symbols not used yet
-        W = nSeq  # sequences compatible with the symbols already chosen
-        block = []
-
-        for c in range(n, 0, -1):
-            for symb, count in enumerate(remaining):
-                Wi = W * count // c  # Eq. (2)
-                if r < Wi:
-                    break
-                r -= Wi  # skip the sequences whose next symbol is symb
-            block.append(symb)
-            remaining[symb] -= 1
-            W = Wi
-
-        symbInd[:, indBlock] = block
-
-    return symbInd
+    return indexes2sequences(indexes, int2limbs(nSeq, nLimbs), composition)
 
 
 def decodeCCDM(symbInd, composition):
@@ -405,40 +664,33 @@ def decodeCCDM(symbInd, composition):
     ----------
     [1] P. Schulte and G. Böcherer, "Constant Composition Distribution Matching," IEEE Transactions on Information Theory, vol. 62, no. 1, pp. 430-434, Jan. 2016.
     """
-    composition = [int(c) for c in composition]
-    n = sum(composition)
+    composition = np.asarray(composition, dtype=np.int64)
+    n = int(np.sum(composition))
     nSeq = numSequences(composition)
-    k = numBitsCCDM(composition)
+    k = nSeq.bit_length() - 1  # see numBitsCCDM
+    nLimbs = nSeq.bit_length() // 32 + 1
 
     if symbInd.ndim != 2 or symbInd.shape[0] != n:
         logg.error(f"The symbols should have shape ({n}, N) for this composition, but it is {symbInd.shape}.")
         return None
 
-    nBlocks = symbInd.shape[1]
-    bits = np.zeros((k, nBlocks), dtype=np.uint8)
-    blockErrors = np.zeros(nBlocks, dtype=np.int64)
+    symbInd = np.ascontiguousarray(symbInd, dtype=np.int64)
+    indexes, blockErrors = sequences2indexes(symbInd, int2limbs(nSeq, nLimbs), composition)  # Eq. (1)
 
-    for indBlock in range(nBlocks):
-        block = symbInd[:, indBlock].tolist()
+    nBytes = (k + 7) // 8
+    bitsBytes = np.zeros((symbInd.shape[1], nBytes), dtype=np.uint8)
 
-        if [block.count(symb) for symb in range(len(composition))] != composition:
-            blockErrors[indBlock] = 1
-            continue
-
-        remaining = composition.copy()
-        W = nSeq
-        r = 0
-        for c, symb in zip(range(n, 0, -1), block):
-            r += W * sum(remaining[:symb]) // c  # Eq. (1)
-            W = W * remaining[symb] // c
-            remaining[symb] -= 1
-
+    for indBlock in np.flatnonzero(blockErrors == 0):
+        r = limbs2int(indexes[indBlock])
         d = -((-r << k) // nSeq)  # ceiling, Eq. (2)
 
         if d >> k or (d * nSeq) >> k != r:
             blockErrors[indBlock] = 1  # sequence that is not selected by any block of bits
-        elif k > 0:
-            bits[:, indBlock] = [int(bit) for bit in format(d, f"0{k}b")]
+        else:
+            bitsBytes[indBlock] = np.frombuffer(d.to_bytes(nBytes, "big"), dtype=np.uint8)
+
+    # the first bits only complete the first byte
+    bits = np.unpackbits(bitsBytes.T, axis=0)[8 * nBytes - k :, :]
 
     return bits, blockErrors
 
