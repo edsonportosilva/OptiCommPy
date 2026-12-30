@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import optic.comm.fec as fec
-from optic.comm.metrics import calcLLR, monteCarloGMI, theoryGMI
+from optic.comm.metrics import calcLLR, calcMetrics, monteCarloGMI, theoryGMI
 from optic.comm.modulation import grayBitMap, grayMapping, unitPowerConst
 from optic.comm.shaping import (
     decodeCCDM,
@@ -246,7 +246,12 @@ def test_probabilities_and_gmi_of_the_symbols(M, constType):
 
     if constType == "pam":
         assert GMI[0] == pytest.approx(theoryGMI(M, constType, snr, pX=pmf), abs=0.02)
-    assert NGMI[0] == pytest.approx(GMI[0] / param.entropy)
+    assert NGMI[0] == pytest.approx(1 - (param.entropy - GMI[0]) / np.log2(M))
+
+    # calcMetrics uses the same definition, for the measured and for the theoretical values
+    results = calcMetrics(symbRx, symbTx / np.sqrt(Es), params(M=M, constType=constType, pmf=pmf, metrics=["GMI", "NGMI"]))
+    assert results["NGMI"][0] == pytest.approx(NGMI[0], abs=1e-3)
+    assert results["theory"]["NGMI"][0] == pytest.approx(NGMI[0], abs=5e-3)
 
 
 def test_net_rate_without_rate_loss():

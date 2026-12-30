@@ -576,7 +576,7 @@ def monteCarloGMI(rx, tx, M, constType, px=None, bitMap=None):
     GMI : np.array
         Generalized mutual information values.
     NGMI : np.array
-        Normalized mutual information.
+        Normalized generalized mutual information.
 
     Notes
     -----
@@ -596,17 +596,28 @@ def monteCarloGMI(rx, tx, M, constType, px=None, bitMap=None):
     additive white Gaussian noise (AWGN) channel whose noise variance is estimated from the
     data. Each term of the inner sum is equal to :math:`-\log_2 P(b_{k,i} \mid y_k)`, the
     information that is still missing about the transmitted bit after the observation of
-    :math:`y_k`. The normalized GMI,
+    :math:`y_k`. The normalized GMI (NGMI) is [2]
 
     .. math::
-        \mathrm{NGMI} = \frac{\mathrm{GMI}}{H(X)}, \tag{2}
+        \mathrm{NGMI} = 1 - \frac{H(X) - \mathrm{GMI}}{\log_2 M}, \tag{2}
 
-    is the fraction of the transmitted information that is recovered, and is
-    commonly used as a threshold for soft-decision FEC decoders.
+    i.e. one minus the average information that is missing per bit. It is the highest rate of an
+    ideal binary code that corrects all the errors, so it can be compared directly with the code
+    rate :math:`R`, and is commonly used as a threshold for soft-decision FEC decoders. This is
+    valid for uniform symbols and for the ones with probabilistic amplitude shaping (PAS), where
+    the condition :math:`\mathrm{NGMI} \geq R` is equivalent to
+    :math:`H(X) - (1 - R)\log_2 M \leq \mathrm{GMI}`.
+
+    For uniform symbols, :math:`H(X) = \log_2 M` and Eq. (2) is reduced to
+    :math:`\mathrm{GMI}/\log_2 M`. With shaping, it is different from :math:`\mathrm{GMI}/H(X)`,
+    which is not comparable to the code rate. For example, with 64-QAM, :math:`H(X) = 4.82` and
+    :math:`\mathrm{GMI} = 4.26` bits per symbol, the NGMI is :math:`1 - 0.56/6 = 0.907`.
 
     References
     ----------
     [1] A. Alvarado, T. Fehenberger, B. Chen, e F. M. J. Willems, “Achievable Information Rates for Fiber Optics: Applications and Computations”, Journal of Lightwave Technology, vol. 36, nº 2, p. 424–439, jan. 2018, doi: 10.1109/JLT.2017.2786351.
+
+    [2] J. Cho and P. J. Winzer, "Probabilistic Constellation Shaping for Optical Fiber Communications," Journal of Lightwave Technology, vol. 37, no. 6, pp. 1590-1607, 2019, doi: 10.1109/JLT.2019.2898855.
 
     """
     constSymb, px, Es = unitPowerConst(M, constType, px)
@@ -643,7 +654,7 @@ def monteCarloGMI(rx, tx, M, constType, px=None, bitMap=None):
         missingInfo = np.log2(1 + np.exp((2 * btx - 1) * LLRs)).reshape(-1, b)
         GMI[k] = H - np.sum(np.mean(missingInfo, axis=0))
 
-    return GMI, GMI / H
+    return GMI, 1 - (H - GMI) / b
 
 
 def monteCarloMI(rx, tx, M, constType, px=None):
@@ -2666,7 +2677,7 @@ def _theoryMetrics(names, M, constType, SNR, px):
 
     if {"GMI", "NGMI"} & set(names):
         theory["GMI"] = _theoryInfoRate(theoryGMI, M, constType, SNR, px)
-        theory["NGMI"] = theory["GMI"] / entropy
+        theory["NGMI"] = 1 - (entropy - theory["GMI"]) / np.log2(M)
 
     return theory
 
@@ -2715,7 +2726,7 @@ def _measuredMetrics(names, rx, tx, M, constType, px):
         values["GMI"] = np.full(len(SNR), entropy)
         if np.any(noisy):
             values["GMI"][noisy] = monteCarloGMI(rx[:, noisy], tx[:, noisy], M, constType, px)[0]
-        values["NGMI"] = values["GMI"] / entropy
+        values["NGMI"] = 1 - (entropy - values["GMI"]) / np.log2(M)
 
     return values
 
@@ -2817,7 +2828,7 @@ def calcMetrics(symbRx, symbTx, param):
     Q        Q-factor equivalent to the measured BER              from the theoretical BER
     MI       :func:`monteCarloMI`                                 :func:`theoryMI`
     GMI      :func:`monteCarloGMI`                                :func:`theoryGMI`
-    NGMI     GMI divided by the entropy of the constellation      from the theoretical GMI
+    NGMI     from the GMI, Eq. (2) of :func:`monteCarloGMI`       from the theoretical GMI
     ======== ==================================================== ================================
 
     The received symbols are modeled as :math:`y[k] = h\,x[k] + n[k]`, where the gain :math:`h` is
