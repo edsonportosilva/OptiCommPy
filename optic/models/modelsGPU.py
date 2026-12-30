@@ -169,7 +169,7 @@ def ssfm(Ei, param):
         - param.NF : edfa noise figure [dB] [default: 4.5 dB]
         - param.seed : seed for the random number generator [default: None].
         - param.prgsBar : display progress bar? boolean variable [default:True]
-        - param.saveSpanN : specify the span indexes to be outputted [default: [last span]]
+        - param.saveSpanN : specify the span indexes to be outputted [default: last span]
         - param.returnParameters : bool, return channel parameters [default: False]
 
     Returns
@@ -218,9 +218,7 @@ def ssfm(Ei, param):
     param.NF = getattr(param, "NF", 4.5)
     param.seed = getattr(param, "seed", None)
     param.prgsBar = getattr(param, "prgsBar", True)
-    # last span (the tolerance avoids the loss of a span due to rounding errors)
-    lastSpan = int(np.floor(param.Ltotal / param.Lspan + 1e-9))
-    param.saveSpanN = getattr(param, "saveSpanN", [lastSpan])
+    param.saveSpanN = getattr(param, "saveSpanN", None)  # None: only the last span
     param.returnParameters = getattr(param, "returnParameters", False)
 
     Ltotal = param.Ltotal
@@ -235,11 +233,14 @@ def ssfm(Ei, param):
     prec = param.prec
     seed = param.seed
     prgsBar = param.prgsBar
-    saveSpanN = param.saveSpanN
     returnParameters = param.returnParameters
 
     # number of spans (the tolerance avoids the loss of a span due to rounding errors)
     Nspans = int(np.floor(Ltotal / Lspan + 1e-9))
+
+    # spans whose output is returned. The last span is not stored in param, which may be used again with another distance
+    saveSpanN = [Nspans] if param.saveSpanN is None else param.saveSpanN
+
     Nsteps = int(np.floor(Lspan / hz))
 
     # channel parameters

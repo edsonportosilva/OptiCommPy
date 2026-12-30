@@ -39,6 +39,10 @@ from numba.typed import List
 from prettytable import PrettyTable
 from scipy.sparse import coo_matrix, csc_matrix, csr_matrix
 
+# maximum magnitude of the LLRs at the input of the LDPC decoders, below the limit of the
+# messages of the check nodes of the SPA (14.5), which should correct the bits with wrong LLRs
+MAX_LLR = 14
+
 
 def par2gen(H):
     r"""
@@ -527,7 +531,9 @@ def sumProductAlgorithm(llrs, checkNodes, varNodes, maxIter, prec=np.float32):
            \tanh\frac{m_{v'\to c}}{2}\right).
 
        The product is clipped to :math:`\pm 0.999999` for numerical stability of
-       :math:`\mathrm{atanh}`.
+       :math:`\mathrm{atanh}`, so :math:`|m_{c\to v}| < 14.6`. For this reason,
+       :func:`decodeLDPC` limits the channel LLRs to a lower value. Otherwise, the checks could
+       not correct a wrong bit with a high :math:`|L_v|`, for any number of iterations.
 
     2. *Variable-to-check update.* The channel LLR is combined with all incoming check
        messages except the one from the destination check (extrinsic principle):
@@ -948,8 +954,13 @@ def decodeLDPC(llrs, param):
     zero syndrome only certifies a valid codeword, not necessarily the transmitted one, and
     that ``frameErrors`` reports parity failures, not bit errors.
 
-    **Practical aspects.** Input LLRs are clipped to :math:`[-200, 200]` to avoid numerical
-    overflow. If fewer than :math:`n` LLRs are given per codeword (punctured code), the
+    **Practical aspects.** Input LLRs are clipped to :math:`[-14, 14]`. Otherwise, the messages
+    of the check nodes could not correct a bit received with a wrong and very high LLR, e.g.
+    because of an outlier of the noise. In the SPA, these messages are limited to 14.5 (see
+    :func:`sumProductAlgorithm`), and in the MSA, they are initially limited by the LLRs of the
+    other bits. The loss of information is negligible, as :math:`|L_v| = 14` already corresponds
+    to an error probability of :math:`8\times 10^{-7}`. Hence, the LLRs should have the scale
+    of the definition above, also for the MSA. If fewer than :math:`n` LLRs are given per codeword (punctured code), the
     missing positions are filled with :math:`L_v=0` (erasures, no channel information), the
     decoder recovers them from the parity checks, and they are removed from the output. The
     hard decisions are :math:`\hat{c}_v = 1` if :math:`\tilde{L}_v<0`, and 0 otherwise.
@@ -968,7 +979,7 @@ def decodeLDPC(llrs, param):
     n_ = llrs.shape[0]
     Hcsc = H.tocsc()  # convert to CSC format for efficient column access
 
-    llrs = np.clip(llrs, -200, 200)
+    llrs = np.clip(llrs, -MAX_LLR, MAX_LLR)
     outputLLRs = np.zeros_like(llrs, dtype=prec)
 
     # depuncturing LLRs if necessary

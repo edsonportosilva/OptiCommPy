@@ -224,6 +224,22 @@ class TestSSFM:
         )
 
 
+@pytest.mark.parametrize("nSpans", [1, 3])
+def test_ssfmGPU_parameters_can_be_reused_with_another_distance(nSpans):
+    pytest.importorskip("cupy", reason="CuPy is not installed")
+    from optic.models.modelsGPU import ssfm as ssfmGPU
+
+    rng = np.random.default_rng(0)
+    Ei = 0.03 * (rng.normal(size=1024) + 1j * rng.normal(size=1024))
+    param = parameters()
+    param.Lspan, param.Ltotal, param.hz = 80, 160, 10
+    param.Fs, param.amp, param.prgsBar = 64e9, "ideal", False
+    ssfmGPU(Ei, param)
+    param.Ltotal = 80 * nSpans
+
+    np.testing.assert_allclose(ssfmGPU(Ei, param), ssfm(Ei, param), atol=1e-10)
+
+
 def noiseOnlyLink(channel, nSpans, nModes):
     param = parameters()
     param.Lspan, param.Ltotal = 80, 80 * nSpans
@@ -362,6 +378,21 @@ class TestManakovModels:
             ref = channel(Ei, manakovParams(Ltotal=7.5 * Lspan, saveSpanN=[7], **link))
             assert np.any(Eo)
             assert np.array_equal(Eo, ref)
+
+    @pytest.mark.parametrize("model", ["SSF", "DBP"])
+    @pytest.mark.parametrize("nSpans", [1, 3])
+    def test_parameters_can_be_reused_with_another_distance(self, device, model, nSpans):
+        # regression test: the index of the last span of the first call was stored in the
+        # parameters, and the output of a shorter link was null
+        channel = dict(zip(["SSF", "DBP"], manakovModels(device)))[model]
+        Ei = randomField(2)
+        param = manakovParams(Ltotal=160, amp="ideal")
+        channel(Ei, param)
+        param.Ltotal = 80 * nSpans
+        Eo = channel(Ei, param)
+
+        assert np.any(Eo)
+        assert np.array_equal(Eo, channel(Ei, manakovParams(Ltotal=80 * nSpans, amp="ideal")))
 
     def test_dbp_inverts_the_propagation(self, device):
         ssf, dbp = manakovModels(device)

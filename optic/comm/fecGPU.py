@@ -38,7 +38,7 @@ import cupy as cp
 import numpy as np
 from scipy.sparse import csr_matrix, issparse
 
-from optic.comm.fec import hammingParityCheckMatrix, readAlist, triangP1P2
+from optic.comm.fec import MAX_LLR, hammingParityCheckMatrix, readAlist, triangP1P2
 from optic.dsp.coreGPU import THREADS, ceilDiv, halfPrecisionCode, launchKernel
 
 # Size of the batches of codewords decoded in parallel, in number of edges of the Tanner
@@ -1450,7 +1450,7 @@ def decodeBatch(llrs, graph, maxIter, alg, prec):
 
     # clip LLRs, and depuncture them if necessary
     channelLLR = cp.zeros((n, B), dtype=prec)
-    channelLLR[:numReceived] = cp.clip(llrs, -200, 200)
+    channelLLR[:numReceived] = cp.clip(llrs, -MAX_LLR, MAX_LLR)
 
     outputLLRs, lastIter, frameErrors = beliefPropagation(
         channelLLR, graph, maxIter, alg
@@ -1509,7 +1509,7 @@ def decodeLDPC(llrs, param):
     returned are also in half precision.
 
     **Practical aspects.** As in the CPU version, the input LLRs are clipped to
-    :math:`[-200, 200]`, and the positions missing in punctured codes are filled with
+    :math:`[-14, 14]`, and the positions missing in punctured codes are filled with
     :math:`L_v=0` for the decoding, and removed from the output.
     """
     # check input parameters

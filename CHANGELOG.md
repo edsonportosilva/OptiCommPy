@@ -54,7 +54,7 @@ All notable changes to OptiCommPy are documented in this file.
 - **Perturbation models:** `calcNLINperturbation`, `calcNLINperturbationSimplified` and `perturbationNLIN` are much faster for large matrix orders. The sums over the triplets of symbols are calculated in the frequency domain, in blocks processed in parallel, and the coefficients of the last links are kept in memory.
 - `bpsGPU` was rewritten with dedicated GPU kernels: it is much faster, works in single precision and processes the signal in blocks, so that the memory used is small and no longer depends on the size of the constellation.
 - `fourthPowerFOE` is about 3 to 4 times faster, and about 10 times faster if the length of the signal has large prime factors. In this case the signal is padded with zeros before the FFT, so the estimate can differ slightly from previous versions. It also accepts one-dimensional signals.
-- **Examples:** the notebook `test_WDM_transmission` estimates the OSNR at the input of the receiver from the optical spectrum. The redundant notebook `test_OSNR_calculation` was removed.
+- **Examples:** the notebook `test_WDM_transmission` estimates the OSNR at the input of the receiver from the optical spectrum. The redundant notebook `test_OSNR_calculation` was removed. It also transmits a FEC-encoded 64-QAM signal, instead of 16-QAM, and shows the BER before and after the LDPC decoder.
 - **Manakov models:** the CPU and GPU versions of `manakovSSF`, `manakovSSFwRaman` and `manakovDBP` share a single split-step core (`optic.models.manakovCore`).
 - `edc` warns if the filter length is calculated without the symbol rate `Rs`.
 - **Metrics:** `GNmodelNyquistWDM` and `GNmodelOSNR` accept scalars or arrays of launch powers, `calcLinOSNR` uses the ASE model of `aseNyquistWDM`, and the documentation of the GN model gives its range of validity and the equations of P. Poggiolini et al. (JLT 2014).
@@ -62,6 +62,8 @@ All notable changes to OptiCommPy are documented in this file.
 - **Metrics:** `theoryBER` now returns the exact bit error probability of Gray-mapped square M-QAM, M-PAM (Cho & Yoon) and M-PSK (Pawula's phase distribution) for any SNR, replacing the high-SNR approximations; it accepts arrays of `EbN0` values and runs on Numba-compiled helpers.
 
 ### Fixed
+- **Channel models:** the output of `manakovSSF`, `manakovDBP` and `manakovSSFwRaman` (CPU and GPU), and of the GPU version of `ssfm`, was null, or was the one of a previous span, if the same parameters object was used again with another distance and without `saveSpanN`.
+- **Forward error correction:** `decodeLDPC` (CPU and GPU) did not correct wrong bits with very high LLRs, e.g. caused by outliers of the noise. The magnitude of the input LLRs is now limited to 14, instead of 200, below the limit of the messages of the sum-product algorithm.
 - **Forward error correction:** `encodeLDPC` returned None when called again with the parameters of a previous call, for the IEEE 802.11n codes encoded with a triangularized parity-check matrix. If the file of the parity-check matrix is not found, the error is logged and None is returned for all the families of codes.
 - **Metrics:** `monteCarloGMI` and `theoryMI` returned NaN if any symbol had zero probability, which may occur in constellations with probabilistic shaping.
 - **Channel models:** `ssfm`, `manakovSSF` and `manakovDBP` (CPU and GPU) and the GN and EGN models no longer lose a span because of rounding errors in `Ltotal/Lspan`, e.g. with 7 spans of 83.7 km.

@@ -71,9 +71,7 @@ def setDefaultParameters(param):
     param.maxNlinPhaseRot = getattr(param, "maxNlinPhaseRot", 2e-2)
     param.seed = getattr(param, "seed", None)
     param.prgsBar = getattr(param, "prgsBar", True)
-    # last span (the tolerance avoids the loss of a span due to rounding errors)
-    lastSpan = int(np.floor(param.Ltotal / param.Lspan + 1e-9))
-    param.saveSpanN = getattr(param, "saveSpanN", [lastSpan])
+    param.saveSpanN = getattr(param, "saveSpanN", None)  # None: only the last span
     param.returnParameters = getattr(param, "returnParameters", False)
 
 
@@ -317,10 +315,12 @@ def propagateManakov(
     Fs = param.Fs
     Lspan = param.Lspan
     prec = param.prec
-    saveSpanN = param.saveSpanN
 
     # number of spans (the tolerance avoids the loss of a span due to rounding errors)
     Nspans = int(np.floor(param.Ltotal / Lspan + 1e-9))
+
+    # spans whose output is returned. The last span is not stored in param, which may be used again with another distance
+    saveSpanN = [Nspans] if param.saveSpanN is None else param.saveSpanN
 
     # channel parameters
     c_kms = const.c / 1e3  # speed of light (vacuum) in km/s
