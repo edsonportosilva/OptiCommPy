@@ -275,19 +275,15 @@ def encodeLDPC(bits, param):
     if H is None:
         try:
             filename = f"LDPC_{mode}_{n}b_R{R.replace('/', '')}.txt"
-            H = readAlist(path + filename)
+            H = readAlist((path or "") + filename)
             param.H = H
         except FileNotFoundError:
             logg.error(
-                f"File {filename} not found. Please provide a valid parity-check matrix H."
-            )
-
-    if mode == "DVBS2":
-        if H is None:
-            logg.error(
-                "H is None. Please provide a valid DVBS2 parity-check matrix."
+                f"File {filename} not found. H is None. Please provide a valid parity-check matrix H."
             )
             return None
+
+    if mode == "DVBS2":
         k = n - H.shape[0]
         A = csr_matrix.todense(H[:, :k]).astype(np.uint8)
         return encodeDVBS2(bits, A)
@@ -314,6 +310,9 @@ def encodeLDPC(bits, param):
                 param.P2 = P2
                 param.H = csr_matrix(Hm)
                 return encodeTriang(bits, P1, P2)
+        else:
+            # P1 and P2 calculated in a previous call
+            return encodeTriang(bits, P1, P2)
     elif mode == "AR4JA":
         if G is None:
             G, _, Hm = par2gen(H)  # get systematic generator matrix G

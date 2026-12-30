@@ -6,19 +6,32 @@ Sources of discrete sequences (:mod:`optic.comm.sources`)
 .. autosummary::
    :toctree: generated/
 
-   bitSource          -- Generate a random bit sequence of length nBits.
-   prbsGenerator      -- Generate a Pseudo-Random Binary Sequence (PRBS) of the given order.
-   symbolSource       -- Generate a random symbol sequence from a given modulation scheme.
-   cazacSequence      -- Generate a CAZAC (Zadoff-Chu) sequence of length N.
-   ssprq              -- Generate the SSPRQ 4-PAM test pattern of IEEE 802.3.
+   bitSource            -- Generate a random bit sequence of length nBits.
+   prbsGenerator        -- Generate a Pseudo-Random Binary Sequence (PRBS) of the given order.
+   symbolSource         -- Generate a random symbol sequence from a given modulation scheme.
+   codedSymbolSource    -- Generate a symbol sequence from FEC-encoded bits, with optional probabilistic shaping.
+   codedSequenceLength  -- Shortest sequence of symbols with an integer number of codewords.
+   cazacSequence        -- Generate a CAZAC (Zadoff-Chu) sequence of length N.
+   ssprq                -- Generate the SSPRQ 4-PAM test pattern of IEEE 802.3.
 """
 
 import logging as logg
+from pathlib import Path
 
 import numpy as np
 from numba import njit
 
-from optic.comm.modulation import apskConst, pamConst, pskConst, qamConst
+from optic.comm.fec import encodeLDPC
+from optic.comm.modulation import (
+    apskConst,
+    modulateGray,
+    pamConst,
+    pskConst,
+    qamConst,
+    unitPowerConst,
+)
+from optic.comm.shaping import encodePAS, mapPAS, setupPAS
+from optic.utils import parameters, setDefaults
 
 
 def bitSource(param):
@@ -256,6 +269,273 @@ def symbolSource(param):
     symbols = np.random.choice(constellation.flatten(), nSymbols, p=px)
 
     return symbols
+
+
+def codedSymbolSource(param):
+    r"""
+    Generate a sequence of symbols from random bits encoded by a FEC code, with optional shaping.
+
+    Parameters
+    ----------
+    param : optic.utils.parameters object
+        Parameters of the source. This object is not modified.
+
+        - param.nSymbols : int, optional. Minimum number of symbols. It is rounded up to have an integer number of codewords. [default: 1000]
+        - param.M : int, optional. Modulation order. [default: 4]
+        - param.constType : str, optional. Modulation type: 'qam', 'pam', 'psk', 'apsk' or 'ook'. Only 'qam' and 'pam' can be shaped. [default: 'qam']
+        - param.dist : str, optional. Distribution of the symbols: 'uniform' or 'maxwell-boltzmann', which uses PAS. [default: 'uniform']
+        - param.entropy : float, optional. Entropy of the shaped symbols in bits per symbol. If None, param.shapingFactor is used. [default: None]
+        - param.shapingFactor : float, optional. Shaping factor of the shaped symbols (see :func:`symbolSource`). [default: 0]
+        - param.nDM : int, optional. Block length of the distribution matcher, in amplitudes. If None, there is one block per codeword. [default: None]
+        - param.mode : str, optional. Family of LDPC codes: 'DVBS2', 'IEEE_802.11nD2' or 'AR4JA'. [default: 'DVBS2']
+        - param.n : int, optional. Codeword length. [default: 64800]
+        - param.R : str, optional. Code rate. [default: '4/5']
+        - param.path : str, optional. Folder of the parity-check matrices. If None, it is the folder `optic/comm/ALIST` of the repository. [default: None]
+        - param.interleaving : bool, optional. If True, the symbols of each codeword are interleaved. [default: False]
+        - param.seed : int, optional. Seed of the information bits and of the interleaver. The same seed gives the same sequences. [default: None]
+
+    Returns
+    -------
+    symbols : np.array of shape (nSymbols,)
+        Sequence of symbols, codeword by codeword, from a constellation with unit average power.
+    infoBits : np.array of shape (k, nWords)
+        Information bits. Each column has the bits of one codeword.
+    codedBits : np.array of shape (n, nWords)
+        Codewords, one per column.
+    param : optic.utils.parameters object
+        Copy of the input with all the parameters used, including the default values, and the
+        attributes below. It can be used directly in :func:`optic.comm.fec.decodeLDPC`,
+        :func:`optic.comm.shaping.demapPAS` and :func:`optic.comm.shaping.decodePAS`.
+
+        - param.nSymbols : number of symbols generated.
+        - param.nWords : number of codewords.
+        - param.k : number of information bits per codeword.
+        - param.H : parity-check matrix of the code.
+        - param.pmf : probabilities of the symbols, in the order of :func:`optic.comm.modulation.grayMapping`.
+        - param.entropy : entropy of the symbols in bits.
+        - param.netRate : information bits per symbol.
+        - param.interleaver : permutation applied to each block of symbols, used by the receiver to undo it (see Notes), or None if `param.interleaving` is False.
+
+        With shaping, it also has the parameters calculated by
+        :func:`optic.comm.shaping.setupPAS`, e.g. the number of blocks of the matcher per
+        codeword (`param.nBlocksDM`) and the composition of the blocks (`param.composition`).
+
+        If the parameters are invalid, the error is logged and the function returns only None.
+
+    Notes
+    -----
+    The information bits are encoded by a low-density parity-check (LDPC) code, used for forward
+    error correction (FEC), and mapped to symbols with Gray mapping. With shaping, the
+    probabilistic amplitude shaping (PAS) architecture [1] is used, with a constant composition
+    distribution matcher before the FEC encoder:
+
+    .. code-block:: text
+
+        uniform:  infoBits --------------> encodeLDPC -> codedBits -> modulateGray -> symbols
+        shaped:   infoBits -> encodePAS -> encodeLDPC -> codedBits -> mapPAS -------> symbols
+
+    **Number of codewords.** With :math:`b = \log_2 M` bits per symbol, :math:`N_w` codewords of
+    :math:`n` bits give :math:`N_w n/b` symbols. :math:`N_w` is the lowest number with at least
+    `param.nSymbols` symbols and :math:`N_w n` multiple of :math:`b`. The length of the sequence
+    is usually longer than the requested one, e.g. at least 10800 symbols for 64-QAM and
+    :math:`n = 64800`. The net rate in bits per symbol is
+
+    .. math::
+        R_{net} = \frac{k}{n}\log_2 M, \tag{1}
+
+    where :math:`k` is the number of information bits per codeword, which is lower with shaping.
+
+    **Symbol interleaver.** Without interleaving, the bits of each symbol are neighbors in the
+    codeword, and a burst of errors in the channel affects neighboring bits. With
+    ``param.interleaving = True``, the symbols of each codeword are transmitted in a random order
+    :math:`\pi`, the same for all the codewords:
+
+    .. math::
+        y_i = x_{\pi(i)}, \quad i = 0, 1, \ldots, n/b - 1, \tag{2}
+
+    where :math:`x` and :math:`y` are the sequences before and after the interleaver, and
+    :math:`\pi` is `param.interleaver`. For example, with :math:`\pi = [2, 0, 3, 1]`, the symbols
+    :math:`[x_0, x_1, x_2, x_3]` are transmitted as :math:`[x_2, x_0, x_3, x_1]`. The receiver
+    applies the inverse permutation :math:`\pi^{-1}`, given by ``np.argsort(param.interleaver)``.
+    The length of the interleaver is the length of the codeword, i.e. :math:`n/b` symbols. If
+    :math:`b` does not divide :math:`n`, a codeword does not have an integer number of symbols,
+    and the interleaver has the lowest number of codewords that has. The interleaver changes
+    neither the distribution of the symbols nor the information and coded bits, which are
+    returned in the original order.
+
+    **Modulations with PAS.** PAS requires that the symbol is the product of two independent
+    parts: one with the desired distribution and another uniform, which carries the parity bits.
+    In quadrature amplitude modulation (QAM) and pulse amplitude modulation (PAM), they are the
+    amplitudes and the signs of the quadratures. Phase shift keying (PSK), 4-QAM and on-off
+    keying (OOK) cannot be shaped in this way, as they do not have different amplitudes with
+    uniform signs. Amplitude-phase shift keying (APSK) could be, in principle, with the rings
+    in the place of the amplitudes and the phases in the place of the signs, but this is not
+    implemented.
+
+    **Receiver.** The log-likelihood ratios (LLRs) of the received symbols are reordered into
+    codewords, whose hard decisions give the bit error rate (BER) before the decoder. The BER
+    after the decoder is calculated with the information bits:
+
+    .. code-block:: python
+
+        symbTx, infoBits, codedBits, param = codedSymbolSource(param)
+        ...
+        if param.interleaver is not None:
+            blocks = symbRx.reshape(-1, len(param.interleaver))
+            symbRx = blocks[:, np.argsort(param.interleaver)].ravel()
+
+        constSymb, px, _ = unitPowerConst(param.M, param.constType, param.pmf)
+        llrs = calcLLR(symbRx, noiseVar, constSymb, grayBitMap(param.M), px)
+
+        # uniform                                    # shaped
+        llrs = llrs.reshape(param.nWords, -1).T      # llrs = demapPAS(llrs, param)
+        decodedBits, _, _ = decodeLDPC(llrs, param)
+        bitsRx = decodedBits[:param.k, :]            # bitsRx, _ = decodePAS(decodedBits, param)
+
+        BERpreFEC = np.mean((llrs < 0) != codedBits)
+        BERpostFEC = np.mean(bitsRx != infoBits)
+
+    References
+    ----------
+    [1] G. Böcherer, F. Steiner, and P. Schulte, "Bandwidth Efficient and Rate-Matched Low-Density Parity-Check Coded Modulation," IEEE Transactions on Communications, vol. 63, no. 12, pp. 4651-4665, Dec. 2015.
+    """
+    param = param.copy()
+
+    # Check and set default values for input parameters
+    setDefaults(
+        param,
+        nSymbols=1000,
+        M=4,
+        constType="qam",
+        dist="uniform",
+        entropy=None,
+        shapingFactor=0,
+        nDM=None,
+        mode="DVBS2",
+        n=64800,
+        R="4/5",
+        path=None,
+        interleaving=False,
+        seed=None,
+    )
+    if param.path is None:
+        param.path = f"{(Path(__file__).parent / 'ALIST').as_posix()}/"
+
+    if param.constType == "ook":
+        param.M = 2
+
+    if not _validModulation(param.M, param.constType):
+        logg.error(f"Invalid modulation: M = {param.M}, constType = {param.constType}.")
+        return None
+
+    if param.dist not in ["uniform", "maxwell-boltzmann"]:
+        logg.error(f"Invalid distribution: {param.dist}. It should be 'uniform' or 'maxwell-boltzmann'.")
+        return None
+    shaped = param.dist == "maxwell-boltzmann"
+
+    bitsSymb = int(np.log2(param.M))
+
+    if shaped:
+        if setupPAS(param) is None:
+            return None
+        param.k = param.kPAS
+    else:
+        rateNum, rateDen = map(int, param.R.split("/"))
+        param.k = (param.n * rateNum) // rateDen
+        param.pmf = np.ones(param.M) / param.M
+        param.entropy = float(bitsSymb)
+        param.netRate = param.k / param.n * bitsSymb
+
+    # the coded bits should fill an integer number of codewords and of symbols
+    nCodedBits = codedSequenceLength(param.nSymbols, param.n, param.M) * bitsSymb
+    param.nWords = nCodedBits // param.n
+    param.nSymbols = nCodedBits // bitsSymb
+
+    # information bits
+    paramBits = parameters()
+    paramBits.nBits = param.k * param.nWords
+    paramBits.mode = "random"
+    paramBits.seed = param.seed
+    infoBits = bitSource(paramBits).reshape(param.nWords, param.k).T.astype(np.uint8)
+
+    # FEC encoder, after the distribution matcher if the symbols are shaped
+    codedBits = encodeLDPC(encodePAS(infoBits, param) if shaped else infoBits, param)
+    if codedBits is None:
+        return None
+
+    if shaped:
+        symbols = mapPAS(codedBits, param)
+    else:
+        symbols = modulateGray(codedBits.T.ravel().astype(np.int64), param.M, param.constType)
+
+    # the same permutation is applied to the symbols of each codeword
+    param.interleaver = None
+    if param.interleaving:
+        blockLength = codedSequenceLength(1, param.n, param.M)
+        param.interleaver = np.random.permutation(blockLength)
+        symbols = symbols.reshape(-1, blockLength)[:, param.interleaver].ravel()
+
+    _, _, Es = unitPowerConst(param.M, param.constType, param.pmf)
+
+    return symbols / np.sqrt(Es), infoBits, codedBits, param
+
+
+def codedSequenceLength(nSymbols, n, M):
+    r"""
+    Shortest sequence of symbols with an integer number of codewords.
+
+    Parameters
+    ----------
+    nSymbols : int
+        Minimum number of symbols.
+    n : int
+        Codeword length in bits.
+    M : int
+        Modulation order.
+
+    Returns
+    -------
+    int
+        Number of symbols, equal to or greater than `nSymbols`.
+
+    Notes
+    -----
+    The coded bits have to fill an integer number of codewords and of symbols. Hence, their
+    number is a multiple of the least common multiple of :math:`n` and :math:`\log_2 M`. For
+    example, with :math:`n = 648` and :math:`M = 32`, 5 codewords are transmitted in 648 symbols.
+    """
+    bitsSymb = int(np.log2(M))
+    symbolsPerGroup = int(np.lcm(n, bitsSymb)) // bitsSymb
+
+    return int(np.ceil(nSymbols / symbolsPerGroup)) * symbolsPerGroup
+
+
+def _validModulation(M, constType):
+    """
+    Check if there is a constellation with the modulation order and type.
+
+    Parameters
+    ----------
+    M : int
+        Modulation order.
+    constType : str
+        Modulation type.
+
+    Returns
+    -------
+    bool
+        True if :func:`optic.comm.modulation.grayMapping` supports the constellation.
+    """
+    bitsSymb = int(np.log2(M)) if M > 1 else 0
+    if bitsSymb < 1 or 2**bitsSymb != M:
+        return False
+
+    if constType == "qam":
+        return bitsSymb % 2 == 0  # square constellations
+    if constType == "apsk":
+        return 16 <= M <= 1024
+
+    return constType in ["pam", "psk", "ook"]
 
 
 def ssprq():

@@ -7,7 +7,9 @@ Test functions in the optic.models.tx module.
 import numpy as np
 import pytest
 
-from optic.comm.metrics import calcTDECQ
+from optic.comm.metrics import calcLLR, calcTDECQ
+from optic.comm.modulation import grayBitMap, unitPowerConst
+from optic.comm.shaping import decodePAS, demapPAS
 from optic.comm.sources import ssprq
 from optic.dsp.core import firFilter, phaseNoise, pulseShape, upsample
 from optic.models.devices import iqm
@@ -206,6 +208,66 @@ class TestSimpleWDMTx:
         )
         powerPerMode = np.mean(np.abs(sig) ** 2, axis=0)
         np.testing.assert_allclose(powerPerMode, dBm2W(2) / nPolModes)
+
+    @pytest.mark.parametrize(
+        "constType, kwargs",
+        [
+            ("qam", {}),
+            ("psk", {}),
+            ("qam", dict(probDist="maxwell-boltzmann", shapingFactor=0.1)),
+            ("qam", dict(probDist="maxwell-boltzmann", entropy=3.6)),
+            ("qam", dict(interleaving=True)),
+        ],
+    )
+    def test_coded_symbols(self, constType, kwargs):
+        paramFEC = parameters()
+        paramFEC.mode, paramFEC.n, paramFEC.R = "IEEE_802.11nD2", 648, "5/6"
+        kwargs = dict(kwargs)
+        if "entropy" in kwargs:
+            paramFEC.entropy = kwargs.pop("entropy")
+        paramFEC.interleaving = kwargs.pop("interleaving", False)
+        config = dict(M=16, constType=constType, nChannels=3, codedSource=True, paramFEC=paramFEC, **kwargs)
+
+        sig, symbTx, param = simpleWDMTx(wdmParams(**config))
+        sig2, _, param2 = simpleWDMTx(wdmParams(**config))
+        dec = param.paramDec
+
+        nSymbols = 13 * 648 // 4  # 8000 bits per mode are rounded up to 13 codewords
+        assert param.nBits == 13 * 648
+        assert symbTx.shape == (nSymbols, 2, 3)
+        assert sig.shape == (nSymbols * param.SpS, 2)
+        assert param.infoBits.shape == (dec.k, 13, 2, 3)
+        assert param.codedBits.shape == (648, 13, 2, 3)
+        assert (dec.nWords, dec.nSymbols) == (13, nSymbols)
+
+        # the seed makes the signal reproducible
+        np.testing.assert_array_equal(param.infoBits, param2.infoBits)
+        np.testing.assert_allclose(sig, sig2, rtol=0, atol=1e-12)
+
+        # the bits of each mode correspond to its symbols
+        constSymb, px, _ = unitPowerConst(16, constType, param.pmf)
+        for indCh in range(3):
+            for indMode in range(2):
+                symb = symbTx[:, indMode, indCh]
+                if dec.interleaver is not None:
+                    symb = symb.reshape(-1, 162)[:, np.argsort(dec.interleaver)].ravel()
+                llrs = calcLLR(symb, 0.01, constSymb, grayBitMap(16), px)
+                if param.probDist == "uniform":
+                    bits = (llrs < 0).reshape(dec.nWords, -1).T
+                    bitsRx = bits[: dec.k, :]
+                else:
+                    bits = demapPAS(llrs, dec) < 0
+                    bitsRx = decodePAS(bits, dec)[0]
+                np.testing.assert_array_equal(bits, param.codedBits[:, :, indMode, indCh])
+                np.testing.assert_array_equal(bitsRx, param.infoBits[:, :, indMode, indCh])
+
+        assert not np.array_equal(symbTx[:, 0, 0], symbTx[:, 1, 0])
+        assert not np.array_equal(symbTx[:, 0, 0], symbTx[:, 0, 1])
+
+    def test_invalid_coded_source_is_logged(self, caplog):
+        config = dict(M=16, constType="psk", probDist="maxwell-boltzmann", codedSource=True)
+        assert simpleWDMTx(wdmParams(**config)) is None
+        assert "PAS is implemented for" in caplog.text
 
 
 def test_firFilter_processes_the_columns_independently():
