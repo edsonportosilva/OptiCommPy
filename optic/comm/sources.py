@@ -16,7 +16,6 @@ Sources of discrete sequences (:mod:`optic.comm.sources`)
 """
 
 import logging as logg
-from pathlib import Path
 
 import numpy as np
 from numba import njit
@@ -290,7 +289,7 @@ def codedSymbolSource(param):
         - param.mode : str, optional. Family of LDPC codes: 'DVBS2', 'IEEE_802.11nD2' or 'AR4JA'. [default: 'DVBS2']
         - param.n : int, optional. Codeword length. [default: 64800]
         - param.R : str, optional. Code rate. [default: '4/5']
-        - param.path : str, optional. Folder of the parity-check matrices. If None, it is the folder `optic/comm/ALIST` of the repository. [default: None]
+        - param.path : str, optional. Folder of the parity-check matrices. If None, the matrices installed with the package are used. [default: None]
         - param.interleaving : bool, optional. If True, the symbols of each codeword are interleaved. [default: False]
         - param.seed : int, optional. Seed of the information bits and of the interleaver. The same seed gives the same sequences. [default: None]
 
@@ -418,8 +417,6 @@ def codedSymbolSource(param):
         interleaving=False,
         seed=None,
     )
-    if param.path is None:
-        param.path = f"{(Path(__file__).parent / 'ALIST').as_posix()}/"
 
     if param.constType == "ook":
         param.M = 2

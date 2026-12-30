@@ -16,6 +16,7 @@ Forward error correction (FEC) utilities (:mod:`optic.comm.fec`)
    encodeLDPC               -- Encode binary sequences using a LDPC parity-check matrix.
    decodeLDPC               -- Decode multiple LDPC codewords using belief propagation.
    writeAlist               -- Save a binary parity-check matrix to ALIST format.
+   openAlist                -- Open an ALIST file, which can be compressed.
    readAlist                -- Read an ALIST file and reconstruct the binary parity-check matrix.
    triangularize            -- Convert a binary matrix to triangular form.
    triangP1P2               -- Extract matrices that compute parities from lower-triangular form H.
@@ -29,6 +30,7 @@ Forward error correction (FEC) utilities (:mod:`optic.comm.fec`)
 
 """Forward error correction (FEC) utilities."""
 import logging as logg
+import lzma
 import os
 from itertools import combinations
 
@@ -38,6 +40,9 @@ from numba import njit, prange
 from numba.typed import List
 from prettytable import PrettyTable
 from scipy.sparse import coo_matrix, csc_matrix, csr_matrix
+
+# folder of the parity-check matrices installed with the package, in compressed ALIST files
+ALIST_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ALIST", "")
 
 # maximum magnitude of the LLRs at the input of the LDPC decoders, below the limit of the
 # messages of the check nodes of the SPA (14.5), which should correct the bits with wrong LLRs
@@ -213,7 +218,7 @@ def encodeLDPC(bits, param):
         - param.systematic : boolean indicator if the generator matrix is assumed to be in systematic form. [default: True]
         - param.P1 : Matrix of shape (m, k) used for encoding in triangular mode [default: None].
         - param.P2 : Matrix of shape (m, m) used for encoding in triangular mode [default: None].
-        - param.path : Path to the folder containing ALIST files for the specified mode [default: None].
+        - param.path : Path to the folder containing ALIST files for the specified mode. If None, the matrices installed with the package are used [default: None].
 
     Returns
     -------
@@ -279,7 +284,7 @@ def encodeLDPC(bits, param):
     if H is None:
         try:
             filename = f"LDPC_{mode}_{n}b_R{R.replace('/', '')}.txt"
-            H = readAlist((path or "") + filename)
+            H = readAlist((ALIST_FOLDER if path is None else path) + filename)
             param.H = H
         except FileNotFoundError:
             logg.error(
@@ -1024,53 +1029,79 @@ def writeAlist(H, filename):
 
     Parameters
     ----------
-    H : np.array of shape (m, n)
+    H : np.array or sparse matrix of shape (m, n)
         Binary parity-check matrix.
     filename : str
-        Name of the ALIST file to be written.
+        Name of the ALIST file to be written. If it ends with '.xz', the file is compressed.
 
     Returns
     -------
     None
         The matrix is written to the file `filename`.
+
+    Notes
+    -----
+    The ALIST format is a text file with the indexes of the nonzero elements of each column and
+    of each row of :math:`H`. The compression, with the Lempel-Ziv-Markov chain algorithm (LZMA),
+    reduces the size of the files of long codes by about 90%. The compressed files are read by
+    :func:`readAlist`.
     """
-    if type(H) == csr_matrix:
-        H = csr_matrix.todense(H).astype(np.uint8)
-    elif type(H) == csc_matrix:
-        H = csc_matrix.todense(H).astype(np.uint8)
-    elif type(H) == coo_matrix:
-        H = coo_matrix.todense(H).astype(np.uint8)
-    else:
-        H = H.astype(np.int8)
+    Hrows = csr_matrix(H, copy=True)
+    Hrows.eliminate_zeros()
+    Hcols = Hrows.tocsc()
+    m, n = Hrows.shape
 
-    m, n = H.shape
-
-    # Variable and check node degrees
-    varDegrees = [int(np.sum(H[:, j])) for j in range(n)]
-    checkDegrees = [int(np.sum(H[i, :])) for i in range(m)]
-    maxColDeg = max(varDegrees)
-    maxRowDeg = max(checkDegrees)
-
-    with open(filename, "w") as f:
+    with openAlist(filename, "w") as f:
         f.write(f"{n} {m}\n")
-        f.write(f"{maxColDeg} {maxRowDeg}\n")
 
-        f.write(" ".join(str(d) for d in varDegrees) + "\n")
-        f.write(" ".join(str(d) for d in checkDegrees) + "\n")
+        # Variable and check node degrees
+        varDegrees = np.diff(Hcols.indptr)
+        checkDegrees = np.diff(Hrows.indptr)
+        f.write(f"{np.max(varDegrees)} {np.max(checkDegrees)}\n")
+        f.write(" ".join(map(str, varDegrees)) + "\n")
+        f.write(" ".join(map(str, checkDegrees)) + "\n")
 
-        # Variable node connections (1-based indexing)
-        for j in range(n):
-            connections = np.where(H[:, j] == 1)[0] + 1
-            padded = list(connections) + [0] * (maxColDeg - len(connections))
-            f.write(" ".join(str(i) for i in padded) + "\n")
+        # Variable node connections, followed by the check node connections (1-based
+        # indexing). The lists are padded with zeros to have the same length
+        for matrix, degrees in [(Hcols, varDegrees), (Hrows, checkDegrees)]:
+            maxDegree = np.max(degrees)
+            for node, degree in enumerate(degrees):
+                start = matrix.indptr[node]
+                padded = np.zeros(maxDegree, dtype=int)
+                padded[:degree] = np.sort(matrix.indices[start : start + degree]) + 1
+                f.write(" ".join(map(str, padded)) + "\n")
 
-        # Check node connections (1-based indexing)
-        for i in range(m):
-            connections = np.where(H[i, :] == 1)[1] + 1
-            padded = list(connections) + [0] * (maxRowDeg - len(connections))
-            f.write(" ".join(str(j) for j in padded) + "\n")
 
-    f.close()
+def openAlist(filename, mode="r"):
+    """
+    Open an ALIST file, which can be compressed.
+
+    Parameters
+    ----------
+    filename : str
+        Path to the ALIST file. If it ends with '.xz', the file is compressed.
+    mode : str, optional
+        'r' to read or 'w' to write the file. [default: 'r']
+
+    Returns
+    -------
+    file object
+        Text file, to be used in a ``with`` statement.
+
+    Notes
+    -----
+    When reading, if the file `filename` does not exist, the compressed file with the same name
+    followed by '.xz' is opened. Hence, 'H.txt' refers to the matrix stored either in 'H.txt'
+    or in 'H.txt.xz'.
+    """
+    filename = str(filename)
+    if mode == "r" and not os.path.isfile(filename) and os.path.isfile(filename + ".xz"):
+        filename += ".xz"
+
+    if filename.endswith(".xz"):
+        return lzma.open(filename, mode + "t", encoding="ascii", newline="\n")
+
+    return open(filename, mode)
 
 
 def readAlist(filename):
@@ -1080,27 +1111,24 @@ def readAlist(filename):
     Parameters
     ----------
     filename : str
-        Path to the ALIST file.
+        Path to the ALIST file, which can be compressed (see :func:`openAlist`).
 
     Returns
     -------
-    H : np.array of shape (m, n)
+    H : csr_matrix of uint8, of shape (m, n)
         Reconstructed binary parity-check matrix.
     """
-    with open(filename, "r") as f:
+    with openAlist(filename) as f:
         lines = [line.strip() for line in f if line.strip()]
 
     n, m = map(int, lines[0].split())
-    varConnLines = lines[4 : 4 + n]
 
-    H = np.zeros((m, n), dtype=np.uint8)
+    # rows of the nonzero elements of each column, without the zeros used for padding
+    connections = [[int(entry) - 1 for entry in line.split() if int(entry) > 0] for line in lines[4 : 4 + n]]
+    rows = np.concatenate(connections).astype(np.int32)
+    cols = np.repeat(np.arange(n), [len(column) for column in connections])
 
-    for j, line in enumerate(varConnLines):
-        for entry in map(int, line.split()):
-            if entry > 0:
-                H[entry - 1, j] = 1
-
-    return csr_matrix(H)
+    return csr_matrix((np.ones(len(rows), dtype=np.uint8), (rows, cols)), shape=(m, n))
 
 
 @njit(cache=True)
@@ -1453,7 +1481,7 @@ def parseAlist(path):
     Parameters
     ----------
     path : str
-        Path to the ALIST file.
+        Path to the ALIST file, which can be compressed (see :func:`openAlist`).
 
     Returns
     -------
@@ -1461,44 +1489,27 @@ def parseAlist(path):
         Code parameters: length n, number of checks m, rate, maximum variable
         node degree (max_col_w) and maximum check node degree (max_row_w).
     """
-    with open(path, "r") as f:
-        lines = f.readlines()
-
-    # Read header: n, m
-    n, m = map(int, lines[0].split())
-
-    # Skip variable/check node degree lists (lines 2 to 1+n+m)
-    offset = 2 + n + m
-
-    # Variable node connections: shape (n, max_col_w)
-    varNodes = [list(map(int, lines[i].split())) for i in range(2, 2 + n)]
-
-    # Check node connections: shape (m, max_row_w)
-    checkNodes = [list(map(int, lines[i].split())) for i in range(2 + n, offset)]
-
-    # Optional sanity check: number of connections per node
-    colWeights = np.array([len([v for v in row if v > 0]) for row in varNodes])
-    rowWeights = np.array([len([v for v in row if v > 0]) for row in checkNodes])
-
-    rate = (n - m) / n if n > 0 else 0
+    H = readAlist(path)
+    m, n = H.shape
 
     return {
         "n": n,
         "m": m,
-        "rate": rate,
-        "max_col_w": max(colWeights),
-        "max_row_w": max(rowWeights),
+        "rate": (n - m) / n if n > 0 else 0,
+        "max_col_w": int(np.max(H.getnnz(axis=0))),
+        "max_row_w": int(np.max(H.getnnz(axis=1))),
     }
 
 
-def summarizeAlistFolder(folderPath):
+def summarizeAlistFolder(folderPath=ALIST_FOLDER):
     """
-    Scan a folder for .alist files and print summary table.
+    Scan a folder for ALIST files (.alist or .txt, compressed or not) and print summary table.
 
     Parameters
     ----------
-    folderPath : str
-        Path to the folder containing ALIST files.
+    folderPath : str, optional
+        Path to the folder containing ALIST files. [default: folder of the matrices installed
+        with the package]
 
     Returns
     -------
@@ -1516,7 +1527,7 @@ def summarizeAlistFolder(folderPath):
     ]
 
     for filename in os.listdir(folderPath):
-        if filename.endswith(".alist") or filename.endswith(".txt"):
+        if filename.removesuffix(".xz").endswith((".alist", ".txt")):
             try:
                 path = os.path.join(folderPath, filename)
                 info = parseAlist(path)

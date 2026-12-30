@@ -38,7 +38,7 @@ import cupy as cp
 import numpy as np
 from scipy.sparse import csr_matrix, issparse
 
-from optic.comm.fec import MAX_LLR, hammingParityCheckMatrix, readAlist, triangP1P2
+from optic.comm.fec import ALIST_FOLDER, MAX_LLR, hammingParityCheckMatrix, readAlist, triangP1P2
 from optic.dsp.coreGPU import THREADS, ceilDiv, halfPrecisionCode, launchKernel
 
 # Size of the batches of codewords decoded in parallel, in number of edges of the Tanner
@@ -1104,7 +1104,7 @@ def encodeLDPC(bits, param):
         - param.systematic : boolean indicator if the generator matrix is assumed to be in systematic form. [default: True]
         - param.P1 : Matrix of shape (m1, k) used for encoding in triangular mode [default: None].
         - param.P2 : Matrix of shape (m2, k) used for encoding in triangular mode [default: None].
-        - param.path : Path to the folder containing ALIST files for the specified mode [default: None].
+        - param.path : Path to the folder containing ALIST files for the specified mode. If None, the matrices installed with the package are used [default: None].
 
     Returns
     -------
@@ -1154,7 +1154,7 @@ def encodeLDPC(bits, param):
         return None
 
     if H is None:
-        filename = f"{path or ''}LDPC_{mode}_{n}b_R{R.replace('/', '')}.txt"
+        filename = f"{ALIST_FOLDER if path is None else path}LDPC_{mode}_{n}b_R{R.replace('/', '')}.txt"
         try:
             H = readAlist(filename)
         except FileNotFoundError:

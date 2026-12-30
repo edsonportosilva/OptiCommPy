@@ -1,6 +1,5 @@
 """Tests of the probabilistic constellation shaping functions."""
 from itertools import product
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -28,9 +27,6 @@ from optic.comm.shaping import (
 )
 from optic.models.channels import awgn
 from optic.utils import parameters
-
-# the LDPC tables are not installed with the package, so the ones of the repository are used
-ALIST_FOLDER = f"{(Path(__file__).resolve().parents[1] / 'optic' / 'comm' / 'ALIST').as_posix()}/"
 
 
 def params(**kwargs):
@@ -171,7 +167,7 @@ def test_wrong_symbol_is_detected():
 )
 def test_transmission_with_ldpc_codes(mode, n, R, M, constType):
     m = int(np.log2(M))
-    param = params(mode=mode, n=n, R=R, path=ALIST_FOLDER, M=M, constType=constType)
+    param = params(mode=mode, n=n, R=R, M=M, constType=constType)
     param.entropy = 0.85 * m
     param.nDM = n // (m // 2 if constType == "qam" else m) // 2
     assert setupPAS(param) is param

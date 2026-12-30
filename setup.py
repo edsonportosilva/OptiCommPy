@@ -52,9 +52,8 @@ setup(
         ],
     },
     # Data files to be installed: package name -> patterns relative to its folder.
-    # The LDPC tables (optic/comm/ALIST and optic/comm/fecParams) are not included
-    # because of their size.
-    package_data={"optic.models": ["ampParams/*.dat"]},
+    # The tables of the LDPC codes are compressed because of their size.
+    package_data={"optic.models": ["ampParams/*.dat"], "optic.comm": ["ALIST/*.xz"]},
     #'runner' is in the root.
     scripts=["runner"],
     test_suite="tests",

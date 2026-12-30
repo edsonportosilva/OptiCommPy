@@ -1,9 +1,8 @@
 """Tests of the forward error correction functions."""
-import os
 
 import numpy as np
 import pytest
-from scipy.sparse import csr_matrix
+from scipy.sparse import coo_matrix, csc_matrix, csr_matrix
 
 import optic.comm.fec as fec
 from optic.utils import parameters
@@ -36,11 +35,8 @@ def test_decoder_corrects_wrong_bits_with_high_llrs(device, alg, magnitude):
 
     param = parameters()
     param.mode, param.n, param.R = "IEEE_802.11nD2", 648, "1/2"
-    param.path = os.path.join(os.path.dirname(fec.__file__), "ALIST", "")
     rng = np.random.default_rng(0)
     codewords = fec.encodeLDPC(rng.integers(0, 2, (324, 40), dtype=np.uint8), param)
-    if codewords is None:
-        pytest.skip("ALIST files are not available")
 
     # LLRs of a channel with low noise, except for one bit of each codeword
     llrs = magnitude * (1 - 2.0 * codewords)
@@ -52,3 +48,45 @@ def test_decoder_corrects_wrong_bits_with_high_llrs(device, alg, magnitude):
 
     assert not np.any(frameErrors)
     assert np.array_equal(decodedBits, codewords)
+
+
+@pytest.mark.parametrize("matrixType", [np.array, csr_matrix, csc_matrix, coo_matrix])
+def test_compressed_alist_files(tmp_path, matrixType):
+    # column 2 has more elements than the others, so their lists are padded with zeros
+    reference = np.array([[1, 0, 1, 1, 0], [0, 1, 1, 0, 1]], dtype=np.uint8)
+    H = matrixType(reference)
+    fec.writeAlist(H, tmp_path / "H1.txt")
+    fec.writeAlist(H, tmp_path / "H2.txt.xz")
+
+    # H2.txt is found in the compressed file
+    for name in ["H1.txt", "H2.txt.xz", "H2.txt"]:
+        assert np.array_equal(fec.readAlist(tmp_path / name).toarray(), reference)
+        info = fec.parseAlist(tmp_path / name)
+        assert (info["n"], info["m"], info["max_col_w"], info["max_row_w"]) == (5, 2, 2, 3)
+
+    with fec.openAlist(tmp_path / "H1.txt") as f1, fec.openAlist(tmp_path / "H2.txt.xz") as f2:
+        assert f1.read() == f2.read()
+    with pytest.raises(FileNotFoundError):
+        fec.readAlist(tmp_path / "H3.txt")
+
+
+@pytest.mark.parametrize(
+    "mode, n, R", [("DVBS2", 64800, "9/10"), ("IEEE_802.11nD2", 648, "1/2"), ("AR4JA", 1280, "4/5")]
+)
+def test_codes_are_installed_with_the_package(mode, n, R):
+    param = parameters()
+    param.mode, param.n, param.R = mode, n, R
+    num, den = map(int, R.split("/"))
+    bits = np.random.default_rng(0).integers(0, 2, (n * num // den, 2), dtype=np.uint8)
+    codewords = fec.encodeLDPC(bits, param)
+
+    assert codewords.shape == (n, 2)
+    assert np.array_equal(codewords[: len(bits)], bits)
+
+
+def test_summary_of_the_installed_codes(capsys):
+    fec.summarizeAlistFolder()
+    summary = capsys.readouterr().out
+
+    assert "LDPC_DVBS2_64800b_R45.txt.xz" in summary
+    assert "Failed" not in summary

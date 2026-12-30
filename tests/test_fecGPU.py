@@ -1,5 +1,4 @@
 """Tests of the GPU-based forward error correction."""
-import os
 
 import numpy as np
 import pytest
@@ -12,15 +11,10 @@ import optic.comm.fec as fec
 import optic.comm.fecGPU as fecGPU
 from optic.utils import parameters
 
-ALIST_FOLDER = os.path.join(os.path.dirname(fec.__file__), "ALIST", "")
-
 
 def codeParameters(mode, n, R):
     param = parameters()
-    param.mode, param.n, param.R, param.path = mode, n, R, ALIST_FOLDER
-
-    if not os.path.isfile(f"{ALIST_FOLDER}LDPC_{mode}_{n}b_R{R[0]}{R[2]}.txt"):
-        pytest.skip("ALIST files are not available")
+    param.mode, param.n, param.R = mode, n, R
     return param
 
 
@@ -179,7 +173,7 @@ def test_min_sum_messages_do_not_overflow(prec):
     # the magnitude of the messages grows along the iterations if the decoding fails
     param = codeParameters(*CODES[0][:3])
     llrs = 200 * np.random.default_rng(0).choice([-1.0, 1.0], (648, 20))
-    param.H, param.alg = fec.readAlist(ALIST_FOLDER + "LDPC_IEEE_802.11nD2_648b_R12.txt"), "MSA"
+    param.H, param.alg = fec.readAlist(fec.ALIST_FOLDER + "LDPC_IEEE_802.11nD2_648b_R12.txt"), "MSA"
     param.prec, param.maxIter = prec, 200
 
     _, outputLLRs, frameErrors = fecGPU.decodeLDPC(llrs, param)
